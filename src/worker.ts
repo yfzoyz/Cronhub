@@ -10,6 +10,7 @@ import notifyRoutes from "./server/routes/notify";
 import githubRoutes from "./server/routes/github";
 import tokenRoutes from "./server/routes/tokens";
 import triggerRoutes from "./server/routes/trigger";
+import reportRoutes from "./server/routes/report";
 import statusRoutes from "./server/routes/status";
 import statusPageRoutes from "./server/routes/status-page";
 import { requireAuth } from "./server/middleware";
@@ -23,6 +24,8 @@ const app = new Hono<{ Bindings: Env }>();
 app.route("/api/auth", authRoutes);
 // 外部触发：令牌自验（requireApiToken），不走管理员会话
 app.route("/api/trigger", triggerRoutes);
+// 脚本回写下次运行时间：同样走 API 令牌，不走管理员会话
+app.route("/api/report", reportRoutes);
 // 公开状态页数据：只读、无认证，注册须在 /api 404 catchall 之前
 app.route("/api/status", statusRoutes);
 
