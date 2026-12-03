@@ -88,6 +88,7 @@ export function parseSchedule(json: string): Schedule {
 
 /** 调度规则的紧凑描述（不含时区标注，仪表盘窄列用）：类型词统一前置 */
 export function describeRule(s: Schedule): string {
+  if (s.type === "script") return `脚本回写（兜底 ${s.fallback_hours ?? 24} 小时）`;
   if (s.type === "cron") return s.expr ? `cron ${s.expr}` : "cron";
   const u = UNIT_NAME[s.unit ?? "m"];
   if (s.mode === "random") return `随机 每 ${s.min}~${s.max} ${u}`;
