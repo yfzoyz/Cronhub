@@ -4,7 +4,12 @@ export type Unit = "m" | "h" | "d";
 export type ScheduleRule =
   | { type: "cron"; expr: string }
   | { type: "interval"; mode: "fixed"; value: number; unit: Unit }
-  | { type: "interval"; mode: "random"; min: number; max: number; unit: Unit };
+  | { type: "interval"; mode: "random"; min: number; max: number; unit: Unit }
+  // 脚本回写：下次运行时间由被触发的 workflow 脚本经 POST /api/report 回写
+  // （如续期脚本按 VPS 到期日算出的精确时间）。调度器派发时先按
+  // fallback_hours 写一个临时时间占位，脚本回写后覆盖；回写缺失（脚本
+  // 崩溃/未配置）时按兜底间隔再次触发，永不断链。
+  | { type: "script"; fallback_hours: number };
 
 export const UNIT_MS: Record<Unit, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
 
@@ -46,10 +51,17 @@ export function validateSchedule(input: unknown): { ok: true; rule: ScheduleRule
     }
     return { ok: false, error: "间隔模式必须是 fixed / random" };
   }
-  return { ok: false, error: "调度类型必须是 cron / interval" };
+  if (r.type === "script") {
+    const fallback = r.fallback_hours === undefined ? 24 : Number(r.fallback_hours);
+    if (!Number.isInteger(fallback) || fallback < 1 || fallback > 720)
+      return { ok: false, error: "脚本回写兜底间隔必须是 1-720 的整数（小时）" };
+    return { ok: true, rule: { type: "script", fallback_hours: fallback } };
+  }
+  return { ok: false, error: "调度类型必须是 cron / interval / script" };
 }
 
 export function computeNextRun(rule: ScheduleRule, plannedAt: number, rand: () => number = Math.random, tz?: string): number {
+  if (rule.type === "script") return plannedAt + rule.fallback_hours * 3_600_000;
   if (rule.type === "cron") return nextCronTime(rule.expr, plannedAt, tz);
   const ms = UNIT_MS[rule.unit];
   if (rule.mode === "fixed") return plannedAt + rule.value * ms;
@@ -59,6 +71,7 @@ export function computeNextRun(rule: ScheduleRule, plannedAt: number, rand: () =
 const UNIT_NAME: Record<Unit, string> = { m: "分钟", h: "小时", d: "天" };
 
 export function describeSchedule(rule: ScheduleRule): string {
+  if (rule.type === "script") return `脚本回写（兜底 ${rule.fallback_hours} 小时）`;
   if (rule.type === "cron") return `cron ${rule.expr}`;
   if (rule.mode === "fixed") return `每 ${rule.value} ${UNIT_NAME[rule.unit]}`;
   return `每 ${rule.min}~${rule.max} ${UNIT_NAME[rule.unit]}（随机）`;
