@@ -3,7 +3,6 @@
 在 Cronhub（Cloudflare Workers + D1 的 GitHub Actions 调度平台）上新增的「脚本回写」调度类型：
 被触发的 workflow 运行结束后，把脚本算出的精确下次运行时间回写给调度器，覆盖兜底占位时间。
 
-线上实例：https://cronjob.loc.cc（workers.dev 域名 https://cronjob.vipoyz.workers.dev 同样可用）
 
 ## 改动清单
 
