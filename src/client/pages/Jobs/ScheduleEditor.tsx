@@ -19,6 +19,7 @@ type Props = {
 const TABS: { type: Schedule["type"]; label: string }[] = [
   { type: "interval", label: "间隔" },
   { type: "cron", label: "cron 表达式" },
+  { type: "script", label: "脚本回写" },
 ];
 
 // number 输入的原生步进箭头既占宽度又与整体风格不符，隐藏之（键盘上下键仍可步进）
@@ -39,6 +40,13 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
 
   const key = JSON.stringify(value);
   useEffect(() => {
+    // 脚本回写类型没有可预览的规则时间：下次运行由脚本回写决定，跳过预览请求
+    if (value.type === "script") {
+      setPreview([]);
+      setErr("");
+      onError(null);
+      return;
+    }
     const t = setTimeout(async () => {
       try {
         const tzParam = effTz ? `&tz=${encodeURIComponent(effTz)}` : "";
@@ -67,12 +75,34 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
           value={value.type}
           options={TABS.map(t => ({ value: t.type, label: t.label }))}
           onChange={type => onChange(
-            type === "cron" ? { type: "cron", expr: "30 3 * * *" } : EMPTY_SCHEDULE,
+            type === "cron" ? { type: "cron", expr: "30 3 * * *" }
+              : type === "script" ? { type: "script", fallback_hours: 24 }
+              : EMPTY_SCHEDULE,
           )}
         />
       </div>
 
-      {value.type === "cron" ? (
+      {value.type === "script" ? (
+        // 脚本回写：下次运行时间由被触发的脚本经 POST /api/report 回写，
+        // 这里只配回写缺失时的兜底间隔（派发时先占位，脚本回写后覆盖）。
+        <div className={cx(
+          "flex items-stretch overflow-hidden rounded-lg border border-border bg-panel",
+          "transition-colors duration-fast ease-smooth",
+          "focus-within:border-fg/60 focus-within:ring-2 focus-within:ring-fg/12",
+        )}>
+          <span aria-hidden className="shrink-0 self-center whitespace-nowrap pl-3 pr-1 text-xs text-fg-subtle">
+            兜底间隔
+          </span>
+          <div className="min-w-0 flex-1">
+            <Input bare type="number" min={1} max={720} aria-label="兜底间隔（小时）" className={cx("text-center", noSpin)}
+              value={value.fallback_hours ?? 24}
+              onChange={e => onChange({ ...value, fallback_hours: Number(e.target.value) })} />
+          </div>
+          <span aria-hidden className="shrink-0 self-center whitespace-nowrap px-3 text-xs text-fg-subtle">
+            小时
+          </span>
+        </div>
+      ) : value.type === "cron" ? (
         // 连体输入组：左右均分——cron 表达式 | 「时区」标注 + 下拉。与间隔模式
         // 的连体样式同构（一根边框、发丝分隔线、focus-within 整体强调）。
         // 「时区」为纯视觉标注（aria-hidden），读屏走下拉自身的 aria-label。
@@ -156,7 +186,13 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
       {/* 预览做成内嵌的「读数」面板：比控件低一级的面貌，把排布收拢成
           「选择 → 输入 → 读数」三段 */}
       <div className="mt-3 rounded-lg bg-surface px-3 py-2.5 text-xs">
-        {err ? (
+        {value.type === "script" ? (
+          <p className="text-fg-muted">
+            下次运行时间由脚本回写决定：脚本运行结束后调用
+            <span className="font-mono"> POST /api/report </span>
+            （API 令牌鉴权）回写精确时间，覆盖兜底占位；回写缺失时按兜底间隔再次触发。新建任务后先手动触发一次，脚本回写后自动接管。
+          </p>
+        ) : err ? (
           <p role="alert" className="text-danger">{err}</p>
         ) : (
           <div className="text-fg-muted">
