@@ -36,13 +36,15 @@ export const CHANNEL_TYPE_LABEL: Record<Channel["type"], string> = {
 };
 
 export type Schedule = {
-  type: "cron" | "interval";
+  type: "cron" | "interval" | "script";
   expr?: string;
   mode?: "fixed" | "random";
   value?: number;
   min?: number;
   max?: number;
   unit?: "m" | "h" | "d";
+  /** 脚本回写类型：回写缺失时的兜底间隔（小时） */
+  fallback_hours?: number;
 };
 
 export type Job = {
