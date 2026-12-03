@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { requireApiToken } from "./trigger";
-import type { Env, JobRow } from "../types";
+import { decryptText } from "../crypto";
+import type { AccountRow, Env, JobRow } from "../types";
 
 /** 脚本回写下次运行时间：被触发的 workflow 脚本运行结束后，把自己算出的
  * 精确下次运行时间回写到调度器（调度类型为「脚本回写」的任务专用）。
@@ -62,6 +63,29 @@ reportRoutes.post("/", async (c) => {
     if (list.length > 1)
       return c.json({ ok: false, error: `workflow=${workflow} 匹配到多个任务，请带 repo 区分` }, 400);
     job = list[0] ?? null;
+
+    // 下拉创建的任务 workflow_id 存的是 GitHub 数字 ID 而非文件名：
+    // 按文件名未命中时，用该仓库任一任务的 PAT 向 GitHub 反查数字 ID 再匹配。
+    if (!job && repo && /\.ya?ml$/.test(workflow)) {
+      try {
+        const cand = await c.env.DB.prepare("SELECT * FROM jobs WHERE repo=?").bind(repo).all<JobRow>();
+        const cands = cand.results ?? [];
+        const accId = cands[0]?.account_id;
+        if (accId != null) {
+          const acc = await c.env.DB.prepare("SELECT * FROM accounts WHERE id=?").bind(accId).first<AccountRow>();
+          if (acc?.token_encrypted) {
+            const token = await decryptText(acc.token_encrypted, c.env.TOKEN_ENC_KEY);
+            const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}`, {
+              headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "cronhub" },
+            });
+            if (r.ok) {
+              const d = (await r.json()) as { id?: number };
+              if (d.id) job = cands.find((j) => j.workflow_id === String(d.id)) ?? null;
+            }
+          }
+        }
+      } catch { /* 反查失败按未找到处理 */ }
+    }
   }
   if (!job) return c.json({ ok: false, error: "未找到对应任务" }, 404);
 
