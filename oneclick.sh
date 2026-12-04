@@ -1,0 +1,139 @@
+#!/bin/bash
+# ============================================================
+# Cronhub (Node 版) ct8/serv00 一键部署脚本
+# 直接从 GitHub 分支拉取预构建文件部署，无需本地打包上传。
+# 用法（在 ct8/serv00 SSH 终端）:
+#   bash oneclick.sh
+# 可选环境变量:
+#   DOMAIN=xxx.ct8.pl            站点域名（默认 $USER.ct8.pl）
+#   REPO=https://github.com/yfzoyz/Cronhub.git   源码仓库
+#   BRANCH=serv00-ct8            分支
+#   BACKUP_REPO=git@github.com:OWNER/REPO.git   启用每日备份到该私库
+# 幂等：可重复运行（更新部署）；已有 config.json / crontab 触发行不会被覆盖
+# ============================================================
+set -u
+DOMAIN="${DOMAIN:-$USER.ct8.pl}"
+REPO="${REPO:-https://github.com/yfzoyz/Cronhub.git}"
+BRANCH="${BRANCH:-serv00-ct8}"
+BACKUP_REPO="${BACKUP_REPO:-}"
+SRC=~/cronhub-src
+APPDIR=~/domains/$DOMAIN/public_nodejs
+
+echo "== Cronhub ct8 一键部署: $DOMAIN (branch $BRANCH) =="
+
+# --- 0. 拉取分支文件 ---
+if [ -d "$SRC/.git" ]; then
+  git -C "$SRC" fetch --depth 1 origin "$BRANCH" && git -C "$SRC" reset --hard "origin/$BRANCH"
+else
+  git clone --depth 1 --branch "$BRANCH" "$REPO" "$SRC"
+fi
+[ -f "$SRC/dist-node/app.js" ] || { echo "分支里没有 dist-node/app.js，请先在本地跑 npm run build:node 并提交"; exit 1; }
+
+# --- 1. 选带 node:sqlite 的 node ---
+NODE=""
+for v in 26 24 22 20 18; do
+  B=/usr/local/bin/node$v
+  [ -x "$B" ] || continue
+  if $B -e "require('node:sqlite')" 2>/dev/null; then NODE=$B; break; fi
+done
+if [ -z "$NODE" ]; then
+  mkdir -p ~/bin
+  printf '#!/bin/sh\nexec /usr/local/bin/node22 --experimental-sqlite "$@"\n' > ~/bin/node-sqlite
+  chmod +x ~/bin/node-sqlite
+  NODE=$HOME/bin/node-sqlite
+fi
+echo "NODE=$NODE ($($NODE --version))"
+
+# --- 2. 建/改 nodejs 站点 ---
+if devil www list | grep -q "$DOMAIN"; then
+  if devil www list | grep "$DOMAIN" | grep -qi "nodejs"; then
+    echo "站点已是 nodejs 类型"
+  else
+    echo "站点类型转换 -> nodejs"
+    devil www del "$DOMAIN"
+    devil www add "$DOMAIN" nodejs "$NODE" production
+  fi
+else
+  devil www add "$DOMAIN" nodejs "$NODE" production
+fi
+
+# --- 3. 部署文件 + 配置 ---
+mkdir -p "$APPDIR/src"
+cp "$SRC/dist-node/app.js" "$APPDIR/app.js"
+rm -rf "$APPDIR/public"
+cp -r "$SRC/dist-node/public" "$APPDIR/public"
+cp "$SRC/src/schema.sql" "$APPDIR/src/schema.sql"
+cp "$SRC/package.json" "$APPDIR/package.json"
+cd "$APPDIR" || exit 1
+if [ ! -f config.json ]; then
+  ADMIN_PW=$(openssl rand -base64 24 | tr -d '/+=' | head -c 20)
+  ENC_KEY=$(openssl rand -hex 32)
+  printf '{\n  "ADMIN_PASSWORD": "%s",\n  "TOKEN_ENC_KEY": "%s",\n  "SCHEDULER_MODE": "cron"\n}\n' "$ADMIN_PW" "$ENC_KEY" > config.json
+  echo "$ADMIN_PW" > ~/cronhub_admin_password.txt
+  chmod 600 ~/cronhub_admin_password.txt
+  echo "已生成 config.json，管理员密码在 ~/cronhub_admin_password.txt"
+fi
+chmod 600 config.json
+chmod -R a+rX public
+chmod 644 app.js package.json 2>/dev/null || true
+
+devil www restart "$DOMAIN"
+sleep 4
+echo "== 冒烟 =="
+curl -sk -o /dev/null -w "https / -> %{http_code}\n" "https://$DOMAIN/"
+curl -sk "https://$DOMAIN/api/auth/me"; echo
+
+# --- 4. 每分钟调度 crontab（已有触发行则跳过） ---
+if crontab -l 2>/dev/null | grep -q "api/trigger"; then
+  echo "crontab 已有 trigger 行，跳过令牌创建"
+else
+  PW=$(cat ~/cronhub_admin_password.txt)
+  CJ=$(mktemp)
+  curl -sk -c "$CJ" -H 'content-type: application/json' -d "{\"password\":\"$PW\"}" "https://$DOMAIN/api/auth/login" >/dev/null
+  TOKEN=$(curl -sk -b "$CJ" -H 'content-type: application/json' -d '{"name":"ct8-cron"}' "https://$DOMAIN/api/tokens" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+  rm -f "$CJ"
+  if [ -n "$TOKEN" ]; then
+    ( crontab -l 2>/dev/null ; echo "* * * * * curl -sk -X POST -H \"Authorization: Bearer $TOKEN\" https://$DOMAIN/api/trigger >/dev/null 2>&1" ) | crontab -
+    echo "已装每分钟 trigger crontab"
+    curl -sk -X POST -H "Authorization: Bearer $TOKEN" "https://$DOMAIN/api/trigger"; echo
+  else
+    echo "警告: API 令牌创建失败，请登录后台手动建令牌并加 crontab"
+  fi
+fi
+
+# --- 5. 可选：每日备份到 GitHub 私库 ---
+if [ -n "$BACKUP_REPO" ]; then
+  mkdir -p ~/.ssh && chmod 700 ~/.ssh
+  if [ ! -f ~/.ssh/cronhub_backup ]; then
+    ssh-keygen -t ed25519 -N "" -C "cronhub-backup@ct8" -f ~/.ssh/cronhub_backup >/dev/null
+  fi
+  # ssh 会优先用同名 .pub 文件，必须与私钥一致
+  ssh-keygen -y -f ~/.ssh/cronhub_backup > ~/.ssh/cronhub_backup.pub
+  cat > ~/backup.sh <<EOS
+#!/bin/bash
+set -e
+APPDIR=~/domains/$DOMAIN/public_nodejs
+BK=~/cronhub-backup-repo
+export GIT_SSH_COMMAND="ssh -i ~/.ssh/cronhub_backup -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+[ -d "\$BK/.git" ] || git clone $BACKUP_REPO "\$BK"
+cd "\$BK"
+git pull --ff-only
+$NODE -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close()" "\$APPDIR/cronhub.db" || true
+cp "\$APPDIR/cronhub.db" ./cronhub.db
+cp "\$APPDIR/config.json" ./config.json
+git add -A
+git -c user.name="ct8-backup" -c user.email="backup@ct8.local" commit -m "backup \$(date -u +%FT%TZ)" || exit 0
+git push
+EOS
+  chmod +x ~/backup.sh
+  ( crontab -l 2>/dev/null | grep -v "backup.sh" ; echo "30 3 * * * bash ~/backup.sh >> ~/backup.log 2>&1" ) | crontab -
+  echo "已装每日 03:30 备份 crontab"
+  echo ">>> 把下面公钥加到备份仓库 Settings -> Deploy keys（勾选 Allow write access）:"
+  cat ~/.ssh/cronhub_backup.pub
+  echo ">>> 加好后手动跑一次验证: bash ~/backup.sh"
+fi
+
+echo "== 完成 =="
+echo "访问: https://$DOMAIN"
+echo "管理员密码: ~/cronhub_admin_password.txt（登录后请改）"
+crontab -l | sed 's/Bearer [^"]*/Bearer ***/'
