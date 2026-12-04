@@ -37,11 +37,20 @@ export const get = <T,>(path: string): Promise<T> => {
   inflightGets.set(path, p);
   return p;
 };
-export const post = <T,>(path: string, body?: unknown) =>
-  request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
-export const put = <T,>(path: string, body: unknown) =>
-  request<T>(path, { method: "PUT", body: JSON.stringify(body) });
-export const del = <T,>(path: string) => request<T>(path, { method: "DELETE" });
+// 写操作发出前清掉在途 GET：避免慢网下后台轮询的旧 GET 被操作后的
+// 立即刷新复用、拿到修改前快照（clear 后在途请求照常完成，只是不再被复用）。
+export const post = <T,>(path: string, body?: unknown) => {
+  inflightGets.clear();
+  return request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+};
+export const put = <T,>(path: string, body: unknown) => {
+  inflightGets.clear();
+  return request<T>(path, { method: "PUT", body: JSON.stringify(body) });
+};
+export const del = <T,>(path: string) => {
+  inflightGets.clear();
+  return request<T>(path, { method: "DELETE" });
+};
 
 /** 统一的报错文案提取：catch 到的未必是 Error（Promise.reject 可以扔任何值）。 */
 export function errText(e: unknown): string {

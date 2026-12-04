@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Route, Routes } from "react-router-dom";
 import Layout from "./components/Layout";
+import ErrorBoundary from "./components/ErrorBoundary";
 import RequireAuth from "./components/RequireAuth";
 import { ToastProvider } from "./components/Toast";
 import { ConfirmProvider } from "./ui/ConfirmDialog";
@@ -30,6 +31,7 @@ export default function App() {
   return (
     <ToastProvider>
       <ConfirmProvider>
+        <ErrorBoundary>
         <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route path="/login" element={<Login />} />
@@ -44,6 +46,7 @@ export default function App() {
             </Route>
           </Routes>
         </Suspense>
+        </ErrorBoundary>
       </ConfirmProvider>
     </ToastProvider>
   );

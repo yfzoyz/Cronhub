@@ -10,6 +10,7 @@ import {
 import { cx, focusRing } from "../ui/styles";
 import { Logo } from "./Logo";
 import SiteFooter from "./SiteFooter";
+import ErrorBoundary from "./ErrorBoundary";
 import ThemeToggle from "./ThemeToggle";
 
 // 三个设置弹窗只在打开时挂载，拆独立 chunk 按需加载，不进首屏包。
@@ -200,11 +201,13 @@ export default function Layout() {
         <div className="mt-auto"><SiteFooter /></div>
       </div>
 
+      <ErrorBoundary fallback={null}>
       <Suspense fallback={null}>
         {pwOpen && <PasswordDialog open onClose={() => setPwOpen(false)} />}
         {notifyOpen && <NotifyDialog open onClose={() => setNotifyOpen(false)} />}
         {tokensOpen && <TokensDialog open onClose={() => setTokensOpen(false)} />}
       </Suspense>
+      </ErrorBoundary>
     </div>
   );
 }
