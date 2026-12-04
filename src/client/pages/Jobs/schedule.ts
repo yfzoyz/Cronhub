@@ -1,5 +1,5 @@
 import type { Schedule } from "../../types";
-import { fmtClockTz } from "../../utils/time";
+import { fmtCronExprTz } from "../../utils/time";
 
 export const EMPTY_SCHEDULE: Schedule = { type: "interval", mode: "fixed", value: 45, unit: "m" };
 
@@ -100,16 +100,16 @@ export function describeRule(s: Schedule): string {
 }
 
 /**
- * 人类可读的调度描述：cron 带生效时区（空/UTC 显示 UTC）；脚本回写带回写实际
- * 时刻（next_run_at 的 HH:mm），脚本按 UTC 写回故统一标注 UTC，无回写时间时
- * 只带时区。中点分隔。
+ * 人类可读的调度描述：cron 带生效时区（空/UTC 显示 UTC）；脚本回写把回写实际
+ * 时刻（next_run_at，脚本按 UTC 写回）合成 cron 表达式与 cron 任务统一格式，
+ * 无回写时间时只显示类型与 UTC。中点分隔。
  */
 export function describeLocal(s: Schedule, tz?: string | null, nextRunAt?: number | null): string {
   const rule = describeRule(s);
   if (s.type === "cron") return `${rule} · ${tz || "UTC"}`;
   if (s.type === "script") {
-    const clock = fmtClockTz(nextRunAt, "UTC");
-    return clock ? `${rule} ${clock} · UTC` : `${rule} · UTC`;
+    const expr = fmtCronExprTz(nextRunAt, "UTC");
+    return expr ? `cron ${expr} · UTC` : `${rule} · UTC`;
   }
   return rule;
 }

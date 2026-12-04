@@ -65,12 +65,11 @@ export function fmtShortTz(ms: number | null | undefined, tz?: string | null): s
   return `${p(t.month)}-${p(t.day)} ${p(t.hour)}:${p(t.minute)}`;
 }
 
-/** HH:mm（指定时区），调度描述里标注脚本回写实际时刻用；无时间返回 null */
-export function fmtClockTz(ms: number | null | undefined, tz?: string | null): string | null {
+/** 把时刻合成 cron 表达式（分 时 * * *，指定时区），脚本回写调度描述与 cron 统一格式用；无时间返回 null */
+export function fmtCronExprTz(ms: number | null | undefined, tz?: string | null): string | null {
   if (!ms) return null;
   const t = tz ? tzParts(ms, tz) : localParts(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(t.hour)}:${p(t.minute)}`;
+  return `${t.minute} ${t.hour} * * *`;
 }
 
 /** fmtTime 的时区变体：YYYY/M/D HH:mm:ss，按指定 IANA 时区显示 */
