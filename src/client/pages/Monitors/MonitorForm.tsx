@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { LOCAL_TZ, timezoneOptions } from "../Jobs/schedule";
 import { CHANNEL_TYPE_LABEL, type Channel, type Job } from "../../types";
 import { Badge, Button, Checkbox, cx, Drawer, Field, Input, Segmented, Select, Switch, Textarea, useDrawerClose } from "../../ui";
-import { validateHeadersJson, validateKeyword, validateMonitorUrl, validateName } from "../../utils/validate";
+import { validateHeadersJson, validateKeyword, validateMonitorUrl, validateName, validateTriggerUrl } from "../../utils/validate";
 
 export type MonitorFormData = {
   id?: number;
@@ -23,6 +23,9 @@ export type MonitorFormData = {
   /** 联动任务 id；0 = 不联动 */
   on_down_job_id: number;
   on_up_job_id: number;
+  /** 状态切换时 GET 访问的外部触发 URL；"" = 不触发 */
+  on_down_url: string;
+  on_up_url: string;
   /** 暂停时段（HH:MM），"" = 不暂停 */
   pause_start: string;
   pause_end: string;
@@ -34,15 +37,16 @@ export const EMPTY_FORM: MonitorFormData = {
   name: "", url: "", method: "GET", expected_status: "200-299", keyword: "",
   headers_json: "", timeout_sec: 10, interval_min: 5, fail_threshold: 1,
   notify: 0, channelIds: null, on_down_job_id: 0, on_up_job_id: 0,
+  on_down_url: "", on_up_url: "",
   pause_start: "", pause_end: "", timezone: LOCAL_TZ,
 };
 
-type Key = "name" | "url" | "keyword" | "timeout_sec" | "interval_min" | "fail_threshold" | "headers_json" | "expected_status" | "pause";
+type Key = "name" | "url" | "keyword" | "timeout_sec" | "interval_min" | "fail_threshold" | "headers_json" | "expected_status" | "pause" | "on_down_url" | "on_up_url";
 
 const ALL_TOUCHED: Record<Key, boolean> = {
   name: true, url: true, keyword: true, timeout_sec: true,
   interval_min: true, fail_threshold: true, headers_json: true, expected_status: true,
-  pause: true,
+  pause: true, on_down_url: true, on_up_url: true,
 };
 
 /** 暂停时段的可选时刻（30 分钟粒度） */
@@ -90,6 +94,8 @@ function validate(f: MonitorFormData): Record<Key, string | null> {
     pause: (f.pause_start || f.pause_end) && (!f.pause_start || !f.pause_end)
       ? "开始与结束需同时设置"
       : f.pause_start && f.pause_start === f.pause_end ? "起止时间相同" : null,
+    on_down_url: validateTriggerUrl(f.on_down_url),
+    on_up_url: validateTriggerUrl(f.on_up_url),
   };
 }
 
@@ -327,8 +333,22 @@ export default function MonitorForm({
               </Select>
             )}
           </Field>
+          <Field label="离线时访问 URL（可选）" hint="判定离线的瞬间 GET 访问一次，如重启接口 https://example.com/restart?pwd=xxx；只允许公网地址，URL 含密码会明文存库" error={err("on_down_url")}>
+            {({ id, describedBy }) => (
+              <Input id={id} aria-describedby={describedBy} invalid={!!err("on_down_url")}
+                value={form.on_down_url} placeholder="https://example.com/restart?pwd=xxx" className="font-mono text-xs"
+                onBlur={touch("on_down_url")} onChange={e => set({ on_down_url: e.target.value })} />
+            )}
+          </Field>
+          <Field label="恢复时访问 URL（可选）" hint="从离线恢复的瞬间 GET 访问一次；留空不触发" error={err("on_up_url")}>
+            {({ id, describedBy }) => (
+              <Input id={id} aria-describedby={describedBy} invalid={!!err("on_up_url")}
+                value={form.on_up_url} placeholder="https://example.com/recover?pwd=xxx" className="font-mono text-xs"
+                onBlur={touch("on_up_url")} onChange={e => set({ on_up_url: e.target.value })} />
+            )}
+          </Field>
           <p className="text-xs text-fg-subtle">
-            联动触发会像手动触发一样记录运行并追踪执行结果；仅状态切换时触发一次，不会随每次失败重复触发。
+            联动触发会像手动触发一样记录运行并追踪执行结果；URL 触发与联动任务并行、互不影响；都仅状态切换时触发一次，不会随每次失败重复触发。通知里只显示不带参数的地址。
           </p>
         </Group>
 

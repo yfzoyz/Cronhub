@@ -27,6 +27,9 @@ type MonitorInput = {
   fail_threshold: number;
   on_down_job_id: number | null;
   on_up_job_id: number | null;
+  /** 状态切换时 GET 访问的外部触发 URL；NULL = 不触发 */
+  on_down_url: string | null;
+  on_up_url: string | null;
   /** 暂停时段（本地时钟 HH:MM），NULL = 不暂停 */
   pause_start: string | null;
   pause_end: string | null;
@@ -140,6 +143,20 @@ function validateMonitorBody(body: Record<string, unknown>): { ok: true; data: M
     return { ok: false, error: "联动任务选择无效" };
   }
 
+  // 联动触发 URL：可空；非空时只允许公网 http(s)（与探测地址同口径，query 可带参数）
+  const parseLinkUrl = (v: unknown, label: string): { ok: true; value: string | null } | { ok: false; error: string } => {
+    const raw = typeof v === "string" ? v.trim() : "";
+    if (!raw) return { ok: true, value: null };
+    if (raw.length > 2048) return { ok: false, error: `${label}过长（≤2048 字符）` };
+    const chk = checkPublicUrl(raw);
+    if (!chk.ok) return { ok: false, error: `${label}：${chk.error}` };
+    return { ok: true, value: chk.url.href };
+  };
+  const on_down_url_r = parseLinkUrl(body.on_down_url, "离线触发 URL");
+  if (!on_down_url_r.ok) return { ok: false, error: on_down_url_r.error };
+  const on_up_url_r = parseLinkUrl(body.on_up_url, "恢复触发 URL");
+  if (!on_up_url_r.ok) return { ok: false, error: on_up_url_r.error };
+
   // 暂停时段：两者同时设置（HH:MM，可跨天），窗口内跳过探测；起止相同无意义
   const pause_start = typeof body.pause_start === "string" ? body.pause_start.trim() : "";
   const pause_end = typeof body.pause_end === "string" ? body.pause_end.trim() : "";
@@ -156,7 +173,7 @@ function validateMonitorBody(body: Record<string, unknown>): { ok: true; data: M
 
   return {
     ok: true,
-    data: { name, url, method, expected_status: expected_status.value, keyword, headers_json, timeout_ms, interval_seconds, enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id, pause_start: pause_start || null, pause_end: pause_end || null, timezone },
+    data: { name, url, method, expected_status: expected_status.value, keyword, headers_json, timeout_ms, interval_seconds, enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id, on_down_url: on_down_url_r.value, on_up_url: on_up_url_r.value, pause_start: pause_start || null, pause_end: pause_end || null, timezone },
   };
 }
 
@@ -286,13 +303,13 @@ monitorRoutes.post("/", async (c) => {
   const now = Date.now();
   const monitor = await c.env.DB.prepare(
     `INSERT INTO monitors (name, url, method, expected_status, keyword, headers_json, timeout_ms, interval_seconds,
-       enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id,
+       enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id, on_down_url, on_up_url,
        pause_start, pause_end, timezone, status, fail_streak, next_run_at, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?, 'pending', 0, ?, ?, ?) RETURNING *`,
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?, 'pending', 0, ?, ?, ?) RETURNING *`,
   )
     .bind(v.data.name, v.data.url, v.data.method, v.data.expected_status, v.data.keyword, v.data.headers_json,
       v.data.timeout_ms, v.data.interval_seconds, v.data.enabled, v.data.notify, v.data.notify_channel_ids,
-      v.data.fail_threshold, v.data.on_down_job_id, v.data.on_up_job_id,
+      v.data.fail_threshold, v.data.on_down_job_id, v.data.on_up_job_id, v.data.on_down_url, v.data.on_up_url,
       v.data.pause_start, v.data.pause_end, v.data.timezone, now, now, now)
     .first<MonitorRow>();
   return c.json({ ok: true, data: monitor }, 201);
@@ -320,11 +337,13 @@ monitorRoutes.put("/:id", async (c) => {
   await c.env.DB.prepare(
     `UPDATE monitors SET name=?, url=?, method=?, expected_status=?, keyword=?, headers_json=?, timeout_ms=?,
        interval_seconds=?, enabled=?, notify=?, notify_channel_ids=?, fail_threshold=?, on_down_job_id=?, on_up_job_id=?,
+       on_down_url=?, on_up_url=?,
        status=?, fail_streak=?, next_run_at=?, updated_at=?, pause_start=?, pause_end=?, timezone=? WHERE id=?`,
   )
     .bind(v.data.name, v.data.url, v.data.method, v.data.expected_status, v.data.keyword, v.data.headers_json,
       v.data.timeout_ms, v.data.interval_seconds, v.data.enabled, v.data.notify, v.data.notify_channel_ids,
-      v.data.fail_threshold, v.data.on_down_job_id, v.data.on_up_job_id, status, failStreak, now, now,
+      v.data.fail_threshold, v.data.on_down_job_id, v.data.on_up_job_id, v.data.on_down_url, v.data.on_up_url,
+      status, failStreak, now, now,
       v.data.pause_start, v.data.pause_end, v.data.timezone, id)
     .run();
   const updated = await c.env.DB.prepare("SELECT * FROM monitors WHERE id=?").bind(id).first<MonitorRow>();

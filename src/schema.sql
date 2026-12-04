@@ -95,6 +95,10 @@ CREATE TABLE IF NOT EXISTS monitors (
   fail_threshold INTEGER NOT NULL DEFAULT 1,
   on_down_job_id INTEGER REFERENCES jobs(id),
   on_up_job_id INTEGER REFERENCES jobs(id),
+  -- 状态切换时 GET 访问一次的外部触发 URL（如重启接口）；NULL = 不触发。
+  -- 明文存储（与通知 Webhook 同口径，单管理员自用），公开状态页不返回这两列
+  on_down_url TEXT,
+  on_up_url TEXT,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','up','down')),
   fail_streak INTEGER NOT NULL DEFAULT 0,
   last_latency_ms INTEGER,

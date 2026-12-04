@@ -72,6 +72,9 @@ export type MonitorRow = {
   /** down / up 状态转换时联动触发的任务；NULL = 不联动 */
   on_down_job_id: number | null;
   on_up_job_id: number | null;
+  /** down / up 状态转换时 GET 访问一次的外部触发 URL；NULL = 不触发 */
+  on_down_url: string | null;
+  on_up_url: string | null;
   /** 暂停时段（本地时钟 HH:MM），NULL = 不暂停；窗口内跳过探测 */
   pause_start: string | null;
   pause_end: string | null;

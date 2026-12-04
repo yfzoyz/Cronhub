@@ -113,6 +113,7 @@ export default function Monitors() {
       timezone: m.timezone ?? LOCAL_TZ,
       notify: m.notify ?? 0, channelIds,
       on_down_job_id: m.on_down_job_id ?? 0, on_up_job_id: m.on_up_job_id ?? 0,
+      on_down_url: m.on_down_url ?? "", on_up_url: m.on_up_url ?? "",
     });
   }
 
@@ -134,6 +135,8 @@ export default function Monitors() {
       notify_channel_ids: channelIds,
       on_down_job_id: rest.on_down_job_id || null,
       on_up_job_id: rest.on_up_job_id || null,
+      on_down_url: rest.on_down_url.trim() || null,
+      on_up_url: rest.on_up_url.trim() || null,
       enabled: editing ? editing.enabled : 1,
     };
     try {
@@ -168,13 +171,14 @@ export default function Monitors() {
     setProbingId(m.id);
     try {
       const d = await post<ProbeOutcome>(`/api/monitors/${m.id}/probe`);
-      const link = d.linkJobName ? `，已联动触发「${d.linkJobName}」` : "";
+      const link = `${d.linkJobName ? `，已联动触发「${d.linkJobName}」` : ""}${d.linkUrlLabel ? `，已访问触发URL ${d.linkUrlLabel}` : ""}`;
       if (d.result.status === "up") {
         toast(`检测成功：HTTP ${d.result.http_status ?? "-"} · ${d.result.latency_ms}ms${link}`);
       } else {
         toast(`检测失败：${d.result.error ?? "未知错误"}${link}`, "err");
       }
       if (d.linkError) toast(`联动任务触发失败：${d.linkError}`, "err");
+      if (d.linkUrlError) toast(`URL触发失败：${d.linkUrlError}`, "err");
       await load().catch(() => {});
     } catch (e) {
       toast(errText(e), "err");

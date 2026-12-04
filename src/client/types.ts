@@ -113,6 +113,9 @@ export type Monitor = {
   fail_threshold: number;
   on_down_job_id: number | null;
   on_up_job_id: number | null;
+  /** 状态切换时 GET 访问的外部触发 URL；NULL = 不触发 */
+  on_down_url: string | null;
+  on_up_url: string | null;
   /** 暂停时段（本地时钟 HH:MM），NULL = 不暂停；窗口内跳过探测 */
   pause_start: string | null;
   pause_end: string | null;
@@ -171,6 +174,9 @@ export type ProbeOutcome = {
   failStreak: number;
   linkJobName: string | null;
   linkError: string | null;
+  /** URL 触发的脱敏展示名（成功时；不含 query） */
+  linkUrlLabel: string | null;
+  linkUrlError: string | null;
 };
 
 export type Stats = {

@@ -46,6 +46,20 @@ export function validateMonitorUrl(v: string): string | null {
   }
 }
 
+/** 联动触发 URL：可选，≤2048 字符，http/https（公网校验在服务端）。 */
+export function validateTriggerUrl(v: string): string | null {
+  const t = v.trim();
+  if (!t) return null;
+  if (t.length > 2048) return "URL 过长（≤2048 字符）";
+  try {
+    const u = new URL(t);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "URL 必须是 http/https 地址";
+    return null;
+  } catch {
+    return "URL 格式无效";
+  }
+}
+
 /** 关键词：可选，≤200 字符。 */
 export function validateKeyword(v: string): string | null {
   return v.trim().length > 200 ? "关键词长度不能超过 200 字符" : null;

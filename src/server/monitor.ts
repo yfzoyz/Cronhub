@@ -2,7 +2,7 @@
 // 访问），状态变化推送通知并可联动触发任务（离线自动恢复场景）。探测是尽力而为：
 // 单个监控的任何异常只影响自己，绝不拖垮其余监控与调度循环。
 import { BudgetExhaustedError, type SubrequestBudget } from "./budget";
-import { notifyLinkJobFailed, notifyMonitorDown, notifyMonitorUp, getChannels, sendNotify, type ChannelRow, type NotifyPayload } from "./notify";
+import { notifyLinkJobFailed, notifyLinkUrlFailed, notifyMonitorDown, notifyMonitorUp, getChannels, sendNotify, type ChannelRow, type NotifyPayload } from "./notify";
 import { triggerJobOnce, type WaitUntilHost } from "./scheduler";
 import {
   DEFAULT_HEARTBEAT_RETENTION_DAYS,
@@ -58,6 +58,74 @@ async function readBodyPrefix(res: Response, maxBytes = KEYWORD_MAX_BYTES): Prom
 /** 及时释放不再需要的响应体，避免连接挂着等 GC。 */
 async function drainBody(res: Response): Promise<void> {
   try { await res.body?.cancel(); } catch { /* 已结束的流 cancel 会报错，忽略 */ }
+}
+
+/** 触发 URL 的脱敏展示名：只保留 origin+路径，绝不带 query（常含 pwd/token）。 */
+export function linkUrlLabel(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return "触发URL";
+  }
+}
+
+export type LinkUrlResult = { ok: boolean; label: string; error: string | null };
+
+/**
+ * 状态切换时 GET 访问一次外部触发 URL（如重启接口）。
+ * 与探测同口径：fetch 前 SSRF 复验、重定向手动逐跳复验（最多 3 跳）、
+ * 每跳计入共享子请求预算。成功 = 最终状态码 200-399。尽力而为，
+ * 绝不外抛；错误文案只带脱敏 label，不泄漏 query 里的凭据。
+ */
+export async function triggerLinkUrl(
+  rawUrl: string,
+  fetchFn: typeof fetch = fetch,
+  budget?: SubrequestBudget,
+  timeoutMs = 10_000,
+): Promise<LinkUrlResult> {
+  const label = linkUrlLabel(rawUrl);
+  const urlCheck = checkPublicUrl(rawUrl);
+  if (!urlCheck.ok) return { ok: false, label, error: `URL 不安全：${urlCheck.error}` };
+  if (budget && !budget.tryAcquire()) {
+    return { ok: false, label, error: "子请求预算耗尽，URL 触发跳过" };
+  }
+  try {
+    let target = urlCheck.url.href;
+    let res = await fetchFn(target, {
+      method: "GET",
+      headers: { "User-Agent": "cronhub-monitor-trigger", Accept: "*/*" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    for (let hop = 0; hop < 3 && res.status >= 300 && res.status < 400; hop++) {
+      const loc = res.headers.get("location");
+      if (!loc) break;
+      const next = new URL(loc, target);
+      const hopCheck = checkPublicUrl(next.href);
+      if (!hopCheck.ok) {
+        await drainBody(res);
+        return { ok: false, label, error: `重定向目标不安全：${hopCheck.error}` };
+      }
+      if (budget && !budget.tryAcquire()) break; // 停在当前 3xx 按成功判定
+      await drainBody(res);
+      target = hopCheck.url.href;
+      res = await fetchFn(target, {
+        method: "GET",
+        headers: { "User-Agent": "cronhub-monitor-trigger", Accept: "*/*" },
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    }
+    const status = res.status;
+    await drainBody(res);
+    if (status >= 200 && status < 400) return { ok: true, label, error: null };
+    return { ok: false, label, error: `状态码 ${status}` };
+  } catch (e) {
+    const err = e as Error;
+    const timedOut = err.name === "TimeoutError" || err.name === "AbortError";
+    return { ok: false, label, error: timedOut ? `访问超时（${Math.round(timeoutMs / 1000)}s 无响应）` : "网络错误" };
+  }
 }
 
 /**
@@ -257,6 +325,10 @@ export type ProbeOutcome = {
   linkJobName: string | null;
   /** 联动触发失败的错误描述 */
   linkError: string | null;
+  /** URL 触发的脱敏展示名（成功访问时，通知文案用；不含 query） */
+  linkUrlLabel: string | null;
+  /** URL 触发失败的错误描述 */
+  linkUrlError: string | null;
 };
 
 /**
@@ -337,7 +409,21 @@ export async function probeAndRecord(
       else linkJobName = job.name;
     }
   }
-  return { result, downTransition, upTransition, failStreak, linkJobName, linkError };
+
+  // 状态转换时的 URL 触发：与联动任务并行独立，任一失败不影响另一个。
+  let linkUrlLabel: string | null = null;
+  let linkUrlError: string | null = null;
+  const linkUrl = downTransition
+    ? monitor.on_down_url
+    : upTransition
+      ? monitor.on_up_url
+      : null;
+  if (linkUrl) {
+    const r = await triggerLinkUrl(linkUrl, fetchFn, budget);
+    if (r.ok) linkUrlLabel = r.label;
+    else linkUrlError = r.error ?? "访问失败";
+  }
+  return { result, downTransition, upTransition, failStreak, linkJobName, linkError, linkUrlLabel, linkUrlError };
 }
 
 /** 监控级渠道选择：notify=0 关闭；channel_ids 为 JSON 数组多选；NULL/空/损坏 = 全部渠道 */
@@ -411,6 +497,7 @@ export async function runDueMonitors(
               name: monitor.name,
               error: outcome.result.error,
               linkJobName: outcome.linkJobName,
+              linkUrlLabel: outcome.linkUrlLabel,
             }),
           });
           // 联动触发失败也是无人值守事故，走同一组渠道告警（notify 关闭时静默）
@@ -420,6 +507,15 @@ export async function runDueMonitors(
               payload: notifyLinkJobFailed({
                 name: monitor.name,
                 error: outcome.linkError,
+              }),
+            });
+          }
+          if (outcome.linkUrlError) {
+            notifications.push({
+              channels: mChannels,
+              payload: notifyLinkUrlFailed({
+                name: monitor.name,
+                error: outcome.linkUrlError,
               }),
             });
           }
@@ -433,8 +529,18 @@ export async function runDueMonitors(
             httpStatus: outcome.result.http_status,
             latencyMs: outcome.result.latency_ms,
             linkJobName: outcome.linkJobName,
+            linkUrlLabel: outcome.linkUrlLabel,
           }),
         });
+        if (outcome.linkUrlError) {
+          notifications.push({
+            channels: mChannels,
+            payload: notifyLinkUrlFailed({
+              name: monitor.name,
+              error: outcome.linkUrlError,
+            }),
+          });
+        }
       }
     } catch (e) {
       // 预算在临界点耗尽：探测未开始，静默跳过不落库、不计 down

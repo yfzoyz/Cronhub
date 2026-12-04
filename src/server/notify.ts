@@ -127,28 +127,41 @@ export function notifyAccountInvalid(p: { name: string }): NotifyPayload {
   return compose("account_invalid", `[${p.name}] [🔑 PAT 已失效] 请到「账号」页更新令牌`);
 }
 
-export function notifyMonitorDown(p: { name: string; error?: string | null; linkJobName?: string | null }): NotifyPayload {
+/** 联动附加行：任务与 URL 触发可同时存在，各占一行；URL 只带脱敏 label */
+function linkExtra(p: { linkJobName?: string | null; linkUrlLabel?: string | null }): string | undefined {
+  const lines: string[] = [];
+  if (p.linkJobName) lines.push(`已联动触发「${p.linkJobName}」`);
+  if (p.linkUrlLabel) lines.push(`已访问触发URL ${p.linkUrlLabel}`);
+  return lines.length ? lines.join("\n") : undefined;
+}
+
+export function notifyMonitorDown(p: { name: string; error?: string | null; linkJobName?: string | null; linkUrlLabel?: string | null }): NotifyPayload {
   return compose(
     "monitor_down",
     `[${p.name}] [🔴 离线]${p.error ? ` ${p.error}` : ""}`,
-    p.linkJobName ? `已联动触发「${p.linkJobName}」` : undefined,
+    linkExtra(p),
   );
 }
 
-export function notifyMonitorUp(p: { name: string; httpStatus?: number | null; latencyMs?: number | null; linkJobName?: string | null }): NotifyPayload {
+export function notifyMonitorUp(p: { name: string; httpStatus?: number | null; latencyMs?: number | null; linkJobName?: string | null; linkUrlLabel?: string | null }): NotifyPayload {
   const probe = p.httpStatus != null
     ? `HTTP ${p.httpStatus}${p.latencyMs != null ? ` · ${p.latencyMs}ms` : ""}`
     : null;
   return compose(
     "monitor_up",
     `[${p.name}] [✅ 恢复]${probe ? ` ${probe}` : ""}`,
-    p.linkJobName ? `已联动触发「${p.linkJobName}」` : undefined,
+    linkExtra(p),
   );
 }
 
 /** 监控联动触发失败：event 复用 job_failed（通用接收端按事件分发），文案独立 */
 export function notifyLinkJobFailed(p: { name: string; error?: string | null }): NotifyPayload {
   return compose("job_failed", `[${p.name}] [❌ 联动触发失败]${p.error ? ` ${p.error}` : ""}`);
+}
+
+/** 监控 URL 触发失败：event 复用 job_failed，文案独立；error 不含 URL query */
+export function notifyLinkUrlFailed(p: { name: string; error?: string | null }): NotifyPayload {
+  return compose("job_failed", `[${p.name}] [❌ URL触发失败]${p.error ? ` ${p.error}` : ""}`);
 }
 
 export function notifyTest(p: { channelName: string }): NotifyPayload {

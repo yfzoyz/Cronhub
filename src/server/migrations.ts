@@ -130,6 +130,15 @@ const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    // 监控状态切换时 GET 访问外部触发 URL（与联动任务并行，互不影响）。
+    id: 6,
+    name: "monitor-link-urls",
+    statements: [
+      "ALTER TABLE monitors ADD COLUMN on_down_url TEXT",
+      "ALTER TABLE monitors ADD COLUMN on_up_url TEXT",
+    ],
+  },
 ];
 
 let migrated = false;
