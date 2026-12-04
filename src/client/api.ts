@@ -32,7 +32,9 @@ export const get = <T,>(path: string): Promise<T> => {
   const existing = inflightGets.get(path);
   if (existing) return existing as Promise<T>;
   const p = request<T>(path).finally(() => {
-    inflightGets.delete(path);
+    // 写操作 clear() 后新 GET 可能已把同 path 换成新 Promise；旧请求结算时
+    // 只删自己那条，避免把还在飞的新请求误摘（误摘仅多发一次请求，无正确性问题）
+    if (inflightGets.get(path) === p) inflightGets.delete(path);
   });
   inflightGets.set(path, p);
   return p;

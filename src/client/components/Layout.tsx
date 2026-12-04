@@ -201,12 +201,21 @@ export default function Layout() {
         <div className="mt-auto"><SiteFooter /></div>
       </div>
 
+      {/* 三个弹窗各包一层边界：某个 chunk 加载失败只锁死它自己，不连坐另外两个 */}
       <ErrorBoundary fallback={null}>
-      <Suspense fallback={null}>
-        {pwOpen && <PasswordDialog open onClose={() => setPwOpen(false)} />}
-        {notifyOpen && <NotifyDialog open onClose={() => setNotifyOpen(false)} />}
-        {tokensOpen && <TokensDialog open onClose={() => setTokensOpen(false)} />}
-      </Suspense>
+        <Suspense fallback={null}>
+          {pwOpen && <PasswordDialog open onClose={() => setPwOpen(false)} />}
+        </Suspense>
+      </ErrorBoundary>
+      <ErrorBoundary fallback={null}>
+        <Suspense fallback={null}>
+          {notifyOpen && <NotifyDialog open onClose={() => setNotifyOpen(false)} />}
+        </Suspense>
+      </ErrorBoundary>
+      <ErrorBoundary fallback={null}>
+        <Suspense fallback={null}>
+          {tokensOpen && <TokensDialog open onClose={() => setTokensOpen(false)} />}
+        </Suspense>
       </ErrorBoundary>
     </div>
   );
