@@ -41,7 +41,7 @@ npm run deploy
 
 ### serv00 / ct8.pl（Node 版，serv00-ct8 分支）
 
-服务端代码零改动，只换运行时绑定：D1 → `node:sqlite` 垫片（`node/d1shim.ts`）、ASSETS → 本地文件、Ratelimit → 进程内计数、Cron Trigger → 外部 crontab 每分钟 `POST /api/trigger`（`SCHEDULER_MODE=cron`，也可设 `interval` 用进程内定时器）、Secrets → 环境变量或站点目录 `config.json`（chmod 600）。
+服务端代码零改动，只换运行时绑定：D1 → `node:sqlite` 垫片（`node/d1shim.ts`）、ASSETS → 本地文件、Ratelimit → 进程内计数、Cron Trigger → 进程内精确调度（`SCHEDULER_MODE=interval` 默认：每秒查最近到期时间、到点即跑，秒级精度；`cron` 模式则由外部 crontab `POST /api/trigger` 驱动）、Secrets → 环境变量或站点目录 `config.json`（chmod 600）。
 
 一键部署（在 ct8/serv00 SSH 终端，脚本自己从本分支拉预构建文件 `dist-node/`，服务器上不用构建）：
 
@@ -52,7 +52,7 @@ bash oneclick.sh
 # 可选：BACKUP_REPO=git@github.com:OWNER/REPO.git 启用每日备份（deploy key 认证）
 ```
 
-脚本会选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）、建/改 Node.js 类型站点（Passenger）、生成 `config.json` 与管理员密码（`~/cronhub_admin_password.txt`）、静态文件 a+rX、重启冒烟、建 API 令牌并装每分钟 trigger crontab；幂等可重跑（即更新部署），已有配置不覆盖。
+脚本会选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）、建/改 Node.js 类型站点（Passenger）、生成 `config.json` 与管理员密码（`~/cronhub_admin_password.txt`）、静态文件 a+rX、重启冒烟、装每分钟保活 ping crontab（只防 Passenger 空闲回收进程，不参与调度）；幂等可重跑（即更新部署），已有配置不覆盖。
 
 改代码后刷新预构建产物：本地 `npm run build:node`（产出 `dist-node/app.js` + `dist-node/public/`）并提交到本分支。细节与注意事项见 [README-serv00-ct8.md](README-serv00-ct8.md)。
 
@@ -175,8 +175,8 @@ curl -X POST https://<你的域名>/api/report \
 | 纯平台 Cron（默认） | 保留 `wrangler.jsonc` 的 `triggers.crons` |
 | 纯外部驱动 | 删除 `triggers` 块（免费计划 Cron 配额共 5 个、不足导致部署失败时的处置），由外部 cron 定时调用 |
 | 两者并存 | 任务按 `next_run_at` 乐观锁认领，重复唤醒只空跑 |
-| Node 版外部驱动（serv00/ct8 默认） | `config.json` 设 `SCHEDULER_MODE=cron`，主机 crontab 每分钟调用本接口（一键脚本自动装好）；Passenger 进程可能被空闲回收，不要依赖进程内定时器 |
-| Node 版进程内驱动 | `SCHEDULER_MODE=interval`，进程每 60 秒自驱一轮（适合常驻进程的部署形态） |
+| Node 版进程内驱动（serv00/ct8 默认） | `SCHEDULER_MODE=interval`：进程每秒查最近到期时间、到点即跑（秒级精度），60 秒保底一轮；一键脚本另装每分钟保活 ping 防 Passenger 空闲回收（不参与调度） |
+| Node 版外部驱动 | `config.json` 设 `SCHEDULER_MODE=cron`，主机 crontab 每分钟调用本接口 |
 
 限频（配额均为 5 次/60 秒，见 `wrangler.jsonc` 的 `RATE_LIMITER`）：登录按 IP 计数（成功也计数，限流在验密之前）；`/api/trigger` 认证前按 IP、认证后全局各一层；`/api/report` 按 IP 独立计数（与 trigger 互不抢配额），同一出口 IP 一分钟内回写超过 5 次会返回 429。令牌明文只在创建时展示一次，库里只存 SHA-256 哈希（列表只显示前缀）；令牌可随时撤销，撤销即 401。
 
@@ -208,7 +208,7 @@ Node 版本地运行（需 Node ≥22.5 的 `node:sqlite`，24/26 免 flag）：
 ```bash
 npm run build:node
 ADMIN_PASSWORD=test TOKEN_ENC_KEY=$(openssl rand -hex 32) node dist-node/app.js
-# 数据文件默认 ./cronhub.db；SCHEDULER_MODE=interval 时进程内每分钟自驱
+# 数据文件默认 ./cronhub.db；SCHEDULER_MODE=interval 时进程内秒级自驱
 ```
 
 本地联调（本地 D1，不碰线上数据）：

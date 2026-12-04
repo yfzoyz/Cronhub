@@ -1,9 +1,11 @@
 // Cronhub Node 入口：复用 Workers 版 src/worker.ts 的 fetch/scheduled 处理器，
 // 只替换运行时绑定（D1→node:sqlite、ASSETS→本地文件、Ratelimit→进程内）。
 // 调度两种驱动：
-//  - SCHEDULER_MODE=interval（默认）：进程内每 60 秒跑一轮 scheduled
+//  - SCHEDULER_MODE=interval（默认）：进程内精确调度——每轮跑完后查库里最近的
+//    next_run_at，setTimeout 到点唤醒（秒级精度，上限 60 秒保底轮询 runtrack）
 //  - SCHEDULER_MODE=cron：不自驱，靠外部 crontab 每分钟 POST /api/trigger
-//    （Passenger 托管时进程可能被空闲回收，推荐 cron 模式兼保活）
+// Passenger 托管时进程可能被空闲回收，interval 模式建议配一个低频保活 ping
+// （只保活进程，不参与调度，见 oneclick.sh）
 import { readFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,10 +61,30 @@ serve(
 );
 
 if ((cfg("SCHEDULER_MODE") || "interval") === "interval") {
-  const tick = () =>
-    worker
-      .scheduled({} as never, env as never, ctx as never)
-      .catch((e) => console.error("scheduled error:", e));
-  setInterval(tick, 60_000);
+  // 精确调度：每秒查一次最近到期时间（纯本地 SQLite 查询，零外部请求），
+  // 到点立刻跑一轮 scheduled；无到期时每 60 秒保底一轮（runtrack 轮询与
+  // 心跳靠保底轮推进，GitHub API 轮询频率不变）
+  const nextDue = async (): Promise<number> => {
+    try {
+      const row = await env.DB.prepare(
+        "SELECT MIN(next_run_at) AS due FROM (SELECT next_run_at FROM jobs WHERE enabled=1 UNION ALL SELECT next_run_at FROM monitors WHERE enabled=1)",
+      ).first<{ due: number | null }>();
+      return row?.due ?? 0;
+    } catch {
+      return 0;
+    }
+  };
+  let lastFull = 0;
+  const tick = async () => {
+    const now = Date.now();
+    const due = await nextDue();
+    if ((due > 0 && due <= now) || now - lastFull >= 60_000) {
+      lastFull = now;
+      await worker
+        .scheduled({} as never, env as never, ctx as never)
+        .catch((e) => console.error("scheduled error:", e));
+    }
+    setTimeout(tick, 1_000);
+  };
   tick();
 }

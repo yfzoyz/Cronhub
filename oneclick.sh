@@ -68,10 +68,13 @@ cd "$APPDIR" || exit 1
 if [ ! -f config.json ]; then
   ADMIN_PW=$(openssl rand -base64 24 | tr -d '/+=' | head -c 20)
   ENC_KEY=$(openssl rand -hex 32)
-  printf '{\n  "ADMIN_PASSWORD": "%s",\n  "TOKEN_ENC_KEY": "%s",\n  "SCHEDULER_MODE": "cron"\n}\n' "$ADMIN_PW" "$ENC_KEY" > config.json
+  printf '{\n  "ADMIN_PASSWORD": "%s",\n  "TOKEN_ENC_KEY": "%s",\n  "SCHEDULER_MODE": "interval"\n}\n' "$ADMIN_PW" "$ENC_KEY" > config.json
   echo "$ADMIN_PW" > ~/cronhub_admin_password.txt
   chmod 600 ~/cronhub_admin_password.txt
   echo "已生成 config.json，管理员密码在 ~/cronhub_admin_password.txt"
+elif grep -q '"SCHEDULER_MODE": *"cron"' config.json; then
+  sed -i 's/"SCHEDULER_MODE": *"cron"/"SCHEDULER_MODE": "interval"/' config.json
+  echo "config.json: SCHEDULER_MODE cron -> interval（进程内秒级调度）"
 fi
 chmod 600 config.json
 chmod -R a+rX public
@@ -83,22 +86,16 @@ echo "== 冒烟 =="
 curl -sk -o /dev/null -w "https / -> %{http_code}\n" "https://$DOMAIN/"
 curl -sk "https://$DOMAIN/api/auth/me"; echo
 
-# --- 4. 每分钟调度 crontab（已有触发行则跳过） ---
+# --- 4. 保活 crontab（调度在进程内秒级进行，crontab 只防 Passenger 空闲回收） ---
 if crontab -l 2>/dev/null | grep -q "api/trigger"; then
-  echo "crontab 已有 trigger 行，跳过令牌创建"
+  crontab -l 2>/dev/null | grep -v "api/trigger" | crontab -
+  echo "已移除旧的每分钟 trigger crontab（调度改进程内）"
+fi
+if crontab -l 2>/dev/null | grep -q "api/auth/me"; then
+  echo "保活 crontab 已存在，跳过"
 else
-  PW=$(cat ~/cronhub_admin_password.txt)
-  CJ=$(mktemp)
-  curl -sk -c "$CJ" -H 'content-type: application/json' -d "{\"password\":\"$PW\"}" "https://$DOMAIN/api/auth/login" >/dev/null
-  TOKEN=$(curl -sk -b "$CJ" -H 'content-type: application/json' -d '{"name":"ct8-cron"}' "https://$DOMAIN/api/tokens" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-  rm -f "$CJ"
-  if [ -n "$TOKEN" ]; then
-    ( crontab -l 2>/dev/null ; echo "* * * * * curl -sk -X POST -H \"Authorization: Bearer $TOKEN\" https://$DOMAIN/api/trigger >/dev/null 2>&1" ) | crontab -
-    echo "已装每分钟 trigger crontab"
-    curl -sk -X POST -H "Authorization: Bearer $TOKEN" "https://$DOMAIN/api/trigger"; echo
-  else
-    echo "警告: API 令牌创建失败，请登录后台手动建令牌并加 crontab"
-  fi
+  ( crontab -l 2>/dev/null ; echo "* * * * * curl -sk https://$DOMAIN/api/auth/me >/dev/null 2>&1" ) | crontab -
+  echo "已装每分钟保活 ping（仅保活进程，不参与调度）"
 fi
 
 # --- 5. 可选：每日备份到 GitHub 私库 ---

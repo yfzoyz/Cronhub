@@ -6745,7 +6745,25 @@ serve(
   (info) => console.log(`cronhub-node listening on :${info.port} (db=${dbPath})`)
 );
 if ((cfg("SCHEDULER_MODE") || "interval") === "interval") {
-  const tick = () => worker_default.scheduled({}, env, ctx).catch((e) => console.error("scheduled error:", e));
-  setInterval(tick, 6e4);
+  const nextDue = async () => {
+    try {
+      const row = await env.DB.prepare(
+        "SELECT MIN(next_run_at) AS due FROM (SELECT next_run_at FROM jobs WHERE enabled=1 UNION ALL SELECT next_run_at FROM monitors WHERE enabled=1)"
+      ).first();
+      return row?.due ?? 0;
+    } catch {
+      return 0;
+    }
+  };
+  let lastFull = 0;
+  const tick = async () => {
+    const now = Date.now();
+    const due = await nextDue();
+    if (due > 0 && due <= now || now - lastFull >= 6e4) {
+      lastFull = now;
+      await worker_default.scheduled({}, env, ctx).catch((e) => console.error("scheduled error:", e));
+    }
+    setTimeout(tick, 1e3);
+  };
   tick();
 }
