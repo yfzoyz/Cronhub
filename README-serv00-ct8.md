@@ -33,6 +33,16 @@ bash oneclick.sh
 
 脚本会：选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）→ 建/改 Node.js 类型站点（Passenger）→ 拉分支预构建文件部署 → 生成 `config.json`（`SCHEDULER_MODE=interval`）与管理员密码（`~/cronhub_admin_password.txt`）→ 静态文件 a+rX → 重启冒烟 → 清理旧 trigger/保活 crontab（保活改外部监控，旧 cron 模式 config 会自动迁移）。幂等可重跑。
 
+## 数据备份（外部触发，不用主机 crontab）
+
+`BACKUP_REPO=git@github.com:OWNER/REPO.git bash oneclick.sh` 会生成 deploy key（公钥打印出来，加到备份私库 Settings → Deploy keys 并勾选 Allow write access）、`~/backup.sh` 与 `BACKUP_TOKEN`（写入 `config.json` 并打印）。备份触发：在备份仓库建 GitHub Actions 定时 workflow（或任何外部 cron 服务）每日执行：
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $BACKUP_TOKEN" https://<域名>/api/backup
+```
+
+`BACKUP_TOKEN` 存为仓库 Actions secret。手动验证同上；无令牌/错令牌返回 401，未配置令牌时端点 404。恢复：把私库里的 `cronhub.db` + `config.json` 放回站点目录重启即可。
+
 注意事项：
 - 静态文件必须可被 nginx 读取（a+rX），否则 403
 - ct8/serv00 无 `devil cron` 模块，用用户 crontab
