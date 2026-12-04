@@ -21,6 +21,24 @@ function parsePayloadJson(json?: string | null): Record<string, unknown> {
   return v as Record<string, unknown>;
 }
 
+/** repo 段编码：owner/repo 各段 encodeURIComponent，拒绝 `.`/`..` 段防路径穿越。 */
+export function encodeRepo(repo: string): string {
+  const parts = repo.split("/");
+  if (parts.length !== 2 || parts.some((p) => !p || p === "." || p === ".." || /[?#\\]/.test(p))) {
+    throw new Error("仓库格式应为 owner/repo");
+  }
+  return parts.map(encodeURIComponent).join("/");
+}
+
+/** workflow 段编码：可含子目录斜杠，逐段编码并拒绝 `.`/`..` 段。 */
+export function encodeWorkflowId(workflowId: string): string {
+  const parts = workflowId.split("/");
+  if (parts.some((p) => !p || p === "." || p === ".." || /[?#\\]/.test(p))) {
+    throw new Error("workflow 文件名非法");
+  }
+  return parts.map(encodeURIComponent).join("/");
+}
+
 const HEADERS = (token: string): Record<string, string> => ({
   Authorization: `Bearer ${token}`,
   Accept: "application/vnd.github+json",
@@ -40,10 +58,10 @@ export async function triggerGithub(
   try {
     if (cfg.triggerType === "workflow_dispatch") {
       if (!cfg.workflowId) return { ok: false, httpStatus: 0, error: "缺少 workflow 文件名" };
-      url = `https://api.github.com/repos/${cfg.repo}/actions/workflows/${cfg.workflowId}/dispatches`;
+      url = `https://api.github.com/repos/${encodeRepo(cfg.repo)}/actions/workflows/${encodeWorkflowId(cfg.workflowId)}/dispatches`;
       body = { ref: cfg.ref || "main", inputs: parsePayloadJson(cfg.inputsJson) };
     } else {
-      url = `https://api.github.com/repos/${cfg.repo}/dispatches`;
+      url = `https://api.github.com/repos/${encodeRepo(cfg.repo)}/dispatches`;
       body = { event_type: cfg.eventType || "cron", client_payload: parsePayloadJson(cfg.inputsJson) };
     }
   } catch (e) {
@@ -122,9 +140,14 @@ export async function listWorkflowRuns(
 ): Promise<ListRunsResult> {
   const params = new URLSearchParams({ per_page: "20" });
   if (cfg.event) params.set("event", cfg.event);
-  const base = cfg.workflowId
-    ? `https://api.github.com/repos/${cfg.repo}/actions/workflows/${cfg.workflowId}/runs`
-    : `https://api.github.com/repos/${cfg.repo}/actions/runs`;
+  let base: string;
+  try {
+    base = cfg.workflowId
+      ? `https://api.github.com/repos/${encodeRepo(cfg.repo)}/actions/workflows/${encodeWorkflowId(cfg.workflowId)}/runs`
+      : `https://api.github.com/repos/${encodeRepo(cfg.repo)}/actions/runs`;
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
   try {
     const res = await fetchFn(`${base}?${params}`, {
       headers: HEADERS(token),
@@ -172,7 +195,7 @@ export async function getWorkflowRun(
   timeoutMs = 15_000,
 ): Promise<{ ok: true; run: WorkflowRunSummary } | { ok: false; error: string }> {
   try {
-    const res = await fetchFn(`https://api.github.com/repos/${repo}/actions/runs/${runId}`, {
+    const res = await fetchFn(`https://api.github.com/repos/${encodeRepo(repo)}/actions/runs/${encodeURIComponent(String(runId))}`, {
       headers: HEADERS(token),
       signal: AbortSignal.timeout(timeoutMs),
     });

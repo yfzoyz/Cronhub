@@ -11,6 +11,14 @@ const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 // 旧版用 [\w.-]+ 把斜杠挡在了外面，feature/x 这类最常见的分支名直接 400。
 const SLUG_RE = /^(?!-)[\w.\-/]+(?<![\/.])$/;
 
+/** 路径段不得为 `.`/`..`（防拼进 GitHub API URL 时路径穿越）。 */
+function hasDotSegment(s: string): boolean {
+  return s.split("/").some((p) => p === "." || p === "..");
+}
+function isValidRepo(repo: string): boolean {
+  return REPO_RE.test(repo) && !hasDotSegment(repo);
+}
+
 /** git check-ref-format 的关键规则子集：不以 - 或 . 开头、不含 ..、不以 .lock 结尾。 */
 function isValidRef(ref: string): boolean {
   return SLUG_RE.test(ref) && !ref.startsWith(".") && !ref.includes("..") && !ref.endsWith(".lock");
@@ -47,7 +55,7 @@ function validateJobBody(body: Record<string, unknown>): { ok: true; data: JobIn
   const account_id = Number(body.account_id);
   if (!Number.isInteger(account_id) || account_id < 1) return { ok: false, error: "请选择账号" };
   const repo = typeof body.repo === "string" ? body.repo.trim() : "";
-  if (!REPO_RE.test(repo)) return { ok: false, error: "仓库格式应为 owner/repo" };
+  if (!isValidRepo(repo)) return { ok: false, error: "仓库格式应为 owner/repo" };
   const trigger_type = body.trigger_type;
   if (trigger_type !== "workflow_dispatch" && trigger_type !== "repository_dispatch")
     return { ok: false, error: "触发类型必须是 workflow_dispatch / repository_dispatch" };
@@ -57,7 +65,8 @@ function validateJobBody(body: Record<string, unknown>): { ok: true; data: JobIn
   let ref: string | null = null;
   if (trigger_type === "workflow_dispatch") {
     workflow_id = typeof body.workflow_id === "string" ? body.workflow_id.trim() : "";
-    if (!SLUG_RE.test(workflow_id)) return { ok: false, error: "请填写 workflow 文件名（如 run.yml）或 workflow ID" };
+    if (!SLUG_RE.test(workflow_id) || hasDotSegment(workflow_id) || workflow_id.includes(".."))
+      return { ok: false, error: "请填写 workflow 文件名（如 run.yml）或 workflow ID" };
     ref = typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "main";
     if (!isValidRef(ref)) return { ok: false, error: "分支 / 标签名非法（如 main、feature/x、v1.0）" };
   } else {

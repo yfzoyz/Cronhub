@@ -1,11 +1,10 @@
 import { Hono } from "hono";
 import { getChannel, getChannels, isNotifyType, notifyTest, sendNotify, type ChannelRow } from "../notify";
 import { KEY_AUTO_PAUSE_THRESHOLD, getAutoPauseThreshold, setSetting } from "../settings";
+import { checkPublicUrl } from "../ssrf";
 import type { Env } from "../types";
 
 const notifyRoutes = new Hono<{ Bindings: Env }>();
-
-const URL_RE = /^https:\/\//;
 
 function validateBody(body: Record<string, unknown>): { ok: true; name: string; type: "wecom" | "feishu" | "telegram" | "bark" | "generic"; url: string | null } | { ok: false; error: string } {
   const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -13,7 +12,11 @@ function validateBody(body: Record<string, unknown>): { ok: true; name: string; 
   if (!isNotifyType(body.type)) return { ok: false, error: "通知渠道类型不合法" };
   // url 为空 = 编辑时保持原地址（不回填，避免误碰覆盖）
   const url = typeof body.url === "string" ? body.url.trim() : "";
-  if (url && !URL_RE.test(url)) return { ok: false, error: "Webhook 地址必须是 https:// 开头的完整 URL" };
+  if (url) {
+    // 用 URL 解析严格校验 https + 公网地址（旧正则会放行 "https://" 这类非法值）
+    const chk = checkPublicUrl(url, true);
+    if (!chk.ok) return { ok: false, error: chk.error };
+  }
   return { ok: true, name, type: body.type, url: url || null };
 }
 
@@ -63,6 +66,23 @@ notifyRoutes.delete("/channels/:id", async (c) => {
   const id = Number(c.req.param("id"));
   const ch = await getChannel(c.env, id);
   if (!ch) return c.json({ ok: false, error: "渠道不存在" }, 404);
+  // 清理任务/监控的 notify_channel_ids JSON 中的该 id，避免孤儿引用
+  //（发送侧本就会过滤不存在的渠道，这里保持数据干净；清完为空数组时
+  // 按约定置 NULL = 全部渠道，与表单缺省语义一致）。
+  const clean = async (table: "jobs" | "monitors") => {
+    const rows = await c.env.DB.prepare(`SELECT id, notify_channel_ids FROM ${table} WHERE notify_channel_ids IS NOT NULL`).all<{ id: number; notify_channel_ids: string }>();
+    for (const r of rows.results ?? []) {
+      try {
+        const ids = JSON.parse(r.notify_channel_ids) as unknown;
+        if (!Array.isArray(ids) || !ids.includes(id)) continue;
+        const next = ids.filter((x) => x !== id);
+        await c.env.DB.prepare(`UPDATE ${table} SET notify_channel_ids=?, updated_at=? WHERE id=?`)
+          .bind(next.length ? JSON.stringify(next) : null, Date.now(), r.id).run();
+      } catch { /* 损坏的 JSON 跳过，发送侧按全部渠道兜底 */ }
+    }
+  };
+  await clean("jobs");
+  await clean("monitors");
   await c.env.DB.prepare("DELETE FROM notify_channels WHERE id=?").bind(id).run();
   return c.json({ ok: true, data: null });
 });

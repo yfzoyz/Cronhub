@@ -30,6 +30,9 @@ export function validateSchedule(input: unknown): { ok: true; rule: ScheduleRule
     if (typeof r.expr !== "string" || !r.expr.trim()) return { ok: false, error: "cron 表达式缺失" };
     try {
       parseCron(r.expr);
+      // 预检可达性：字段合法但日期不存在（如 2 月 31 日）也要拒绝，
+      // 否则入库后调度器每轮抛错。按 UTC 从现在起算一次即可判定。
+      nextCronTime(r.expr.trim(), Date.now());
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }

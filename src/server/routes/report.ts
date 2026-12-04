@@ -1,7 +1,16 @@
 import { Hono } from "hono";
 import { requireApiToken } from "./trigger";
 import { decryptText } from "../crypto";
+import { encodeRepo, encodeWorkflowId } from "../github";
 import type { AccountRow, Env, JobRow } from "../types";
+
+// 定位字段校验：与 jobs.ts 同口径，拒绝 `.`/`..` 段与 ?#，防拼 URL 时穿越。
+const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
+const WORKFLOW_RE = /^(?!-)[\w.\-/]+(?<![\/.])$/;
+const PLATFORM_RE = /^[a-z0-9_-]+$/i;
+function hasDotSegment(s: string): boolean {
+  return s.split("/").some((p) => p === "." || p === "..");
+}
 
 /** 脚本回写下次运行时间：被触发的 workflow 脚本运行结束后，把自己算出的
  * 精确下次运行时间回写到调度器（调度类型为「脚本回写」的任务专用）。
@@ -52,10 +61,17 @@ reportRoutes.post("/", async (c) => {
   } else {
     let workflow = typeof body.workflow === "string" ? body.workflow.trim() : "";
     if (!workflow && typeof body.platform === "string" && typeof body.account === "string") {
-      workflow = `${body.platform.trim().toLowerCase()}_${body.account.trim().toLowerCase()}.yml`;
+      const platform = body.platform.trim(), account = body.account.trim();
+      if (!PLATFORM_RE.test(platform) || !PLATFORM_RE.test(account))
+        return c.json({ ok: false, error: "platform/account 格式非法" }, 400);
+      workflow = `${platform.toLowerCase()}_${account.toLowerCase()}.yml`;
     }
     if (!workflow) return c.json({ ok: false, error: "缺少任务定位（job_id 或 workflow 或 platform+account）" }, 400);
+    if (!WORKFLOW_RE.test(workflow) || hasDotSegment(workflow) || workflow.includes("..") || /[?#\\]/.test(workflow))
+      return c.json({ ok: false, error: "workflow 格式非法" }, 400);
     const repo = typeof body.repo === "string" ? body.repo.trim() : "";
+    if (repo && (!REPO_RE.test(repo) || hasDotSegment(repo)))
+      return c.json({ ok: false, error: "repo 格式应为 owner/repo" }, 400);
     const rows = repo
       ? await c.env.DB.prepare("SELECT * FROM jobs WHERE workflow_id=? AND repo=?").bind(workflow, repo).all<JobRow>()
       : await c.env.DB.prepare("SELECT * FROM jobs WHERE workflow_id=?").bind(workflow).all<JobRow>();
@@ -75,12 +91,15 @@ reportRoutes.post("/", async (c) => {
           const acc = await c.env.DB.prepare("SELECT * FROM accounts WHERE id=?").bind(accId).first<AccountRow>();
           if (acc?.token_encrypted) {
             const token = await decryptText(acc.token_encrypted, c.env.TOKEN_ENC_KEY);
-            const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}`, {
+            const r = await fetch(`https://api.github.com/repos/${encodeRepo(repo)}/actions/workflows/${encodeWorkflowId(workflow)}`, {
               headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "cronhub" },
+              signal: AbortSignal.timeout(15_000),
             });
             if (r.ok) {
               const d = (await r.json()) as { id?: number };
               if (d.id) job = cands.find((j) => j.workflow_id === String(d.id)) ?? null;
+            } else {
+              try { await r.body?.cancel(); } catch { /* 释放连接 */ }
             }
           }
         }

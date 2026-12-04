@@ -8,12 +8,14 @@ import {
   KEY_HEARTBEATS_RETENTION,
   getSetting,
 } from "./settings";
+import { checkPublicUrl, isDangerousHeader } from "./ssrf";
 import type { Env, MonitorRow } from "./types";
 
 /** 单轮探测并发度：单探测最坏 30s 超时，并发 5 压住 cron 触发的墙钟窗口。 */
 const PROBE_CONCURRENCY = 5;
-/** 每轮探测上限：探测与任务派发/GitHub 追踪/通知共享免费版单次调用 50 subrequest 预算。 */
-const PROBES_PER_WAKE = 20;
+/** 每轮探测上限：探测与任务派发/GitHub 追踪/通知共享免费版单次调用 50 subrequest 预算，
+ * 故压到 10（重定向逐跳还会放大），给同轮任务派发与追踪留配额。 */
+const PROBES_PER_WAKE = 10;
 /** 关键词检查最多读取的响应体字节数：只需"包含"判定，读完超大响应纯属浪费。 */
 const KEYWORD_MAX_BYTES = 1024 * 1024;
 
@@ -129,13 +131,18 @@ function pauseEndsAt(m: Pick<MonitorRow, "pause_end" | "timezone">, now: number)
 
 export async function probeMonitor(monitor: MonitorRow, fetchFn: typeof fetch = fetch): Promise<ProbeResult> {
   const started = performance.now();
+  // fetch 前复验 SSRF（防存量脏数据绕过创建校验）
+  const urlCheck = checkPublicUrl(monitor.url);
+  if (!urlCheck.ok) {
+    return { status: "down", http_status: null, latency_ms: 0, error: `URL 不安全：${urlCheck.error}` };
+  }
   const headers: Record<string, string> = { ...DEFAULT_HEADERS };
   if (monitor.headers_json) {
     try {
       const parsed = JSON.parse(monitor.headers_json) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === "string") headers[k] = v;
+          if (typeof v === "string" && !isDangerousHeader(k)) headers[k] = v;
         }
       }
     } catch { /* headers_json 损坏按默认头兜底，创建时已校验过 */ }
@@ -143,12 +150,31 @@ export async function probeMonitor(monitor: MonitorRow, fetchFn: typeof fetch = 
 
   let res: Response;
   try {
-    res = await fetchFn(monitor.url, {
+    // 重定向手动逐跳复验 Location（最多 3 跳），防 302 跳内网
+    let target = urlCheck.url.href;
+    res = await fetchFn(target, {
       method: monitor.method,
       headers,
-      redirect: "follow",
+      redirect: "manual",
       signal: AbortSignal.timeout(monitor.timeout_ms),
     });
+    for (let hop = 0; hop < 3 && res.status >= 300 && res.status < 400; hop++) {
+      const loc = res.headers.get("location");
+      if (!loc) break;
+      await drainBody(res);
+      const next = new URL(loc, target);
+      const hopCheck = checkPublicUrl(next.href);
+      if (!hopCheck.ok) {
+        return { status: "down", http_status: res.status, latency_ms: Math.round(performance.now() - started), error: `重定向目标不安全：${hopCheck.error}` };
+      }
+      target = hopCheck.url.href;
+      res = await fetchFn(target, {
+        method: monitor.method,
+        headers,
+        redirect: "manual",
+        signal: AbortSignal.timeout(monitor.timeout_ms),
+      });
+    }
   } catch (e) {
     const err = e as Error;
     // Workers 上超时抛 TimeoutError；部分运行时以 AbortError 表现，一并识别
@@ -240,11 +266,20 @@ export async function probeAndRecord(
       status = "down";
     }
   }
-  await env.DB.prepare(
-    "UPDATE monitors SET status=?, fail_streak=?, last_latency_ms=?, last_run_at=?, updated_at=? WHERE id=?",
+  // 条件更新防竞态：探测耗时期间若已有并发探测改了状态，本次不覆盖、
+  // 也不重复触发联动/通知（以先落库的一方为准）。
+  const upd = await env.DB.prepare(
+    "UPDATE monitors SET status=?, fail_streak=?, last_latency_ms=?, last_run_at=?, updated_at=? WHERE id=? AND status=?",
   )
-    .bind(status, failStreak, result.latency_ms, now, now, monitor.id)
+    .bind(status, failStreak, result.latency_ms, now, now, monitor.id, prevStatus)
     .run();
+  if ((upd.meta.changes ?? 0) !== 1) {
+    downTransition = false;
+    upTransition = false;
+    const cur = await env.DB.prepare("SELECT fail_streak FROM monitors WHERE id=?")
+      .bind(monitor.id).first<{ fail_streak: number }>();
+    if (cur) failStreak = cur.fail_streak;
+  }
 
   // 状态转换时的任务联动：down 触发恢复脚本 / up 触发善后脚本。联动任务往往就是
   // 停用定时调度、只留给联动用的，因此不受任务 enabled 状态限制。

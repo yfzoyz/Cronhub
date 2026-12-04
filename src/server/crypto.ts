@@ -11,7 +11,9 @@ function b64encode(buf: ArrayBuffer | Uint8Array): string {
 }
 
 function b64decode(s: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(s);
+  // 补齐 padding：签发时去掉了尾部 "="，严格实现下 atob 会拒绝无填充输入
+  const padded = s + "=".repeat((4 - (s.length % 4)) % 4);
+  const bin = atob(padded);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
@@ -53,16 +55,20 @@ async function hmacKey(secret: string, domain: string): Promise<CryptoKey> {
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 
 // 令牌格式 epoch.exp.sig。epoch 来自 settings.session_epoch，改密时 +1——
-// 校验时 epoch 不匹配即拒绝，从而让改密前签发的所有旧会话整体失效。
-// 兼容两段式旧格式（等价于 epoch=0），部署本次改动后存量会话不必集体重登。
+// epoch 与 exp 一起纳入 HMAC 签名原文，校验时 epoch 不匹配即拒绝，
+// 从而让改密前签发的所有旧会话整体失效（改 epoch 数字会使签名失效）。
+// secret 由调用方传 TOKEN_ENC_KEY（高熵部署密钥），不再绑定登录密码；
+// secret 缺失时 fail-closed：签发抛错、验签直接拒绝，绝不回退到弱密钥。
+// 不再兼容两段式旧格式，部署后存量会话需重新登录一次。
 export async function createSessionToken(
   secret: string,
   epoch: number = 0,
   now: number = Date.now(),
 ): Promise<string> {
+  if (!secret) throw new Error("TOKEN_ENC_KEY 未配置，无法签发会话");
   const exp = now + SESSION_TTL_MS;
   const key = await hmacKey(secret, "session");
-  const sig = await crypto.subtle.sign("HMAC", key, te.encode(String(exp)));
+  const sig = await crypto.subtle.sign("HMAC", key, te.encode(`${epoch}.${exp}`));
   return `${epoch}.${exp}.${b64encode(sig).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
 }
 
@@ -72,16 +78,11 @@ export async function verifySessionToken(
   currentEpoch: number = 0,
   now: number = Date.now(),
 ): Promise<boolean> {
+  if (!secret) return false;
   const parts = token.split(".");
-  let epochStr: string, expStr: string, sigPart: string;
-  if (parts.length === 3) {
-    [epochStr, expStr, sigPart] = parts as [string, string, string];
-  } else if (parts.length === 2) {
-    epochStr = "0";
-    [expStr, sigPart] = parts as [string, string];
-  } else {
-    return false;
-  }
+  if (parts.length !== 3) return false;
+  const [epochStr, expStr, sigPart] = parts as [string, string, string];
+  if (!/^\d+$/.test(epochStr) || !/^\d+$/.test(expStr)) return false;
   const exp = Number(expStr);
   if (!Number.isFinite(exp) || exp < now) return false;
   if (Number(epochStr) !== currentEpoch) return false;
@@ -92,7 +93,7 @@ export async function verifySessionToken(
   } catch {
     return false;
   }
-  return crypto.subtle.verify("HMAC", key, sig as BufferSource, te.encode(expStr));
+  return crypto.subtle.verify("HMAC", key, sig as BufferSource, te.encode(`${epochStr}.${expStr}`));
 }
 
 export async function verifyPassword(input: string, actual: string): Promise<boolean> {
@@ -140,13 +141,14 @@ export async function verifyPasswordHash(stored: string, pw: string): Promise<bo
   if (alg !== "pbkdf2-sha256") return false;
   const iterations = Number(iterStr);
   if (!Number.isFinite(iterations) || iterations < 1) return false;
-  const a = await pbkdf2(pw, b64urlDecode(saltB64), iterations);
-  let b: Uint8Array;
+  let salt: Uint8Array, b: Uint8Array;
   try {
+    salt = b64urlDecode(saltB64);
     b = b64urlDecode(hashB64);
   } catch {
-    return false;
+    return false; // 库内格式损坏按验证失败处理，不抛 500
   }
+  const a = await pbkdf2(pw, salt as BufferSource, iterations);
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];

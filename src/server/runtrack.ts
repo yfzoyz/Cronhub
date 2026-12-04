@@ -15,8 +15,11 @@ export const TRACK_WINDOW_MS = 24 * 3600 * 1000;
  *  时钟偏差 + GitHub 侧入队延迟。 */
 const CREATED_BEFORE_MS = 2 * 60 * 1000;
 
-/** 单轮追踪的 runs 上限：与调度器单轮 50 任务同量级，防极端积压拖长 scheduled。 */
-const TRACK_LIMIT = 100;
+/** 单轮追踪的 runs 上限：与任务派发/监控探测共享免费版单次调用 50
+ * subrequest 预算，压到 20 防极端积压拖长 scheduled 并挤占配额。 */
+const TRACK_LIMIT = 20;
+/** 追踪并发度：串行 20 条最坏 20×15s 拖满墙钟，有界并发 5 压住窗口。 */
+const TRACK_CONCURRENCY = 5;
 
 /** GitHub 列表分页大小：窗口内匹配足够；长跑 run 掉出分页时走 getWorkflowRun 兜底 */
 const LIST_PER_PAGE = 20;
@@ -90,12 +93,13 @@ export async function pollGhRuns(
 
   // 账号与渠道整轮读一次；PAT 解密失败（TOKEN_ENC_KEY 变更）跳过该账号本轮。
   const accounts = new Map<number, { token: string; login: string | null }>();
+  const deletedAccountIds = new Set<number>();
   for (const accountId of new Set(rows.map((r) => r.account_id))) {
     try {
       const account = await env.DB.prepare("SELECT * FROM accounts WHERE id=?").bind(accountId).first<AccountRow>();
-      if (!account) continue;
+      if (!account) { deletedAccountIds.add(accountId); continue; }
       accounts.set(accountId, { token: await decryptText(account.token_encrypted, env.TOKEN_ENC_KEY), login: account.github_login });
-    } catch { /* 解密失败/账号缺失：该账号本轮跳过，行保持原态下轮再试 */ }
+    } catch { /* 解密失败：该账号本轮跳过，行保持原态下轮再试 */ }
   }
   let channels: ChannelRow[] = [];
   try {
@@ -126,11 +130,16 @@ export async function pollGhRuns(
   // repo 级去重：同 repo 多个待追踪行共享一次列表拉取（速率友好）。
   const repoListCache = new Map<string, WorkflowRunSummary[] | null>();
 
-  // 逐行处理；行内异常消化，不影响其余行。
-  for (const row of rows) {
+  // 有界并发逐行处理；行内异常消化，不影响其余行。
+  async function processRow(row: (typeof rows)[number]): Promise<void> {
     try {
+      // 账号已删除的行永远追不到结果，直接置 unknown 释放追踪名额
+      if (deletedAccountIds.has(row.account_id ?? 0)) {
+        await env.DB.prepare("UPDATE runs SET gh_state='unknown' WHERE id=?").bind(row.run_id).run();
+        return;
+      }
       const account = accounts.get(row.account_id ?? 0);
-      if (!account) continue;
+      if (!account) return;
 
       let current: WorkflowRunSummary | null = null;
 
@@ -148,17 +157,17 @@ export async function pollGhRuns(
           const res = await listWorkflowRuns(account.token, {
             repo: row.repo,
             workflowId: row.trigger_type === "workflow_dispatch" ? row.workflow_id : null,
-            event: row.trigger_type === "repository_dispatch" ? "repository_dispatch" : null,
+            event: row.trigger_type === "repository_dispatch" ? "repository_dispatch" : "workflow_dispatch",
           }, fetchFn);
           list = res.ok ? res.runs : null;
           repoListCache.set(cacheKey, list);
-          if (!res.ok) continue; // GitHub 侧异常：本轮跳过，下轮重试
+          if (!res.ok) return; // GitHub 侧异常：本轮跳过，下轮重试
         }
-        if (!list) continue;
+        if (!list) return;
         current = await matchRun(row, list, env, now);
       }
 
-      if (!current) continue; // 没匹配到：保持 waiting，下轮再试（窗口内）
+      if (!current) return; // 没匹配到：保持 waiting，下轮再试（窗口内）
 
       if (!row.gh_run_id) {
         result.matched++;
@@ -166,11 +175,14 @@ export async function pollGhRuns(
 
       if (isCompleted(current)) {
         const failed = current.conclusion !== "success";
-        await env.DB.prepare(
-          `UPDATE runs SET gh_state='done', gh_run_id=?, gh_conclusion=?, gh_run_url=?, gh_completed_at=? WHERE id=?`,
+        // 绑定带条件防并发重复绑定/重复告警：未绑定行只认领 IS NULL，
+        // 已绑定行只认领自己那条 run。
+        const upd = await env.DB.prepare(
+          `UPDATE runs SET gh_state='done', gh_run_id=?, gh_conclusion=?, gh_run_url=?, gh_completed_at=? WHERE id=? AND (gh_run_id IS NULL OR gh_run_id=?)`,
         )
-          .bind(current.run_id, current.conclusion, current.html_url, current.updated_at, row.run_id)
+          .bind(current.run_id, current.conclusion, current.html_url, current.updated_at, row.run_id, current.run_id)
           .run();
+        if ((upd.meta.changes ?? 0) !== 1) return;
         result.updated++;
         if (failed) {
           const targets = jobNotifyTargets(row, channels);
@@ -186,9 +198,9 @@ export async function pollGhRuns(
           }
         }
       } else {
-        // 仍在排队/执行：绑定 id、推进到 running。
+        // 仍在排队/执行：绑定 id、推进到 running（IS NULL 条件防并发重复绑定）。
         if (!row.gh_run_id) {
-          await env.DB.prepare(`UPDATE runs SET gh_state='running', gh_run_id=?, gh_run_url=? WHERE id=?`)
+          await env.DB.prepare(`UPDATE runs SET gh_state='running', gh_run_id=?, gh_run_url=? WHERE id=? AND gh_run_id IS NULL`)
             .bind(current.run_id, current.html_url, row.run_id)
             .run();
         } else if (row.gh_state !== "running") {
@@ -197,6 +209,16 @@ export async function pollGhRuns(
       }
     } catch { /* 单行失败不影响其余行 */ }
   }
+  let nextRow = 0;
+  async function trackWorker(): Promise<void> {
+    while (nextRow < rows.length) {
+      const row = rows[nextRow++];
+      await processRow(row);
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(TRACK_CONCURRENCY, rows.length) }, () => trackWorker()),
+  );
 
   // 告警收尾统一发送：有 waitUntil 就交给运行时收尾，否则就地等待。
   if (notifications.length > 0 && channels.length > 0) {
@@ -242,10 +264,13 @@ async function matchRun(
     taken = new Set(); // 查询失败时不做占用排除（宽松匹配优于放弃）
   }
 
+  // workflow_dispatch 的 ref 为空时派发侧默认 main，匹配也按 main 对齐，
+  // 否则会误绑其他分支 push 触发的 run。
+  const effectiveRef = row.trigger_type === "workflow_dispatch" ? (row.ref || "main") : null;
   const candidates = list
     .filter((r) => r.created_at >= windowStart && r.created_at <= now)
     .filter((r) => !taken.has(r.run_id))
-    .filter((r) => (row.trigger_type === "workflow_dispatch" ? row.ref : null) == null || r.head_branch === row.ref);
+    .filter((r) => effectiveRef == null || r.head_branch === effectiveRef);
   if (candidates.length === 0) return null;
   // created_at 最接近 triggered_at 者
   let best = candidates[0];

@@ -1,6 +1,7 @@
 // 失败告警 webhook：把任务失败 / 自动停用 / PAT 失效推送到外部渠道。
 // 告警是尽力而为——超时单次尝试、任何失败静默返回 false，绝不允许告警
 // 故障反过来拖垮或打断调度循环本身。
+import { checkPublicUrl } from "./ssrf";
 import type { Env } from "./types";
 
 export type NotifyType = "wecom" | "feishu" | "telegram" | "bark" | "generic";
@@ -76,14 +77,19 @@ export async function sendNotify(
   timeoutMs = 8_000,
 ): Promise<boolean> {
   const req = buildNotifyRequest(cfg, payload);
+  // 发送前复验 SSRF（防存量脏数据）；重定向不跟随，防 302 跳内网
+  if (!checkPublicUrl(req.url, true).ok) return false;
   try {
     const res = await fetchFn(req.url, {
       method: "POST",
       headers: req.headers,
       body: req.body,
+      redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return res.ok;
+    const ok = res.ok;
+    try { await res.body?.cancel(); } catch { /* 释放连接 */ }
+    return ok;
   } catch {
     return false;
   }

@@ -1,6 +1,7 @@
 // settings 表读写 + 认证状态的 isolate 级缓存。
-// 缓存只为给 requireAuth 省一次 D1 读：每个 isolate 每 60 秒最多回源一次；
-// 改密路由写库后立即失效缓存，其他 isolate 最迟 60 秒内收敛。
+// 缓存只为给 requireAuth 省一次 D1 读：每个 isolate 每 10 秒最多回源一次；
+// 改密路由写库后立即失效本 isolate 缓存，其他 isolate 最迟 10 秒内收敛
+// （跨 isolate 无共享失效通道，靠 TTL 收敛）。
 import type { Env } from "./types";
 
 export const KEY_PASSWORD_HASH = "admin_password_hash";
@@ -27,7 +28,7 @@ export async function getSetting(env: Env, key: string): Promise<string | null> 
 type AuthState = { hash: string | null; epoch: number };
 
 let cache: (AuthState & { at: number }) | null = null;
-const CACHE_TTL = 60_000;
+const CACHE_TTL = 10_000;
 
 export async function getAuthState(env: Env): Promise<AuthState> {
   if (cache && Date.now() - cache.at < CACHE_TTL) {

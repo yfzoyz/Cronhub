@@ -97,8 +97,10 @@ export async function runDueJobs(env: Env, now: number = Date.now(), ctx?: WaitU
   // PAT 失效按账号去重：同一失效账号的多个任务在同轮失败只推一条
   const invalidNotified = new Set<number>();
 
+  // 单轮上限 30：与监控探测（10）、结果追踪（20）共享免费版单次调用
+  // 50 subrequest 预算，任务派发本身每任务 1~2 次请求，30 已是上限。
   const due = await env.DB.prepare(
-    "SELECT * FROM jobs WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at ASC LIMIT 50",
+    "SELECT * FROM jobs WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at ASC LIMIT 30",
   )
     .bind(now)
     .all<JobRow>();
@@ -114,7 +116,14 @@ export async function runDueJobs(env: Env, now: number = Date.now(), ctx?: WaitU
     // 防止单任务异常导致整个调度循环中止、scheduled handler reject。
     try {
       const v = validateSchedule(JSON.parse(job.schedule_json));
-      if (!v.ok) return; // 调度规则损坏：跳过（不发触发，也不推进时间）
+      if (!v.ok) {
+        // 调度规则损坏：推进 +30 分钟降温（复用乐观锁），否则该任务每分钟
+        // 都占到期队列前列，饿死后面的正常任务。
+        await env.DB.prepare(
+          "UPDATE jobs SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1",
+        ).bind(now + 30 * 60_000, now, job.id, job.next_run_at).run();
+        return;
+      }
       // 基于原计划时间累加，避免累积漂移；若算出的时间仍在过去（停机/漏跑积压），
       // 从 now 重算快进：本轮立即补发这一次，之后恢复正常节奏，而不是每分钟
       // 一轮逐个补发积压的每一次（补偿式连发）。
@@ -144,8 +153,10 @@ export async function runDueJobs(env: Env, now: number = Date.now(), ctx?: WaitU
         failed++;
         // 连续失败计数与自动停用只看定时调度：手动触发意味着管理员在场，失败
         // 当场可见（toast + 运行记录），不计入无人值守的保护机制。
-        const streak = (job.fail_streak ?? 0) + 1;
-        await env.DB.prepare("UPDATE jobs SET fail_streak=? WHERE id=?").bind(streak, job.id).run();
+        // 原子自增后回读：派发耗时期间管理员手动启停清零的计数不被旧快照覆盖。
+        await env.DB.prepare("UPDATE jobs SET fail_streak=fail_streak+1 WHERE id=?").bind(job.id).run();
+        const cur = await env.DB.prepare("SELECT fail_streak FROM jobs WHERE id=?").bind(job.id).first<{ fail_streak: number }>();
+        const streak = cur?.fail_streak ?? ((job.fail_streak ?? 0) + 1);
         let paused = false;
         if (threshold > 0 && streak >= threshold) {
           const pause = await env.DB.prepare(

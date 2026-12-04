@@ -140,9 +140,15 @@ function wallOf(ms: number, tz: string): Wall {
  * 后的最近瞬间（如纽约 02:30 → 03:30 EDT）；DST 重复的时间取第一次出现。 */
 function wallToUtc(w: Wall, tz: string): number {
   const guess = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute);
-  const back = wallOf(guess, tz);
-  const asUtc = Date.UTC(back.year, back.month - 1, back.day, back.hour, back.minute);
-  return guess - (asUtc - guess);
+  const offsetAt = (ms: number) => {
+    const back = wallOf(ms, tz);
+    return Date.UTC(back.year, back.month - 1, back.day, back.hour, back.minute) - ms;
+  };
+  // 两遍校验：第一遍用 guess 处偏移估算，第二遍用估算结果处偏移修正。
+  // DST 切换点落在 guess 与真实 UTC 之间时，单遍会偏 1 小时（如纽约春跳日）。
+  const t1 = guess - offsetAt(guess);
+  const t2 = guess - offsetAt(t1);
+  return t2;
 }
 
 function nextInZone(f: CronFields, expr: string, fromMs: number, tz: string): number {

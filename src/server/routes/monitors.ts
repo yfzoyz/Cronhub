@@ -3,6 +3,7 @@ import { normalizeExpectedCodes, probeAndRecord } from "../monitor";
 import { isValidTimezone } from "../schedule";
 import { assertChannelsExist } from "./jobs";
 import { DEFAULT_HEARTBEAT_RETENTION_DAYS, KEY_HEARTBEATS_RETENTION, getSetting, getStatusPage, setSetting, setStatusPage } from "../settings";
+import { checkPublicUrl, isDangerousHeader } from "../ssrf";
 import type { Env, MonitorRow } from "../types";
 
 const monitorRoutes = new Hono<{ Bindings: Env }>();
@@ -66,14 +67,9 @@ function validateMonitorBody(body: Record<string, unknown>): { ok: true; data: M
 
   const url = typeof body.url === "string" ? body.url.trim() : "";
   if (!url || url.length > 2048) return { ok: false, error: "URL 必填（≤2048 字符）" };
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return { ok: false, error: "URL 必须是 http/https 地址" };
-    }
-  } catch {
-    return { ok: false, error: "URL 格式无效" };
-  }
+  // SSRF：只允许公网 http(s)，拒回环/私网/元数据 IP 与内嵌凭据（见 ssrf.ts）
+  const urlCheck = checkPublicUrl(url);
+  if (!urlCheck.ok) return { ok: false, error: urlCheck.error };
 
   const method = body.method === "HEAD" ? "HEAD" : "GET";
 
@@ -88,12 +84,17 @@ function validateMonitorBody(body: Record<string, unknown>): { ok: true; data: M
 
   let headers_json: string | null = null;
   if (typeof body.headers_json === "string" && body.headers_json.trim()) {
+    if (body.headers_json.length > 4096) return { ok: false, error: "自定义请求头过大（≤4KB）" };
     try {
       const v = JSON.parse(body.headers_json) as unknown;
       if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error();
       if (!Object.values(v).every((x) => typeof x === "string")) throw new Error();
+      if (Object.keys(v).some((k) => isDangerousHeader(k))) {
+        return { ok: false, error: "自定义请求头不能包含 Host/Content-Length/CF-* 等危险头" };
+      }
       headers_json = JSON.stringify(v);
-    } catch {
+    } catch (e) {
+      if ((e as Error).message.includes("危险头")) throw e;
       return { ok: false, error: "自定义请求头必须是「字符串值的 JSON 对象」，如 {\"X-Token\": \"abc\"}" };
     }
   }
