@@ -30,11 +30,11 @@ bash oneclick.sh
 # 可选：BACKUP_REPO=git@github.com:OWNER/REPO.git 启用每日备份（deploy key 认证）
 ```
 
-脚本会：选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）→ 建/改 Node.js 类型站点（Passenger）→ 拉分支预构建文件部署 → 生成 `config.json`（`SCHEDULER_MODE=interval`）与管理员密码（`~/cronhub_admin_password.txt`）→ 静态文件 a+rX → 重启冒烟 → 装每分钟保活 ping crontab（只防 Passenger 空闲回收，不参与调度；旧版 trigger crontab 与 cron 模式 config 会自动迁移）。幂等可重跑。
+脚本会：选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）→ 建/改 Node.js 类型站点（Passenger）→ 拉分支预构建文件部署 → 生成 `config.json`（`SCHEDULER_MODE=interval`）与管理员密码（`~/cronhub_admin_password.txt`）→ 静态文件 a+rX → 重启冒烟 → 清理旧 trigger/保活 crontab（保活改外部监控，旧 cron 模式 config 会自动迁移）。幂等可重跑。
 
 注意事项：
 - 静态文件必须可被 nginx 读取（a+rX），否则 403
 - ct8/serv00 无 `devil cron` 模块，用用户 crontab
-- Passenger 下进程可能被空闲回收：调度在进程内秒级进行，crontab 只留每分钟保活 ping（`GET /api/auth/me`）防回收；即使进程被回收，下个请求/保活 ping 拉起后漏跑任务只补发一次
+- Passenger 下进程可能被空闲回收：调度在进程内秒级进行，保活走外部（另一台 Cronhub 的心跳监控或外部 uptime 服务每分钟访问 `GET /api/auth/me`，期望 401）——主机 crontab 可能被管理员清理，不要依赖；即使进程被回收，下个请求拉起后漏跑任务只补发一次
 - 换 deploy key 时须同步重建同名 `.pub` 文件（ssh 优先用 `.pub` 里的公钥）
 - 备份包含 `config.json`（加密密钥 + 管理员密码），请用私库并只授权 deploy key

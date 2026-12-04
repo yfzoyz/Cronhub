@@ -89,17 +89,18 @@ echo "== 冒烟 =="
 curl -sk -o /dev/null -w "https / -> %{http_code}\n" "https://$DOMAIN/"
 curl -sk "https://$DOMAIN/api/auth/me"; echo
 
-# --- 4. 保活 crontab（调度在进程内秒级进行，crontab 只防 Passenger 空闲回收） ---
+# --- 4. 清理旧 crontab（调度在进程内秒级进行；主机 crontab 可能被管理员清理，
+# 保活改走外部：用另一台 Cronhub 的心跳监控或外部 uptime 服务每分钟访问
+# https://$DOMAIN/api/auth/me（期望 401）即可兼保活 Passenger 进程） ---
 if crontab -l 2>/dev/null | grep -q "api/trigger"; then
   crontab -l 2>/dev/null | grep -v "api/trigger" | crontab -
   echo "已移除旧的每分钟 trigger crontab（调度改进程内）"
 fi
 if crontab -l 2>/dev/null | grep -q "api/auth/me"; then
-  echo "保活 crontab 已存在，跳过"
-else
-  ( crontab -l 2>/dev/null ; echo "* * * * * curl -sk https://$DOMAIN/api/auth/me >/dev/null 2>&1" ) | crontab -
-  echo "已装每分钟保活 ping（仅保活进程，不参与调度）"
+  crontab -l 2>/dev/null | grep -v "api/auth/me" | crontab -
+  echo "已移除旧的保活 ping crontab（改外部保活）"
 fi
+echo "保活提示: 请用外部监控每分钟访问 https://$DOMAIN/api/auth/me（期望状态码 401）"
 
 # --- 5. 可选：每日备份到 GitHub 私库 ---
 if [ -n "$BACKUP_REPO" ]; then

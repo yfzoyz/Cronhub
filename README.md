@@ -52,7 +52,7 @@ bash oneclick.sh
 # 可选：BACKUP_REPO=git@github.com:OWNER/REPO.git 启用每日备份（deploy key 认证）
 ```
 
-脚本会选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）、建/改 Node.js 类型站点（Passenger）、生成 `config.json` 与管理员密码（`~/cronhub_admin_password.txt`）、静态文件 a+rX、重启冒烟、装每分钟保活 ping crontab（只防 Passenger 空闲回收进程，不参与调度）；幂等可重跑（即更新部署），已有配置不覆盖。
+脚本会选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）、建/改 Node.js 类型站点（Passenger）、生成 `config.json` 与管理员密码（`~/cronhub_admin_password.txt`）、静态文件 a+rX、重启冒烟、清理旧 trigger/保活 crontab（保活改外部监控每分钟访问 `/api/auth/me`，期望 401）；幂等可重跑（即更新部署），已有配置不覆盖。
 
 改代码后刷新预构建产物：本地 `npm run build:node`（产出 `dist-node/app.js` + `dist-node/public/`）并提交到本分支。细节与注意事项见 [README-serv00-ct8.md](README-serv00-ct8.md)。
 
@@ -175,7 +175,7 @@ curl -X POST https://<你的域名>/api/report \
 | 纯平台 Cron（默认） | 保留 `wrangler.jsonc` 的 `triggers.crons` |
 | 纯外部驱动 | 删除 `triggers` 块（免费计划 Cron 配额共 5 个、不足导致部署失败时的处置），由外部 cron 定时调用 |
 | 两者并存 | 任务按 `next_run_at` 乐观锁认领，重复唤醒只空跑 |
-| Node 版进程内驱动（serv00/ct8 默认） | `SCHEDULER_MODE=interval`：进程每秒查最近到期时间、到点即跑（秒级精度），60 秒保底一轮；一键脚本另装每分钟保活 ping 防 Passenger 空闲回收（不参与调度） |
+| Node 版进程内驱动（serv00/ct8 默认） | `SCHEDULER_MODE=interval`：进程每秒查最近到期时间、到点即跑（秒级精度），60 秒保底一轮；保活走外部监控每分钟访问 `/api/auth/me`（期望 401）防 Passenger 空闲回收，不用主机 crontab |
 | Node 版外部驱动 | `config.json` 设 `SCHEDULER_MODE=cron`，主机 crontab 每分钟调用本接口 |
 
 限频（配额均为 5 次/60 秒，见 `wrangler.jsonc` 的 `RATE_LIMITER`）：登录按 IP 计数（成功也计数，限流在验密之前）；`/api/trigger` 认证前按 IP、认证后全局各一层；`/api/report` 按 IP 独立计数（与 trigger 互不抢配额），同一出口 IP 一分钟内回写超过 5 次会返回 429。令牌明文只在创建时展示一次，库里只存 SHA-256 哈希（列表只显示前缀）；令牌可随时撤销，撤销即 401。
