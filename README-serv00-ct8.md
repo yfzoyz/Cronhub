@@ -43,6 +43,23 @@ curl -fsS -X POST -H "Authorization: Bearer $BACKUP_TOKEN" https://<域名>/api/
 
 `BACKUP_TOKEN` 存为仓库 Actions secret。手动验证同上；无令牌/错令牌返回 401，未配置令牌时端点 404。恢复：把私库里的 `cronhub.db` + `config.json` 放回站点目录重启即可。
 
+备份仓库的 workflow 示例（`.github/workflows/backup.yml`，每日 02:30 UTC ≈ 03:30 CET 触发）：
+
+```yaml
+name: daily-backup-trigger
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger ct8 backup
+        run: |
+          curl -fsS -X POST -H "Authorization: Bearer ${{ secrets.BACKUP_TOKEN }}" https://<域名>/api/backup
+```
+
 注意事项：
 - 静态文件必须可被 nginx 读取（a+rX），否则 403
 - ct8/serv00 无 `devil cron` 模块，用用户 crontab
