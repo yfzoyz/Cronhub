@@ -290,7 +290,7 @@ export default function Dashboard() {
                   </div>
                   {/* 调度列只显示规则本身；时区标注放 hover（时间列已按时区渲染）。
                       容器 < 448px 时优先整列隐藏调度，把宽度让给任务名。 */}
-                  <span className="min-w-0 truncate whitespace-nowrap text-xs text-fg-subtle @max-md:hidden" title={describeLocal(s, j.timezone)}>{describeRule(s)}</span>
+                  <span className="min-w-0 truncate whitespace-nowrap text-xs text-fg-subtle @max-md:hidden" title={describeLocal(s, j.timezone, j.next_run_at)}>{describeRule(s)}</span>
                   <span className="whitespace-nowrap text-xs tabular-nums text-fg-muted">{fmtShortTz(j.next_run_at, dTz)}</span>
                   <span className="whitespace-nowrap text-xs tabular-nums text-fg-subtle">{untilText(j.next_run_at)}</span>
                 </div>

@@ -1,4 +1,5 @@
 import type { Schedule } from "../../types";
+import { fmtClockTz } from "../../utils/time";
 
 export const EMPTY_SCHEDULE: Schedule = { type: "interval", mode: "fixed", value: 45, unit: "m" };
 
@@ -69,10 +70,13 @@ export function timezoneOptions(current?: string): { value: string; label: strin
 }
 /**
  * 任务「调度相关时间」的展示时区：cron 任务按其生效时区（空 = UTC，不再换算
- * 成本机时间）；间隔任务与时区无关，保持本机时区显示。null = 用本机时区。
+ * 成本机时间）；脚本回写任务设了时区就按该时区展示回写时间（与描述标注一致），
+ * 未设保持本机时区；间隔任务与时区无关，保持本机时区显示。null = 用本机时区。
  */
 export function displayTzOf(s: Schedule, tz?: string | null): string | null {
-  return s.type === "cron" ? (tz || "UTC") : null;
+  if (s.type === "cron") return tz || "UTC";
+  if (s.type === "script") return tz || null;
+  return null;
 }
 
 /** 解析后端存的 schedule_json。任何异常输入都兜底为 EMPTY_SCHEDULE，绝不抛错。 */
@@ -95,9 +99,18 @@ export function describeRule(s: Schedule): string {
   return `固定 每 ${s.value} ${u}`;
 }
 
-/** 人类可读的调度描述：cron 表达式带生效时区（空/UTC 显示 UTC），中点分隔。 */
-export function describeLocal(s: Schedule, tz?: string | null): string {
+/**
+ * 人类可读的调度描述：cron 带生效时区（空/UTC 显示 UTC）；脚本回写带回写实际
+ * 时刻（next_run_at 的 HH:mm）与展示时区（任务时区优先，未设用本机时区），
+ * 无回写时间时只带时区。中点分隔。
+ */
+export function describeLocal(s: Schedule, tz?: string | null, nextRunAt?: number | null): string {
   const rule = describeRule(s);
-  if (s.type !== "cron") return rule;
-  return `${rule} · ${tz || "UTC"}`;
+  if (s.type === "cron") return `${rule} · ${tz || "UTC"}`;
+  if (s.type === "script") {
+    const effTz = tz || LOCAL_TZ;
+    const clock = fmtClockTz(nextRunAt, effTz);
+    return clock ? `${rule} ${clock} · ${effTz}` : `${rule} · ${effTz}`;
+  }
+  return rule;
 }

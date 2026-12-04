@@ -19,7 +19,7 @@ type Props = {
 /** 卡片视图：窄卡片进自适应网格，比通栏行卡片放得下更多列 */
 export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger, onEdit, onRemove }: Props) {
   const scheduleJson = parseSchedule(job.schedule_json);
-  const schedule = describeLocal(scheduleJson, job.timezone);
+  const schedule = describeLocal(scheduleJson, job.timezone, job.next_run_at);
   const dTz = displayTzOf(scheduleJson, job.timezone); // 「下次运行」与调度列同时区
   const line = lastLine(job, lastRun);
   const LineIcon = line && LINE_ICON[line.tone];
