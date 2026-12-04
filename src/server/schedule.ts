@@ -74,7 +74,7 @@ export function computeNextRun(rule: ScheduleRule, plannedAt: number, rand: () =
 const UNIT_NAME: Record<Unit, string> = { m: "分钟", h: "小时", d: "天" };
 
 export function describeSchedule(rule: ScheduleRule): string {
-  if (rule.type === "script") return `脚本回写（兜底 ${rule.fallback_hours} 小时）`;
+  if (rule.type === "script") return "脚本回写";
   if (rule.type === "cron") return `cron ${rule.expr}`;
   if (rule.mode === "fixed") return `每 ${rule.value} ${UNIT_NAME[rule.unit]}`;
   return `每 ${rule.min}~${rule.max} ${UNIT_NAME[rule.unit]}（随机）`;

@@ -26,8 +26,7 @@ describe("script schedule rule", () => {
     expect(computeNextRun({ type: "script", fallback_hours: 1 }, t0)).toBe(t0 + 3600_000);
   });
 
-  it("describeSchedule mentions fallback", () => {
-    expect(describeSchedule({ type: "script", fallback_hours: 24 })).toContain("脚本回写");
-    expect(describeSchedule({ type: "script", fallback_hours: 24 })).toContain("24");
+  it("describeSchedule for script type", () => {
+    expect(describeSchedule({ type: "script", fallback_hours: 24 })).toBe("脚本回写");
   });
 });
