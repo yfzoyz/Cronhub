@@ -2,7 +2,7 @@ import { Badge, Card, Switch, iconActionDanger, iconActionInfo, iconActionSucces
 import { Activity, Globe, LoaderCircle, Pencil, Play, Timer, Trash2 } from "../../ui/icons";
 import type { Heartbeat, Monitor } from "../../types";
 import { relativeTime } from "../../utils/time";
-import { safeHttpUrl } from "../../utils/url";
+import { linkUrlLabel, safeHttpUrl } from "../../utils/url";
 import HeartbeatBar from "../../ui/HeartbeatBar";
 import { statusBadge } from "./shared";
 
@@ -21,6 +21,15 @@ type Props = {
 export default function MonitorCard({ monitor: m, beats, probing, onToggle, onProbe, onEdit, onRemove, onDetail }: Props) {
   const badge = statusBadge(m);
   const safeUrl = safeHttpUrl(m.url);
+  // 联动行：任务联动与 URL 触发并列展示；URL 只写「访问 URL」，脱敏地址放 title
+  const linkParts = [
+    m.on_down_job_name && `离线→${m.on_down_job_name}`,
+    m.on_down_url && "离线→访问 URL",
+    m.on_up_job_name && `恢复→${m.on_up_job_name}`,
+    m.on_up_url && "恢复→访问 URL",
+  ].filter(Boolean) as string[];
+  const downTitle = [m.on_down_job_name, m.on_down_url && `访问 ${linkUrlLabel(m.on_down_url)}`].filter(Boolean).join(" + ") || "无";
+  const upTitle = [m.on_up_job_name, m.on_up_url && `访问 ${linkUrlLabel(m.on_up_url)}`].filter(Boolean).join(" + ") || "无";
   return (
     // 卡片内有按钮，整卡 hover 只提边框不做底色变化，避免噪音
     <Card className="flex flex-col gap-2.5 p-4 transition-colors duration-fast ease-smooth hover:border-border-strong">
@@ -61,9 +70,9 @@ export default function MonitorCard({ monitor: m, beats, probing, onToggle, onPr
         )}
       </div>
 
-      {(m.on_down_job_name || m.on_up_job_name) && (
-        <p className="truncate text-xs text-fg-subtle" title={`离线联动：${m.on_down_job_name ?? "无"} / 恢复联动：${m.on_up_job_name ?? "无"}`}>
-          联动：{[m.on_down_job_name && `离线→${m.on_down_job_name}`, m.on_up_job_name && `恢复→${m.on_up_job_name}`].filter(Boolean).join("，")}
+      {linkParts.length > 0 && (
+        <p className="truncate text-xs text-fg-subtle" title={`离线联动：${downTitle} / 恢复联动：${upTitle}`}>
+          联动：{linkParts.join("，")}
         </p>
       )}
 

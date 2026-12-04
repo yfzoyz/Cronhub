@@ -15,6 +15,16 @@ export function safeHttpUrl(url?: string | null): string | undefined {
   }
 }
 
+/** 触发 URL 的脱敏展示名：仅 origin + pathname，query（含凭据）不展示。解析失败返回原文。 */
+export function linkUrlLabel(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return url;
+  }
+}
+
 /** 仅 https://github.com/ 前缀返回原值，否则 undefined（GitHub 运行外链专用）。 */
 export function safeGithubUrl(url?: string | null): string | undefined {
   if (!url || !url.startsWith("https://github.com/")) return undefined;
