@@ -63,7 +63,9 @@ cp "$SRC/dist-node/app.js" "$APPDIR/app.js"
 rm -rf "$APPDIR/public"
 cp -r "$SRC/dist-node/public" "$APPDIR/public"
 cp "$SRC/src/schema.sql" "$APPDIR/src/schema.sql"
-cp "$SRC/package.json" "$APPDIR/package.json"
+# 运行时 package.json 必须与 CJS 打包的 app.js 匹配（仓库 package.json 是
+# "type":"module"，直接拷贝会让 app.js 以 ESM 加载而崩溃）
+printf '{\n  "name": "cronhub",\n  "private": true,\n  "main": "app.js",\n  "type": "commonjs"\n}\n' > "$APPDIR/package.json"
 cd "$APPDIR" || exit 1
 if [ ! -f config.json ]; then
   ADMIN_PW=$(openssl rand -base64 24 | tr -d '/+=' | head -c 20)
@@ -73,7 +75,8 @@ if [ ! -f config.json ]; then
   chmod 600 ~/cronhub_admin_password.txt
   echo "已生成 config.json，管理员密码在 ~/cronhub_admin_password.txt"
 elif grep -q '"SCHEDULER_MODE": *"cron"' config.json; then
-  sed -i 's/"SCHEDULER_MODE": *"cron"/"SCHEDULER_MODE": "interval"/' config.json
+  # FreeBSD sed 的 -i 需带参数，用临时文件重写以兼容 BSD/GNU
+  sed 's/"SCHEDULER_MODE": *"cron"/"SCHEDULER_MODE": "interval"/' config.json > config.json.tmp && mv config.json.tmp config.json
   echo "config.json: SCHEDULER_MODE cron -> interval（进程内秒级调度）"
 fi
 chmod 600 config.json
