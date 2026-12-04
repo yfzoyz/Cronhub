@@ -7,6 +7,7 @@ import {
   CircleAlert, CircleCheck, CircleX, KeyRound, Pencil, RefreshCw, Trash2,
 } from "../../ui/icons";
 import { fmtTime } from "../../utils/time";
+import { validateToken } from "../../utils/validate";
 
 const STATUS = {
   ok: { tone: "success", label: "有效", Icon: CircleCheck },
@@ -79,9 +80,17 @@ function EditForm({ account, onCancel, onSaved }:
   const [token, setToken] = useState("");
   const [verify, setVerify] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [fieldErr, setFieldErr] = useState<{ name?: string; token?: string }>({});
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    const errs: typeof fieldErr = {};
+    // 编辑时备注名留空服务端会保留原值，这里只挡超长（与服务端 ≤100 一致）
+    if (name.trim().length > 100) errs.name = "备注名必填（≤100 字）";
+    const tokenErr = validateToken(token, false);
+    if (tokenErr) errs.token = tokenErr;
+    setFieldErr(errs);
+    if (Object.values(errs).some(Boolean)) return;
     setBusy(true);
     try {
       // token 留空表示不修改，因此这里是条件展开而非总是传
@@ -100,17 +109,18 @@ function EditForm({ account, onCancel, onSaved }:
       className="flex flex-col gap-3 rounded-xl border border-border bg-panel p-4 animate-in-pop">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <Input value={name} aria-label="备注名" className="font-medium"
+          <Input value={name} aria-label="备注名" className="font-medium" invalid={!!fieldErr.name}
             onChange={e => setName(e.target.value)} />
+          {fieldErr.name && <p role="alert" className="mt-1 text-xs text-danger">{fieldErr.name}</p>}
         </div>
         <StatusBadge status={account.status} />
       </div>
       <div className="text-sm text-fg-muted">
         {account.github_login ? `@${account.github_login}` : "未验证登录名"}
       </div>
-      <Field label="新 Token" hint="留空则不修改">
+      <Field label="新 Token" hint="留空则不修改" error={fieldErr.token ?? null}>
         {({ id, describedBy }) => (
-          <Input id={id} aria-describedby={describedBy} type="password" value={token}
+          <Input id={id} aria-describedby={describedBy} invalid={!!fieldErr.token} type="password" value={token}
             placeholder="ghp_… / github_pat_…" onChange={e => setToken(e.target.value)} />
         )}
       </Field>

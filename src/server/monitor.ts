@@ -185,6 +185,7 @@ export async function probeMonitor(
       const next = new URL(loc, target);
       const hopCheck = checkPublicUrl(next.href);
       if (!hopCheck.ok) {
+        await drainBody(res);
         return { status: "down", http_status: res.status, latency_ms: Math.round(performance.now() - started), error: `重定向目标不安全：${hopCheck.error}` };
       }
       // 预算耗尽：停在当前 3xx 响应按状态码判定，不再跟随（不计探测失败；

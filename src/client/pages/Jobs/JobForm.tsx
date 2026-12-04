@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { errText, get } from "../../api";
 import { CHANNEL_TYPE_LABEL, type Account, type Channel, type Schedule } from "../../types";
-import { Badge, Button, Checkbox, Drawer, Field, Input, Segmented, Select, Switch, Textarea } from "../../ui";
-import { validateInputsJson, validateRepo } from "../../utils/validate";
+import { Badge, Button, Checkbox, Drawer, Field, Input, Segmented, Select, Switch, Textarea, useDrawerClose } from "../../ui";
+import { validateInputsJson, validateName, validateRepo } from "../../utils/validate";
 import { EMPTY_SCHEDULE, LOCAL_TZ } from "./schedule";
 import ScheduleEditor from "./ScheduleEditor";
 
@@ -41,7 +41,7 @@ const ALL_TOUCHED: Record<Key, boolean> = {
 /** 全部校验规则集中在这里。合法为 null，否则为中文文案。 */
 function validate(f: JobFormData): Record<Key, string | null> {
   return {
-    name: f.name.trim() ? null : "任务名不能为空",
+    name: validateName(f.name, "任务名"),
     account_id: f.account_id > 0 ? null : "请选择账号",
     repo: validateRepo(f.repo),
     workflow_id: f.trigger_type === "workflow_dispatch" && !f.workflow_id.trim()
@@ -50,6 +50,16 @@ function validate(f: JobFormData): Record<Key, string | null> {
       ? "请填写 repository_dispatch 事件类型" : null,
     inputs_json: validateInputsJson(f.inputs_json),
   };
+}
+
+/** 取消按钮：走 Drawer 的 attemptClose（dirty 时二次确认），不在 Drawer 内时回退 onClose。须渲染在 Drawer 子树内才能拿到 context。 */
+function CancelButton({ onClose }: { onClose: () => void }) {
+  const attemptClose = useDrawerClose();
+  return (
+    <Button type="button" variant="secondary" onClick={() => { if (attemptClose) void attemptClose(); else onClose(); }}>
+      取消
+    </Button>
+  );
 }
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -315,7 +325,7 @@ export default function JobForm({
 
         <div className="sticky bottom-0 -mx-5 flex gap-2 border-t border-border bg-panel px-5 py-3">
           <Button type="submit" variant="primary" loading={busy} disabled={form.account_id === 0}>保存</Button>
-          <Button type="button" variant="secondary" onClick={onClose}>取消</Button>
+          <CancelButton onClose={onClose} />
         </div>
       </form>
     </Drawer>

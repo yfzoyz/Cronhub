@@ -84,7 +84,7 @@ export default function StatusPageDialog({ open, onClose }: Props) {
       footer={
         <>
           {enabled === 1 && slug && (
-            <Button variant="secondary" onClick={() => window.open(`/status/${slug}`, "_blank", "noopener")}>
+            <Button variant="secondary" onClick={() => window.open(`/status/${encodeURIComponent(slug)}`, "_blank", "noopener")}>
               打开公开页
             </Button>
           )}

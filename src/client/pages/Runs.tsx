@@ -8,6 +8,7 @@ import { SOURCE_LABEL } from "../types";
 import { Badge, Button, EmptyState, Segmented, Select, Skeleton, cx, focusRing } from "../ui";
 import { ChevronDown, ChevronLeft, ChevronRight, Inbox, LoaderCircle, Trash2 } from "../ui/icons";
 import { fmtTime } from "../utils/time";
+import { safeGithubUrl } from "../utils/url";
 import { useAlive } from "../utils/useAlive";
 import { useAutoRefresh } from "../utils/useAutoRefresh";
 import RunsCleanupDialog from "./RunsCleanupDialog";
@@ -193,7 +194,9 @@ export default function Runs() {
               const bad = failed || ghFailed;
               // 失败行可展开看详情（触发错误 / GitHub run 外链）；成功行没有内容可看，
               // 挂上 onClick 只会得到一个点了没反应的可点区域。
-              const canExpand = (failed && !!r.error_message) || (ghFailed && !!r.gh_run_url);
+              // 外链只认 https://github.com/，非法值按没有外链处理（不渲染 <a>）。
+              const ghUrl = safeGithubUrl(r.gh_run_url);
+              const canExpand = (failed && !!r.error_message) || (ghFailed && !!ghUrl);
               const isOpen = expanded === r.id;
               return (
                 <Fragment key={r.id}>
@@ -247,7 +250,7 @@ export default function Runs() {
                         : GH_CONCLUSION_LABEL[r.gh_conclusion ?? ""] ?? r.gh_conclusion ?? "无执行结论"}
                     </td>
                   </tr>
-                  {(isOpen && (r.error_message || (ghFailed && r.gh_run_url))) && (
+                  {(isOpen && (r.error_message || (ghFailed && ghUrl))) && (
                     <tr className="border-b border-border/60 last:border-0">
                       <td id={`${detailId}-${r.id}`} colSpan={6}
                         className={cx(
@@ -261,8 +264,8 @@ export default function Runs() {
                             {r.error_message}
                           </p>
                         )}
-                        {ghFailed && r.gh_run_url && (
-                          <a href={r.gh_run_url} target="_blank" rel="noreferrer"
+                        {ghFailed && ghUrl && (
+                          <a href={ghUrl} target="_blank" rel="noreferrer"
                             className={cx(
                               "inline-flex items-center gap-1 text-xs font-medium",
                               "underline decoration-dotted underline-offset-2",

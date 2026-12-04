@@ -1,5 +1,14 @@
+// 模块级缓存单个格式化器复用，避免列表每行渲染都新建 Intl.DateTimeFormat。
+// 注意：Intl.DateTimeFormat 默认只有日期，字段须显式补齐才与
+// toLocaleString("zh-CN", { hour12: false }) 的默认输出（日期+时分秒）一致。
+const fmtTimeFmt = new Intl.DateTimeFormat("zh-CN", {
+  hour12: false,
+  year: "numeric", month: "numeric", day: "numeric",
+  hour: "numeric", minute: "numeric", second: "numeric",
+});
+
 export const fmtTime = (ms?: number | null): string =>
-  ms ? new Date(ms).toLocaleString("zh-CN", { hour12: false }) : "-";
+  ms ? fmtTimeFmt.format(new Date(ms)) : "-";
 
 /** MM-DD HH:mm，用于列表里的紧凑显示 */
 export function fmtShort(ms?: number | null): string {
@@ -16,21 +25,35 @@ const tzFmtCache = new Map<string, Intl.DateTimeFormat>();
 
 type TzParts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
 
+/** 本机时区部件：tzParts 对非法时区的兜底（不崩页，退化为本机时间显示）。 */
+function localParts(ms: number): TzParts {
+  const d = new Date(ms);
+  return {
+    year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(),
+    hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds(),
+  };
+}
+
 function tzParts(ms: number, tz: string): TzParts {
-  let f = tzFmtCache.get(tz);
-  if (!f) {
-    f = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz, hourCycle: "h23",
-      year: "numeric", month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", second: "2-digit",
-    });
-    tzFmtCache.set(tz, f);
+  try {
+    let f = tzFmtCache.get(tz);
+    if (!f) {
+      f = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz, hourCycle: "h23",
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit",
+      });
+      tzFmtCache.set(tz, f);
+    }
+    const out = {} as Record<string, number>;
+    for (const p of f.formatToParts(new Date(ms))) {
+      if (p.type !== "literal") out[p.type] = Number(p.value);
+    }
+    return out as unknown as TzParts;
+  } catch {
+    // 非法 IANA 时区（Intl 构造抛 RangeError，如历史脏数据）：回退本机时区部件
+    return localParts(ms);
   }
-  const out = {} as Record<string, number>;
-  for (const p of f.formatToParts(new Date(ms))) {
-    if (p.type !== "literal") out[p.type] = Number(p.value);
-  }
-  return out as unknown as TzParts;
 }
 
 /** fmtShort 的时区变体：MM-DD HH:mm，按指定 IANA 时区显示 */

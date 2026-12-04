@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { getChannel, getChannels, isNotifyType, notifyTest, sendNotify, type ChannelRow } from "../notify";
 import { KEY_AUTO_PAUSE_THRESHOLD, getAutoPauseThreshold, setSetting } from "../settings";
 import { checkPublicUrl } from "../ssrf";
+import { parseIdParam, parseJsonObject } from "../body";
 import type { Env } from "../types";
 
 const notifyRoutes = new Hono<{ Bindings: Env }>();
@@ -32,25 +33,27 @@ notifyRoutes.get("/channels", async (c) => {
 });
 
 notifyRoutes.post("/channels", async (c) => {
-  const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as never);
+  const body = await parseJsonObject(c);
+  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
   const v = validateBody(body);
   if (!v.ok) return c.json({ ok: false, error: v.error }, 400);
   if (!v.url) return c.json({ ok: false, error: "Webhook 地址必填" }, 400);
   const now = Date.now();
-  const r = await c.env.DB.prepare(
-    "INSERT INTO notify_channels (name, type, url, created_at, updated_at) VALUES (?,?,?,?,?)",
+  const row = await c.env.DB.prepare(
+    "INSERT INTO notify_channels (name, type, url, created_at, updated_at) VALUES (?,?,?,?,?) RETURNING *",
   )
     .bind(v.name, v.type, v.url, now, now)
-    .run();
-  const row = await getChannel(c.env, r.meta.last_row_id);
+    .first<ChannelRow>();
   return c.json({ ok: true, data: row ? view(row) : null }, 201);
 });
 
 notifyRoutes.put("/channels/:id", async (c) => {
-  const id = Number(c.req.param("id"));
+  const id = parseIdParam(c);
+  if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   const ch = await getChannel(c.env, id);
   if (!ch) return c.json({ ok: false, error: "渠道不存在" }, 404);
-  const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as never);
+  const body = await parseJsonObject(c);
+  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
   const v = validateBody(body);
   if (!v.ok) return c.json({ ok: false, error: v.error }, 400);
   await c.env.DB.prepare(
@@ -63,7 +66,8 @@ notifyRoutes.put("/channels/:id", async (c) => {
 });
 
 notifyRoutes.delete("/channels/:id", async (c) => {
-  const id = Number(c.req.param("id"));
+  const id = parseIdParam(c);
+  if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   const ch = await getChannel(c.env, id);
   if (!ch) return c.json({ ok: false, error: "渠道不存在" }, 404);
   // 清理任务/监控的 notify_channel_ids JSON 中的该 id，避免孤儿引用
@@ -88,7 +92,9 @@ notifyRoutes.delete("/channels/:id", async (c) => {
 });
 
 notifyRoutes.post("/channels/:id/test", async (c) => {
-  const ch = await getChannel(c.env, Number(c.req.param("id")));
+  const id = parseIdParam(c);
+  if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
+  const ch = await getChannel(c.env, id);
   if (!ch) return c.json({ ok: false, error: "渠道不存在" }, 404);
   const delivered = await sendNotify(ch, notifyTest({ channelName: ch.name }));
   if (!delivered) return c.json({ ok: false, error: "发送失败：Webhook 未返回成功状态，请检查地址是否有效" }, 502);
@@ -102,7 +108,8 @@ notifyRoutes.get("/config", async (c) => {
 });
 
 notifyRoutes.put("/config", async (c) => {
-  const body = await c.req.json<{ auto_pause_threshold?: unknown }>().catch(() => ({}) as never);
+  const body = (await parseJsonObject(c)) as { auto_pause_threshold?: unknown } | null;
+  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
   const threshold = Number(body.auto_pause_threshold);
   if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100) {
     return c.json({ ok: false, error: "连续失败停用阈值必须是 0-100 的整数（0 = 不自动停用）" }, 400);

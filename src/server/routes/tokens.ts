@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { generateApiToken, sha256Hex } from "../crypto";
+import { parseIdParam, parseJsonObject } from "../body";
 import type { ApiTokenRow, Env } from "../types";
 
 const tokenRoutes = new Hono<{ Bindings: Env }>();
@@ -21,18 +22,16 @@ tokenRoutes.get("/", async (c) => {
 });
 
 tokenRoutes.post("/", async (c) => {
-  const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as never);
+  const body = await parseJsonObject(c);
+  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || name.length > 50) return c.json({ ok: false, error: "令牌名称必填（≤50 字）" }, 400);
   const token = generateApiToken();
   const now = Date.now();
-  const r = await c.env.DB.prepare(
-    "INSERT INTO api_tokens (name, token_hash, token_prefix, created_at, updated_at) VALUES (?,?,?,?,?)",
+  const row = await c.env.DB.prepare(
+    "INSERT INTO api_tokens (name, token_hash, token_prefix, created_at, updated_at) VALUES (?,?,?,?,?) RETURNING *",
   )
     .bind(name, await sha256Hex(token), token.slice(0, 10), now, now)
-    .run();
-  const row = await c.env.DB.prepare("SELECT * FROM api_tokens WHERE id=?")
-    .bind(r.meta.last_row_id)
     .first<ApiTokenRow>();
   // 明文只在创建响应出现这一次，之后任何接口都不再返回
   return c.json({
@@ -42,8 +41,10 @@ tokenRoutes.post("/", async (c) => {
 });
 
 tokenRoutes.delete("/:id", async (c) => {
+  const id = parseIdParam(c);
+  if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   const r = await c.env.DB.prepare("DELETE FROM api_tokens WHERE id=?")
-    .bind(Number(c.req.param("id")))
+    .bind(id)
     .run();
   if ((r.meta.changes ?? 0) === 0) return c.json({ ok: false, error: "令牌不存在" }, 404);
   return c.json({ ok: true, data: null });

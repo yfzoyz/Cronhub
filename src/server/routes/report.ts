@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { requireApiToken } from "./trigger";
 import { decryptText } from "../crypto";
 import { encodeRepo, encodeWorkflowId } from "../github";
+import { parseJsonObject } from "../body";
 import type { AccountRow, Env, JobRow } from "../types";
 
 // 定位字段校验：与 jobs.ts 同口径，拒绝 `.`/`..` 段与 ?#，防拼 URL 时穿越。
@@ -31,18 +32,14 @@ function hasDotSegment(s: string): boolean {
  * 仅调度类型为 script 的任务接受回写，其余返回 400，避免与规则调度打架。
  */
 const reportRoutes = new Hono<{ Bindings: Env }>();
-reportRoutes.use("*", requireApiToken);
+reportRoutes.use("*", requireApiToken("report"));
 
 const MIN_LEAD_MS = 5 * 60_000;
 const MAX_LEAD_MS = 366 * 24 * 3600_000;
 
 reportRoutes.post("/", async (c) => {
-  let body: Record<string, unknown>;
-  try {
-    body = (await c.req.json()) as Record<string, unknown>;
-  } catch {
-    return c.json({ ok: false, error: "请求体必须是 JSON" }, 400);
-  }
+  const body = await parseJsonObject(c);
+  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
 
   // ---- 解析回写时间 ----
   let ts = NaN;

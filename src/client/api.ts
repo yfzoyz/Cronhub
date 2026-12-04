@@ -24,7 +24,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return json.data;
 }
 
-export const get = <T,>(path: string) => request<T>(path);
+// 在途 GET 合并：同一 URL 并发请求（如初始加载与自动刷新同 tick）只发一次，
+// 共享同一个 Promise，完成后清除。仅 GET，错误语义不变（共享同一次拒绝）。
+const inflightGets = new Map<string, Promise<unknown>>();
+
+export const get = <T,>(path: string): Promise<T> => {
+  const existing = inflightGets.get(path);
+  if (existing) return existing as Promise<T>;
+  const p = request<T>(path).finally(() => {
+    inflightGets.delete(path);
+  });
+  inflightGets.set(path, p);
+  return p;
+};
 export const post = <T,>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 export const put = <T,>(path: string, body: unknown) =>

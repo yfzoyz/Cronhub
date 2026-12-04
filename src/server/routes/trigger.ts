@@ -7,28 +7,31 @@ import { runDueMonitors } from "../monitor";
 import type { ApiTokenRow, Env } from "../types";
 
 /** 外部触发令牌校验：Bearer 令牌 → SHA-256 哈希查库，命中后更新 last_used_at。
- * 认证前先按 IP 限流：无令牌洪水也会烧 D1 读数配额，按 IP 压到 5 次/分
- * （key 加 trigger: 前缀，与登录限流独立计数）。 */
-export const requireApiToken = createMiddleware<{ Bindings: Env }>(async (c, next) => {
-  const rl = c.env.RATE_LIMITER;
-  if (rl) {
-    const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
-    const r = await rl.limit({ key: `trigger:${ip}` });
-    if (!r.success) return c.json({ ok: false, error: "请求过于频繁，请稍后再试" }, 429);
-  }
-  const m = /^Bearer\s+(\S+)$/.exec(c.req.header("Authorization") ?? "");
-  const token = m?.[1] ?? "";
-  if (!token) return c.json({ ok: false, error: "缺少 API Token（Authorization: Bearer <token>）" }, 401);
-  const row = await c.env.DB.prepare("SELECT * FROM api_tokens WHERE token_hash=?")
-    .bind(await sha256Hex(token))
-    .first<ApiTokenRow>();
-  if (!row) return c.json({ ok: false, error: "API Token 无效或已撤销" }, 401);
-  await c.env.DB.prepare("UPDATE api_tokens SET last_used_at=? WHERE id=?").bind(Date.now(), row.id).run();
-  await next();
-});
+ * 认证前先按 IP 限流：无令牌洪水也会烧 D1 读数配额，按 IP 压到 5 次/分。
+ * scope 区分调用方（trigger 触发 / report 回写）：限流 key 用 `${scope}:${ip}`，
+ * 两条链路独立计数，互不抢配额。 */
+export function requireApiToken(scope: "trigger" | "report") {
+  return createMiddleware<{ Bindings: Env }>(async (c, next) => {
+    const rl = c.env.RATE_LIMITER;
+    if (rl) {
+      const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+      const r = await rl.limit({ key: `${scope}:${ip}` });
+      if (!r.success) return c.json({ ok: false, error: "请求过于频繁，请稍后再试" }, 429);
+    }
+    const m = /^Bearer\s+(\S+)$/.exec(c.req.header("Authorization") ?? "");
+    const token = m?.[1] ?? "";
+    if (!token) return c.json({ ok: false, error: "缺少 API Token（Authorization: Bearer <token>）" }, 401);
+    const row = await c.env.DB.prepare("SELECT * FROM api_tokens WHERE token_hash=?")
+      .bind(await sha256Hex(token))
+      .first<ApiTokenRow>();
+    if (!row) return c.json({ ok: false, error: "API Token 无效或已撤销" }, 401);
+    await c.env.DB.prepare("UPDATE api_tokens SET last_used_at=? WHERE id=?").bind(Date.now(), row.id).run();
+    await next();
+  });
+}
 
 const triggerRoutes = new Hono<{ Bindings: Env }>();
-triggerRoutes.use("*", requireApiToken);
+triggerRoutes.use("*", requireApiToken("trigger"));
 
 // 跑一轮完整调度，与 scheduled 处理器同构：到期任务 + 到期监控探测，调度器
 // 心跳随 runDueJobs 开头自动写入（外部驱动时仪表盘判活依然成立）。两函数都

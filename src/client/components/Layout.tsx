@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { get, post } from "../api";
 import type { Stats } from "../types";
@@ -9,11 +9,13 @@ import {
 } from "../ui/icons";
 import { cx, focusRing } from "../ui/styles";
 import { Logo } from "./Logo";
-import NotifyDialog from "./NotifyDialog";
-import PasswordDialog from "./PasswordDialog";
 import SiteFooter from "./SiteFooter";
 import ThemeToggle from "./ThemeToggle";
-import TokensDialog from "./TokensDialog";
+
+// 三个设置弹窗只在打开时挂载，拆独立 chunk 按需加载，不进首屏包。
+const NotifyDialog = lazy(() => import("./NotifyDialog"));
+const PasswordDialog = lazy(() => import("./PasswordDialog"));
+const TokensDialog = lazy(() => import("./TokensDialog"));
 
 type Link = {
   to: string; label: string; end: boolean; Icon: LucideIcon;
@@ -198,9 +200,11 @@ export default function Layout() {
         <div className="mt-auto"><SiteFooter /></div>
       </div>
 
-      {pwOpen && <PasswordDialog open onClose={() => setPwOpen(false)} />}
-      {notifyOpen && <NotifyDialog open onClose={() => setNotifyOpen(false)} />}
-      {tokensOpen && <TokensDialog open onClose={() => setTokensOpen(false)} />}
+      <Suspense fallback={null}>
+        {pwOpen && <PasswordDialog open onClose={() => setPwOpen(false)} />}
+        {notifyOpen && <NotifyDialog open onClose={() => setNotifyOpen(false)} />}
+        {tokensOpen && <TokensDialog open onClose={() => setTokensOpen(false)} />}
+      </Suspense>
     </div>
   );
 }

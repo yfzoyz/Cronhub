@@ -4,7 +4,7 @@ import { get } from "../api";
 import PageHeader from "../components/PageHeader";
 import type { Job, Run, Stats } from "../types";
 import { SOURCE_LABEL } from "../types";
-import { Card, EmptyState, Skeleton, SkeletonCard, Button, cx } from "../ui";
+import { Card, EmptyState, Skeleton, SkeletonCard, Button, cx, focusRing } from "../ui";
 import { ArrowRight, Activity, CircleAlert, CircleCheck, CircleX, Clock, HeartPulse, Inbox, LoaderCircle, RefreshCw, Timer, Users } from "../ui/icons";
 import { fmtShort, fmtShortTz, relativeTime } from "../utils/time";
 import { useAlive } from "../utils/useAlive";
@@ -154,7 +154,7 @@ export default function Dashboard() {
                 )}>
                   {to && (
                     <Link to={to} data-card aria-label={`${c.label}——查看全部`}
-                      className="absolute inset-0 rounded-xl focusRing" />
+                      className={cx("absolute inset-0 rounded-xl", focusRing)} />
                   )}
                   {inner}
                 </div>

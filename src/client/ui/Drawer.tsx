@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useConfirm } from "./ConfirmDialog";
 import { X } from "./icons";
 import { cx, focusRing } from "./styles";
@@ -11,6 +11,17 @@ type Props = {
   dirty?: boolean;
   children: ReactNode;
 };
+
+/**
+ * Drawer 内部的「尝试关闭」入口：dirty 时先二次确认，与 Esc/遮罩/X 同一路径。
+ * 表单内的「取消」按钮应走这里，而不是直接调 onClose 绕过确认。
+ * 不在 Drawer 内时返回 null，调用方回退到自己的 onClose。
+ */
+const DrawerCloseContext = createContext<(() => Promise<void>) | null>(null);
+
+export function useDrawerClose(): (() => Promise<void>) | null {
+  return useContext(DrawerCloseContext);
+}
 
 export function Drawer({ open, onClose, title, dirty = false, children }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -76,7 +87,9 @@ export function Drawer({ open, onClose, title, dirty = false, children }: Props)
             <X className="size-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <DrawerCloseContext.Provider value={attemptClose}>{children}</DrawerCloseContext.Provider>
+        </div>
       </div>
     </dialog>
   );

@@ -2,6 +2,7 @@ import { Badge, Card, Switch, iconActionDanger, iconActionInfo, iconActionSucces
 import { Activity, Globe, LoaderCircle, Pencil, Play, Timer, Trash2 } from "../../ui/icons";
 import type { Heartbeat, Monitor } from "../../types";
 import { relativeTime } from "../../utils/time";
+import { safeHttpUrl } from "../../utils/url";
 import HeartbeatBar from "../../ui/HeartbeatBar";
 import { statusBadge } from "./shared";
 
@@ -19,6 +20,7 @@ type Props = {
 
 export default function MonitorCard({ monitor: m, beats, probing, onToggle, onProbe, onEdit, onRemove, onDetail }: Props) {
   const badge = statusBadge(m);
+  const safeUrl = safeHttpUrl(m.url);
   return (
     // 卡片内有按钮，整卡 hover 只提边框不做底色变化，避免噪音
     <Card className="flex flex-col gap-2.5 p-4 transition-colors duration-fast ease-smooth hover:border-border-strong">
@@ -29,10 +31,14 @@ export default function MonitorCard({ monitor: m, beats, probing, onToggle, onPr
 
       <div className="flex items-center gap-2 text-xs text-fg-muted">
         <Globe className="size-3.5 shrink-0" aria-hidden />
-        <a href={m.url} target="_blank" rel="noreferrer" title={m.url}
-          className="min-w-0 truncate font-mono transition-colors duration-fast ease-smooth hover:text-fg">
-          {m.url}
-        </a>
+        {safeUrl ? (
+          <a href={safeUrl} target="_blank" rel="noreferrer" title={m.url}
+            className="min-w-0 truncate font-mono transition-colors duration-fast ease-smooth hover:text-fg">
+            {m.url}
+          </a>
+        ) : (
+          <span title={m.url} className="min-w-0 truncate font-mono">{m.url}</span>
+        )}
       </div>
 
       <HeartbeatBar beats={beats ?? []} slots={40} onClick={onDetail} />

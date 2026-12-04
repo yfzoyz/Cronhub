@@ -91,7 +91,10 @@ export async function triggerGithub(
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (res.status === 204) return { ok: true, httpStatus: 204 };
+      if (res.status === 204) {
+        try { await res.body?.cancel(); } catch { /* 释放连接 */ }
+        return { ok: true, httpStatus: 204 };
+      }
       let msg = await res.text();
       try {
         msg = (JSON.parse(msg) as { message?: string }).message ?? msg;
@@ -125,7 +128,10 @@ export async function verifyGithubToken(
       headers: HEADERS(token),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) return { ok: false, error: `GitHub API ${res.status}` };
+    if (!res.ok) {
+      try { await res.body?.cancel(); } catch { /* 释放连接 */ }
+      return { ok: false, error: `GitHub API ${res.status}` };
+    }
     const data = (await res.json()) as { login?: string };
     return { ok: true, login: data.login ?? "" };
   } catch (e) {

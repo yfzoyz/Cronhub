@@ -1,32 +1,49 @@
+import { lazy, Suspense } from "react";
 import { Route, Routes } from "react-router-dom";
 import Layout from "./components/Layout";
 import RequireAuth from "./components/RequireAuth";
 import { ToastProvider } from "./components/Toast";
 import { ConfirmProvider } from "./ui/ConfirmDialog";
-import Login from "./pages/Login";
-import Dashboard from "./pages/Dashboard";
-import Jobs from "./pages/Jobs";
-import Monitors from "./pages/Monitors";
-import Accounts from "./pages/Accounts";
-import Runs from "./pages/Runs";
-import StatusPage from "./pages/StatusPage";
+import { Skeleton } from "./ui/Skeleton";
+
+// 路由级懒加载：各页面拆独立 chunk，首屏只下当前路由代码。
+const Login = lazy(() => import("./pages/Login"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Jobs = lazy(() => import("./pages/Jobs"));
+const Monitors = lazy(() => import("./pages/Monitors"));
+const Accounts = lazy(() => import("./pages/Accounts"));
+const Runs = lazy(() => import("./pages/Runs"));
+const StatusPage = lazy(() => import("./pages/StatusPage"));
+
+/** 页面 chunk 加载中的占位：与各页首屏骨架同风格，避免白屏跳动。 */
+function PageFallback() {
+  return (
+    <div aria-busy="true" className="space-y-4">
+      <Skeleton className="h-8 w-48" />
+      <Skeleton className="h-4 w-72" />
+      <Skeleton className="h-40 w-full rounded-xl" />
+    </div>
+  );
+}
 
 export default function App() {
   return (
     <ToastProvider>
       <ConfirmProvider>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          {/* 公开状态页：免登录，独立渲染（不套 Layout/RequireAuth） */}
-          <Route path="/status/:slug" element={<StatusPage />} />
-          <Route element={<RequireAuth><Layout /></RequireAuth>}>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/jobs" element={<Jobs />} />
-            <Route path="/monitors" element={<Monitors />} />
-            <Route path="/accounts" element={<Accounts />} />
-            <Route path="/runs" element={<Runs />} />
-          </Route>
-        </Routes>
+        <Suspense fallback={<PageFallback />}>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            {/* 公开状态页：免登录，独立渲染（不套 Layout/RequireAuth） */}
+            <Route path="/status/:slug" element={<StatusPage />} />
+            <Route element={<RequireAuth><Layout /></RequireAuth>}>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/jobs" element={<Jobs />} />
+              <Route path="/monitors" element={<Monitors />} />
+              <Route path="/accounts" element={<Accounts />} />
+              <Route path="/runs" element={<Runs />} />
+            </Route>
+          </Routes>
+        </Suspense>
       </ConfirmProvider>
     </ToastProvider>
   );

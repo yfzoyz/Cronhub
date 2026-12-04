@@ -3,6 +3,7 @@ import { Activity, LoaderCircle, Pencil, Play, Trash2 } from "../../ui/icons";
 import { cx } from "../../ui/styles";
 import type { Heartbeat, Monitor } from "../../types";
 import { relativeTime } from "../../utils/time";
+import { safeHttpUrl } from "../../utils/url";
 import HeartbeatBar from "../../ui/HeartbeatBar";
 import { statusBadge } from "./shared";
 
@@ -21,6 +22,7 @@ type Props = {
 /** 列表视图：表格行，信息密度高于卡片网格 */
 export default function MonitorRow({ monitor: m, beats, probing, onToggle, onProbe, onEdit, onRemove, onDetail }: Props) {
   const badge = statusBadge(m);
+  const safeUrl = safeHttpUrl(m.url);
   return (
     <tr className={cx(
       "border-b border-border/60 last:border-0",
@@ -28,10 +30,14 @@ export default function MonitorRow({ monitor: m, beats, probing, onToggle, onPro
     )}>
       <td className="py-2.5 pl-4 pr-3">
         <div className="max-w-48 truncate font-medium text-fg">{m.name}</div>
-        <a href={m.url} target="_blank" rel="noreferrer" title={m.url}
-          className="mt-0.5 max-w-48 truncate font-mono text-xs text-fg-subtle transition-colors duration-fast ease-smooth hover:text-fg">
-          {m.url}
-        </a>
+        {safeUrl ? (
+          <a href={safeUrl} target="_blank" rel="noreferrer" title={m.url}
+            className="mt-0.5 max-w-48 truncate font-mono text-xs text-fg-subtle transition-colors duration-fast ease-smooth hover:text-fg">
+            {m.url}
+          </a>
+        ) : (
+          <span title={m.url} className="mt-0.5 max-w-48 truncate font-mono text-xs text-fg-subtle">{m.url}</span>
+        )}
       </td>
       <td className="p-3 text-center"><Badge tone={badge.tone}>{badge.label}</Badge></td>
       <td className="p-3"><HeartbeatBar beats={beats ?? []} slots={28} onClick={onDetail} /></td>

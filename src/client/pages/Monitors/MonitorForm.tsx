@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { LOCAL_TZ, timezoneOptions } from "../Jobs/schedule";
 import { CHANNEL_TYPE_LABEL, type Channel, type Job } from "../../types";
-import { Badge, Button, Checkbox, cx, Drawer, Field, Input, Segmented, Select, Switch, Textarea } from "../../ui";
+import { Badge, Button, Checkbox, cx, Drawer, Field, Input, Segmented, Select, Switch, Textarea, useDrawerClose } from "../../ui";
+import { validateHeadersJson, validateKeyword, validateMonitorUrl, validateName } from "../../utils/validate";
 
 export type MonitorFormData = {
   id?: number;
@@ -36,10 +37,10 @@ export const EMPTY_FORM: MonitorFormData = {
   pause_start: "", pause_end: "", timezone: LOCAL_TZ,
 };
 
-type Key = "name" | "url" | "timeout_sec" | "interval_min" | "fail_threshold" | "headers_json" | "expected_status" | "pause";
+type Key = "name" | "url" | "keyword" | "timeout_sec" | "interval_min" | "fail_threshold" | "headers_json" | "expected_status" | "pause";
 
 const ALL_TOUCHED: Record<Key, boolean> = {
-  name: true, url: true, timeout_sec: true,
+  name: true, url: true, keyword: true, timeout_sec: true,
   interval_min: true, fail_threshold: true, headers_json: true, expected_status: true,
   pause: true,
 };
@@ -72,38 +73,14 @@ function validateCodes(v: string): string | null {
   return null;
 }
 
-function validateUrl(url: string): string | null {
-  const t = url.trim();
-  if (!t) return "URL 不能为空";
-  try {
-    const u = new URL(t);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return "URL 必须是 http/https 地址";
-    return null;
-  } catch {
-    return "URL 格式无效";
-  }
-}
-
-function validateHeadersJson(raw: string): string | null {
-  const t = raw.trim();
-  if (!t) return null;
-  try {
-    const v = JSON.parse(t) as unknown;
-    if (typeof v !== "object" || v === null || Array.isArray(v)) return "必须是 JSON 对象，如 {\"X-Token\": \"abc\"}";
-    if (!Object.values(v).every(x => typeof x === "string")) return "请求头的值必须是字符串";
-    return null;
-  } catch {
-    return "不是合法的 JSON";
-  }
-}
-
 /** 全部校验规则集中在这里。合法为 null，否则为中文文案。 */
 function validate(f: MonitorFormData): Record<Key, string | null> {
   const intIn = (v: number, min: number, max: number) =>
     Number.isInteger(v) && v >= min && v <= max ? null : `应为 ${min}-${max} 的整数`;
   return {
-    name: f.name.trim() ? null : "监控名不能为空",
-    url: validateUrl(f.url),
+    name: validateName(f.name, "监控名"),
+    url: validateMonitorUrl(f.url),
+    keyword: validateKeyword(f.keyword),
     timeout_sec: intIn(f.timeout_sec, 1, 30),
     interval_min: intIn(f.interval_min, 1, 1440),
     fail_threshold: intIn(f.fail_threshold, 1, 10),
@@ -114,6 +91,16 @@ function validate(f: MonitorFormData): Record<Key, string | null> {
       ? "开始与结束需同时设置"
       : f.pause_start && f.pause_start === f.pause_end ? "起止时间相同" : null,
   };
+}
+
+/** 取消按钮：走 Drawer 的 attemptClose（dirty 时二次确认），不在 Drawer 内时回退 onClose。须渲染在 Drawer 子树内才能拿到 context。 */
+function CancelButton({ onClose }: { onClose: () => void }) {
+  const attemptClose = useDrawerClose();
+  return (
+    <Button type="button" variant="secondary" onClick={() => { if (attemptClose) void attemptClose(); else onClose(); }}>
+      取消
+    </Button>
+  );
 }
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -198,10 +185,11 @@ export default function MonitorForm({
                 onChange={e => set({ expected_status: e.target.value })} />
             )}
           </Field>
-          <Field label="关键词（可选）" hint="响应体需包含该子串才算正常；留空不检查。仅 GET 生效">
-            {({ id }) => (
-              <Input id={id} value={form.keyword} placeholder={'如 "status":"ok"'} className="font-mono text-xs"
-                onChange={e => set({ keyword: e.target.value })} />
+          <Field label="关键词（可选）" hint="响应体需包含该子串才算正常；留空不检查。仅 GET 生效" error={err("keyword")}>
+            {({ id, describedBy }) => (
+              <Input id={id} aria-describedby={describedBy} invalid={!!err("keyword")}
+                value={form.keyword} placeholder={'如 "status":"ok"'} className="font-mono text-xs"
+                onBlur={touch("keyword")} onChange={e => set({ keyword: e.target.value })} />
             )}
           </Field>
         </Group>
@@ -346,7 +334,7 @@ export default function MonitorForm({
 
         <div className="sticky bottom-0 -mx-5 flex gap-2 border-t border-border bg-panel px-5 py-3">
           <Button type="submit" variant="primary" loading={busy} disabled={!form.url.trim()}>保存</Button>
-          <Button type="button" variant="secondary" onClick={onClose}>取消</Button>
+          <CancelButton onClose={onClose} />
         </div>
       </form>
     </Drawer>

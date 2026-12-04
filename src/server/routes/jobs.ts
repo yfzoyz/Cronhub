@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { computeNextRun, isValidTimezone, validateSchedule, type ScheduleRule } from "../schedule";
 import { triggerJobOnce } from "../scheduler";
+import { parseIdParam, parseJsonObject } from "../body";
 import type { Env, JobRow } from "../types";
 
 const jobRoutes = new Hono<{ Bindings: Env }>();
@@ -113,7 +114,8 @@ jobRoutes.get("/", async (c) => {
 });
 
 jobRoutes.post("/", async (c) => {
-  const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as never);
+  const body = await parseJsonObject(c);
+  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
   const v = validateJobBody(body);
   if (!v.ok) return c.json({ ok: false, error: v.error }, 400);
   const acc = await c.env.DB.prepare("SELECT id FROM accounts WHERE id=?").bind(v.data.account_id).first();
@@ -123,21 +125,22 @@ jobRoutes.post("/", async (c) => {
 
   const now = Date.now();
   const next_run_at = computeNextRun(v.schedule, now, Math.random, v.data.timezone ?? undefined);
-  const r = await c.env.DB.prepare(
-    "INSERT INTO jobs (name, account_id, repo, trigger_type, workflow_id, event_type, ref, inputs_json, schedule_json, notify, notify_channel_ids, timezone, enabled, next_run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  const job = await c.env.DB.prepare(
+    "INSERT INTO jobs (name, account_id, repo, trigger_type, workflow_id, event_type, ref, inputs_json, schedule_json, notify, notify_channel_ids, timezone, enabled, next_run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
   )
     .bind(v.data.name, v.data.account_id, v.data.repo, v.data.trigger_type, v.data.workflow_id, v.data.event_type,
       v.data.ref, v.data.inputs_json, JSON.stringify(v.schedule), v.data.notify, v.data.notify_channel_ids, v.data.timezone, v.enabled, next_run_at, now, now)
-    .run();
-  const job = await c.env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(r.meta.last_row_id).first<JobRow>();
+    .first<JobRow>();
   return c.json({ ok: true, data: job }, 201);
 });
 
 jobRoutes.put("/:id", async (c) => {
-  const id = Number(c.req.param("id"));
+  const id = parseIdParam(c);
+  if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   const job = await c.env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(id).first<JobRow>();
   if (!job) return c.json({ ok: false, error: "任务不存在" }, 404);
-  const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as never);
+  const body = await parseJsonObject(c);
+  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
   const v = validateJobBody(body);
   if (!v.ok) return c.json({ ok: false, error: v.error }, 400);
   const acc = await c.env.DB.prepare("SELECT id FROM accounts WHERE id=?").bind(v.data.account_id).first();
@@ -158,7 +161,8 @@ jobRoutes.put("/:id", async (c) => {
 });
 
 jobRoutes.post("/:id/toggle", async (c) => {
-  const id = Number(c.req.param("id"));
+  const id = parseIdParam(c);
+  if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   const job = await c.env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(id).first<JobRow>();
   if (!job) return c.json({ ok: false, error: "任务不存在" }, 404);
   const newEnabled = job.enabled === 1 ? 0 : 1;
@@ -180,14 +184,17 @@ jobRoutes.post("/:id/toggle", async (c) => {
 });
 
 jobRoutes.post("/:id/trigger", async (c) => {
-  const result = await triggerJobOnce(c.env, Number(c.req.param("id")), "manual");
+  const id = parseIdParam(c);
+  if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
+  const result = await triggerJobOnce(c.env, id, "manual");
   if ("notFound" in result) return c.json({ ok: false, error: "任务不存在" }, 404);
   if (!result.ok) return c.json({ ok: false, error: result.error ?? "触发失败" }, 502);
   return c.json({ ok: true, data: null });
 });
 
 jobRoutes.delete("/:id", async (c) => {
-  const id = Number(c.req.param("id"));
+  const id = parseIdParam(c);
+  if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   // batch 是原子事务：原先两条顺序执行，中间失败会留下「runs 删了、job 还在」的半删状态。
   // 联动引用一并置空：删除被监控联动的任务后，monitors 不留悬挂 id。
   await c.env.DB.batch([

@@ -5,6 +5,7 @@ import type { Heartbeat, Monitor, MonitorStats } from "../../types";
 import { Badge, Button, Drawer, Skeleton, useConfirm } from "../../ui";
 import { RefreshCw, Trash2 } from "../../ui/icons";
 import { fmtTime, relativeTime } from "../../utils/time";
+import { safeHttpUrl } from "../../utils/url";
 import HeartbeatBar from "../../ui/HeartbeatBar";
 
 type Props = {
@@ -24,6 +25,7 @@ function Pct({ label, value }: { label: string; value: number | null }) {
 }
 
 export default function MonitorDetail({ monitor, onClose }: Props) {
+  const safeUrl = safeHttpUrl(monitor.url);
   const toast = useToast();
   const confirm = useConfirm();
   const [stats, setStats] = useState<MonitorStats | null>(null);
@@ -96,10 +98,14 @@ export default function MonitorDetail({ monitor, onClose }: Props) {
           <Badge tone={monitor.status === "up" ? "success" : monitor.status === "down" ? "danger" : "neutral"}>
             {monitor.status === "up" ? "正常" : monitor.status === "down" ? "故障" : "待探测"}
           </Badge>
-          <a href={monitor.url} target="_blank" rel="noreferrer" title={monitor.url}
-            className="min-w-0 truncate font-mono transition-colors duration-fast ease-smooth hover:text-fg">
-            {monitor.url}
-          </a>
+          {safeUrl ? (
+            <a href={safeUrl} target="_blank" rel="noreferrer" title={monitor.url}
+              className="min-w-0 truncate font-mono transition-colors duration-fast ease-smooth hover:text-fg">
+              {monitor.url}
+            </a>
+          ) : (
+            <span title={monitor.url} className="min-w-0 truncate font-mono">{monitor.url}</span>
+          )}
         </div>
 
         <section>

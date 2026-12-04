@@ -3,6 +3,7 @@ import { del, errText, get, post, put } from "../api";
 import { useToast } from "./Toast";
 import { CHANNEL_TYPE_LABEL, type Channel } from "../types";
 import { Badge, Button, Dialog, Field, Input, Select, Skeleton, useConfirm } from "../ui";
+import { validateName } from "../utils/validate";
 import { Pencil, Plus, Trash2 } from "../ui/icons";
 
 type ChannelType = Channel["type"];
@@ -99,7 +100,8 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
 
   async function saveChannel() {
     const errs: typeof fieldErr = {};
-    if (!name.trim()) errs.name = "渠道名称不能为空";
+    const nameErr = validateName(name, "渠道名称");
+    if (nameErr) errs.name = nameErr;
     if (!/^https:\/\//.test(url.trim())) errs.url = "请粘贴 https:// 开头的完整 Webhook 地址";
     setFieldErr(errs);
     if (Object.values(errs).some(Boolean)) return;

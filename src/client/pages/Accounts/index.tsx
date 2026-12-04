@@ -7,6 +7,7 @@ import { Button, EmptyState, Field, Input, SkeletonCard, useConfirm } from "../.
 import { KeyRound, Plus, X } from "../../ui/icons";
 import AccountCard from "./AccountCard";
 import { useAlive } from "../../utils/useAlive";
+import { validateName, validateToken } from "../../utils/validate";
 
 export default function Accounts() {
   const toast = useToast();
@@ -17,6 +18,7 @@ export default function Accounts() {
   const [token, setToken] = useState("");
   const [verify, setVerify] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [fieldErr, setFieldErr] = useState<{ name?: string; token?: string }>({});
   const [editingId, setEditingId] = useState<number | null>(null);
   const [verifyingId, setVerifyingId] = useState<number | null>(null);
   const alive = useAlive();
@@ -29,6 +31,13 @@ export default function Accounts() {
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
+    const errs: typeof fieldErr = {};
+    const nameErr = validateName(name, "备注名");
+    if (nameErr) errs.name = nameErr;
+    const tokenErr = validateToken(token);
+    if (tokenErr) errs.token = tokenErr;
+    setFieldErr(errs);
+    if (Object.values(errs).some(Boolean)) return;
     setBusy(true);
     try {
       await post("/api/accounts", { name, token, verify });
@@ -89,15 +98,16 @@ export default function Accounts() {
       {adding && (
         <form onSubmit={add}
           className="animate-in-pop mb-6 max-w-xl rounded-xl border border-border bg-panel p-4">
-          <Field label="备注名">
-            {({ id }) => (
-              <Input id={id} value={name} placeholder="如：主账号"
+          <Field label="备注名" error={fieldErr.name ?? null}>
+            {({ id, describedBy }) => (
+              <Input id={id} aria-describedby={describedBy} invalid={!!fieldErr.name}
+                value={name} placeholder="如：主账号"
                 onChange={e => setName(e.target.value)} />
             )}
           </Field>
-          <Field label="Personal Access Token" hint="加密存储，保存后不再显示明文；建议用最小权限的 Fine-grained PAT">
+          <Field label="Personal Access Token" hint="加密存储，保存后不再显示明文；建议用最小权限的 Fine-grained PAT" error={fieldErr.token ?? null}>
             {({ id, describedBy }) => (
-              <Input id={id} aria-describedby={describedBy} type="password" value={token}
+              <Input id={id} aria-describedby={describedBy} invalid={!!fieldErr.token} type="password" value={token}
                 placeholder="ghp_… / github_pat_…" onChange={e => setToken(e.target.value)} />
             )}
           </Field>

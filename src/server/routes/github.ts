@@ -45,9 +45,12 @@ githubRoutes.get("/workflows", async (c) => {
     { headers: GH_HEADERS(token), signal: AbortSignal.timeout(15_000) },
   ).catch(() => null);
   if (!res) return c.json({ ok: false, error: "请求 GitHub 失败，请稍后重试" }, 502);
-  if (res.status === 404) return c.json({ ok: false, error: "仓库不存在，或 PAT 无权访问该仓库" }, 404);
-  if (res.status === 403) return c.json({ ok: false, error: "PAT 缺少 Actions 读取权限（fine-grained 需勾选 Actions: Read）" }, 403);
-  if (!res.ok) return c.json({ ok: false, error: `GitHub API ${res.status}` }, 502);
+  if (!res.ok) {
+    try { await res.body?.cancel(); } catch { /* 释放连接 */ }
+    if (res.status === 404) return c.json({ ok: false, error: "仓库不存在，或 PAT 无权访问该仓库" }, 404);
+    if (res.status === 403) return c.json({ ok: false, error: "PAT 缺少 Actions 读取权限（fine-grained 需勾选 Actions: Read）" }, 403);
+    return c.json({ ok: false, error: `GitHub API ${res.status}` }, 502);
+  }
 
   const data = (await res.json()) as {
     workflows?: Array<{ id: number; name: string | null; path: string; state: string }>;

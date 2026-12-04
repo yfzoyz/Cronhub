@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { createSessionToken, verifyPassword, verifyPasswordHash, verifySessionToken } from "../crypto";
 import { getAuthState } from "../settings";
+import { parseJsonObject } from "../body";
 import type { Env } from "../types";
 
 // 登录限速：按 IP 每 60 秒 5 次（配额在 wrangler.jsonc 的 ratelimits 里
@@ -15,11 +16,10 @@ import type { Env } from "../types";
 const authRoutes = new Hono<{ Bindings: Env }>();
 
 authRoutes.post("/login", async (c) => {
+  // 非对象 / 非法 JSON 体视为空密码走 401，不 500（与原手写解析同语义）
   let password = "";
-  try {
-    const body = await c.req.json<{ password?: unknown }>();
-    if (typeof body.password === "string") password = body.password;
-  } catch { /* 视为空密码 */ }
+  const body = await parseJsonObject(c);
+  if (body && typeof body.password === "string") password = body.password;
 
   // 限流前置：先占配额再做 PBKDF2，避免被限流后仍可发包烧 CPU。
   const rl = c.env.RATE_LIMITER;
@@ -51,7 +51,12 @@ authRoutes.post("/login", async (c) => {
 });
 
 authRoutes.post("/logout", (c) => {
-  deleteCookie(c, "session", { path: "/" });
+  deleteCookie(c, "session", {
+    httpOnly: true,
+    secure: true,
+    sameSite: "Strict",
+    path: "/",
+  });
   return c.json({ ok: true, data: null });
 });
 
