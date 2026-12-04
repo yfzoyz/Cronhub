@@ -4,14 +4,14 @@
 
 ## 功能
 
-- **定时任务**：cron（可指定时区）/ 固定间隔 / 随机间隔三种调度规则，支持 `workflow_dispatch` 与 `repository_dispatch` 两种触发方式，可随时启停
+- **定时任务**：cron（可指定时区）/ 固定间隔 / 随机间隔 / 脚本回写四种调度规则，支持 `workflow_dispatch` 与 `repository_dispatch` 两种触发方式，可随时启停
 - **workflow 结果追踪**：自动轮询 GitHub Runs API 回填真实执行结论；触发失败与执行失败分别告警和统计
 - **失败告警与自动停用**：企业微信 / 飞书 / Telegram / Bark / 通用 JSON 渠道，任务可自选推送路径；连续失败自动停用
 - **多账号管理**：多个 GitHub 账号的 PAT，AES-GCM 加密存储，支持在线验证
-- **心跳监控**：周期性探测 HTTP(S) 地址（浏览器 UA 模拟真实访问、期望状态码、关键词断言），离线 / 恢复推送告警并可联动触发任务
-- **外部触发**：API 令牌 + `POST /api/trigger`，外部系统可驱动调度器，与平台 Cron 并存
-- **公开状态页**：自定义路径免登录展示监控状态、心跳条带与在线率
-- **Web 管理页**：单密码登录，页面内改密，仪表盘总览
+- **心跳监控**：周期性探测公网 HTTP(S) 地址（浏览器 UA 模拟真实访问、期望状态码、关键词断言），离线 / 恢复推送告警并可联动触发任务
+- **外部触发与脚本回写**：API 令牌 + `POST /api/trigger` 驱动调度、`POST /api/report` 回写精确下次运行时间（见 [WRITEBACK.md](WRITEBACK.md)），与平台 Cron 并存
+- **公开状态页**：自定义路径免登录展示监控状态、心跳条带与在线率（不可被 iframe 嵌入，见下文）
+- **Web 管理页**：单密码登录（会话 7 天，改密后旧会话失效），页面内改密，仪表盘总览
 
 ## 部署
 
@@ -28,7 +28,7 @@
 
 3. Actions → `Deploy` → `Run workflow`（选 main 分支）。之后推送 main 自动部署（纯文档变更除外）。
 
-首次部署自动创建 D1 数据库（`cronjob_db`）、初始化表结构并生成 `TOKEN_ENC_KEY`——它只在首次部署生成，删除后已保存的 PAT 无法解密。
+首次部署自动创建 D1 数据库（`cronjob_db`）、初始化表结构并生成 `TOKEN_ENC_KEY`——它只在首次部署生成，删除后已保存的 PAT 无法解密；会话签名密钥也由它派生，更换或删除后所有登录会话会失效、需重新登录。
 
 ### 本地部署
 
@@ -42,8 +42,8 @@ npm run deploy
 ## 使用说明
 
 1. 用 `ADMIN_PASSWORD` 登录管理页，「账号」页添加 GitHub 账号与 PAT 并验证。
-2. 「任务」页配置触发方式与调度规则；「运行记录」页查看触发详情与 workflow 执行结果。
-3. 修改密码：账户菜单 →「修改密码」，页面内密码优先于 `ADMIN_PASSWORD`。忘记密码时删除库中的哈希即可恢复：
+2. 「任务」页配置触发方式与调度规则；「运行记录」页查看触发详情与 workflow 执行结果。调度规则选「脚本回写」的任务按 [WRITEBACK.md](WRITEBACK.md) 对接（每个任务需先手动触发一次播种）。
+3. 修改密码：账户菜单 →「修改密码」（新密码 8–100 位、不能与当前密码相同），页面内密码优先于 `ADMIN_PASSWORD`。改密成功后当前会话立即失效并跳回登录页，旧会话全部作废；从旧版升级到当前版本时存量会话也会一次性失效、需重新登录（预期行为）。忘记密码时删除库中的哈希即可恢复：
 
    ```bash
    npx wrangler d1 execute cronjob_db --remote --command "DELETE FROM settings WHERE key='admin_password_hash'"
@@ -93,8 +93,9 @@ on:
 账户菜单 →「通知设置」：添加渠道（企业微信群机器人 / 飞书 / Telegram / Bark / 通用 JSON，Webhook 地址明文可编辑，可单独「测试」）；设置连续失败自动停用阈值（0 = 不停用）。
 
 - 任务表单的「失败通知」默认关闭，打开后可多选推送目标，不同任务可发往不同渠道组合；PAT 失效属于账号级事件，推送全部渠道。
-- 通用 JSON 渠道 POST `{"event","title","body"}`，`event` 取值 `job_failed` / `job_auto_paused` / `account_invalid` / `test`。
+- 通用 JSON 渠道 POST `{"event","title","body"}`，`event` 取值 `job_failed` / `job_auto_paused` / `account_invalid` / `workflow_failed` / `monitor_down` / `monitor_up` / `test`（联动触发失败复用 `job_failed`）。
 - 连续失败只统计定时调度（手动触发失败当场可见，不计入）；手动启停清零计数。任务失败推送、成功不推送；删除渠道后引用它的任务自动停止推送。
+- Webhook 地址必须是公网 `https://` 地址：内网 IP、`localhost`、云元数据地址、内嵌用户名密码的 URL 会被拦截（保存时提示「URL 不能指向内网地址」），发送前还会复验一次。
 
 ### 通知消息模板
 
@@ -115,6 +116,7 @@ on:
 ### 心跳监控与任务联动
 
 - **探测**：按间隔发起 GET/HEAD，默认浏览器 UA，可自定义请求头；期望状态码（默认 200-299，支持多码与区间）+ 关键词断言（仅 GET，读取上限 1MB）。
+- **地址限制**：只允许公网 http/https 地址。内网 IP（含 IPv4-mapped / NAT64 嵌入形式）、`localhost`、`.local` / `.internal` 主机名、云元数据地址、内嵌用户名密码的 URL 一律拒绝（提示「URL 不能指向内网地址」）；自定义请求头不能覆盖 `Host`、`Content-Length`、`X-Forwarded-*`、`cf-*` 等危险头；重定向逐跳复验，跨域跳转会剥离 `Authorization` / `Cookie`。域名解析到私网（DNS rebinding）在 Workers 里无法预解析，不在拦截范围。
 - **状态机**：连续失败达阈值（默认 1）判离线，成功即恢复并清零；仅状态切换的当轮推送与联动，不重复发送。
 - **任务联动**：可为监控配置「离线时触发」/「恢复时触发」的任务，像手动触发一样记录运行并追踪结果；删除任务后引用自动置空。
 - **暂停时段**：每日 HH:MM-HH:MM 窗口（可跨天、自定义时区）内跳过探测，不产生心跳 / 告警 / 联动。
@@ -129,7 +131,18 @@ curl -X POST https://<你的域名>/api/trigger \
   -H "Authorization: Bearer chb_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 ```
 
-每次执行一轮完整调度（到期任务 + 到期监控），返回 `{ triggered, failed, probed, down }`，并刷新调度器心跳。调度来源三种形态：
+每次执行一轮完整调度（到期任务 + 到期监控），返回 `{ triggered, failed, probed, down }`，并刷新调度器心跳。
+
+脚本回写任务在 workflow 结束后用同一令牌回写精确下次运行时间（完整对接见 [WRITEBACK.md](WRITEBACK.md)）：
+
+```bash
+curl -X POST https://<你的域名>/api/report \
+  -H "Authorization: Bearer chb_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" \
+  -H "Content-Type: application/json" \
+  -d '{"repo":"owner/repo","workflow":"run.yml","next_run_utc":"2026-12-06T04:15:00Z"}'
+```
+
+只有调度类型为「脚本回写」的任务接受回写；过去的时间钳制到 now+5 分钟，超过 366 天拒绝。调度来源三种形态：
 
 | 形态 | 配置 |
 |---|---|
@@ -137,16 +150,38 @@ curl -X POST https://<你的域名>/api/trigger \
 | 纯外部驱动 | 删除 `triggers` 块（免费计划 Cron 配额共 5 个、不足导致部署失败时的处置），由外部 cron 定时调用 |
 | 两者并存 | 任务按 `next_run_at` 乐观锁认领，重复唤醒只空跑 |
 
-限频：认证前按 IP 5 次/分、认证后全局 5 次/分；令牌可随时撤销，撤销即 401。
+限频（配额均为 5 次/60 秒，见 `wrangler.jsonc` 的 `RATE_LIMITER`）：登录按 IP 计数（成功也计数，限流在验密之前）；`/api/trigger` 认证前按 IP、认证后全局各一层；`/api/report` 按 IP 独立计数（与 trigger 互不抢配额），同一出口 IP 一分钟内回写超过 5 次会返回 429。令牌明文只在创建时展示一次，库里只存 SHA-256 哈希（列表只显示前缀）；令牌可随时撤销，撤销即 401。
 
 ### 公开状态页
 
-监控页「状态页」按钮配置：启用开关、自定义路径（`/status/<slug>`）、标题、勾选公开的监控（≤20 个，仅启用中的，停用自动隐藏）。访客免登录访问，页面 30 秒自动刷新；展示名称、状态、心跳条带、24h 在线率与平均延迟，地址与错误详情不公开。
+监控页「状态页」按钮配置：启用开关、自定义路径（`/status/<slug>`）、标题、勾选公开的监控（≤20 个，仅启用中的，停用自动隐藏）。访客免登录访问，页面 30 秒自动刷新；展示名称、状态、心跳条带、24h 在线率与平均延迟，地址与错误详情不公开。状态页只能直接链接打开，不能被其他网站用 iframe 嵌入（全站 `frame-ancestors 'none'` + `X-Frame-Options: DENY`）。
 
 ### 其他
 
 - cron 默认按 UTC；任务可指定生效时区（IANA 名称），按该时区墙上时间触发与展示。
 - 调度器每分钟扫描；免费计划 Cron 触发延迟约 1 分钟。漏跑任务只补发一次，不逐轮追赶积压。
+- 编辑任务会按新规则重算下次运行时间；「脚本回写」任务编辑后下次运行会重置为兜底占位时间，需重新手动触发一次播种（或等下一次回写覆盖）。
+- 每次唤醒的外部请求（fetch）总量封顶 40 次：预算耗尽时未派发的到期任务保持到期、留到下一分钟，不记失败；探测与通知同理跳过本轮。
+- 全站安全响应头（CSP `script-src 'self'`、HSTS、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 等）覆盖 HTML、静态资源与 API。副作用：Cloudflare Web Analytics 的统计脚本会被 CSP 拦截（只影响统计，不影响功能）。
+- API 约定：请求体必须是 JSON 对象，否则 400「请求体必须是 JSON 对象」；路径里的 id 必须是正整数，否则 400；清理接口（运行记录 / 心跳）的 `days` 显式给出时必须是 1–3650 的整数（传 `{}` 用默认保留期：运行记录 90 天、心跳 30 天；完全无 body 的 POST 返回 400）。
+
+## 本地开发与测试
+
+```bash
+npm ci
+npm run typecheck   # tsc --noEmit
+npm test            # vitest（31 项：会话验签 / SSRF / 请求体校验 / DST / 脚本回写调度）
+npm run build       # vite build，产物在 dist/client（含 _headers、theme-init.js）
+```
+
+本地联调（本地 D1，不碰线上数据）：
+
+```bash
+# .dev.vars 里放测试用 ADMIN_PASSWORD / TOKEN_ENC_KEY（已被 .gitignore，不要提交）
+npx wrangler d1 execute cronjob_db --local --file=src/schema.sql
+npx wrangler dev --local --port 8787 --ip 127.0.0.1
+# 本地手动跑一轮调度：GET http://127.0.0.1:8787/cdn-cgi/local/scheduled
+```
 
 ## 技术栈
 

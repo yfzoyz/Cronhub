@@ -18,6 +18,8 @@
 
 无数据库结构变更（`schedule_json` 为 TEXT，`next_run_at` 为 epoch 毫秒），已有库直接升级。
 
+后续加固（2026-12-04，行为口径见下文）：回写接口与全站统一请求体校验（`src/server/body.ts`，非 JSON 对象返回 400）；定位字段 `repo` / `workflow` / `platform` 增加格式校验（拒绝 `.` / `..` 段与 `?#`，拼 GitHub URL 前逐段编码）；限流按调用方拆桶（`report:<IP>` 与 `trigger:<IP>` 独立计数）。
+
 ## 回写接口 POST /api/report
 
 鉴权：`Authorization: Bearer <Cronhub API 令牌>`（账户菜单 → API 令牌创建，明文只展示一次）。
@@ -34,11 +36,14 @@
 
 语义与校验：
 
+- 请求体必须是 JSON 对象，否则 400「请求体必须是 JSON 对象」（`null`、数组、坏 JSON 同样 400，不会 500）
 - 只有调度类型为 `script` 的任务接受回写，其余返回 400
 - 已过去的时间钳制到 now+5 分钟（防脚本反复回写过去时间形成热循环）
 - 超过 366 天拒绝
+- 定位字段有格式校验：`repo` 须为 `owner/repo`，`workflow` / `platform` 不得含 `.` / `..` 段或 `?#`，不合规返回 400
 - 表单下拉创建的任务在库里存的是 workflow 的 GitHub **数字 ID** 而非文件名：按文件名未命中时，接口会用该仓库任务的 PAT 向 GitHub 反查数字 ID 再匹配（请求需带 `repo`）
-- 成功返回 `{"ok":true,"data":{"job_id":<id>,"next_run_at":<ms>}}`
+- 限流：按出口 IP 5 次/60 秒（与 `/api/trigger` 独立计数）；同一 runner 出口一分钟内回写超过 5 个 workflow 会返回 429，错峰或等下一分钟重试即可
+- 成功返回 `{"ok":true,"data":{"job_id":<id>,"next_run_at":<ms>}}`；无令牌 / 错令牌返回 401，未找到任务返回 404
 
 ## workflow 侧对接（脚本零改动）
 
@@ -87,9 +92,11 @@ GitHub Secrets（workflow 所在仓库）：
    - 兜底间隔：脚本回写缺失时的保险值。每日续期类任务建议 12 小时，几天一续的 24 小时即可
    - 建议打开「失败通知」并配通知渠道（触发失败/PAT 失效时脚本不会跑，靠这个告警补位）
 3. 每个任务手动触发一次播种：脚本回写后，任务的下次运行时间即由脚本接管
+   - 注意：之后在管理页**编辑**该任务会把下次运行重置为兜底占位时间（`now + fallback_hours`），精确时间被覆盖；编辑后需重新手动触发一次播种，或等下一次脚本回写覆盖回来
 
 ## 验证记录
 
 - 2026-12-03：typecheck、build 通过，新增 5 项 vitest 全过
 - 2026-12-03 23:31 CST：Hax F1 端到端验证通过——续期成功后回写返回 `{"ok":true}`，
   Cronhub 下次运行与脚本 `NEXT_RUN_UTC` 一致（2026-12-06 04:15 UTC）
+- 2026-12-04：全站加固后回归——`npm run typecheck` 通过、vitest 31/31（会话验签 / SSRF / 请求体校验 / DST / 脚本回写调度）、`npm run build` 通过；本地 `wrangler dev --local` + 本地 D1 全功能联调通过（按 `job_id` 与 `repo`+`workflow` 两种定位回写均更新 `next_run_at`，错令牌 401，非 script 任务拒绝回写），线上未受影响
