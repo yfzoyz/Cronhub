@@ -1,6 +1,6 @@
 # GitHub Actions 定时触发中心
 
-部署在 Cloudflare Workers + D1 的定时任务服务：配置 GitHub 账号与任务规则，按计划自动触发目标仓库的 GitHub Actions workflow。
+定时任务服务：配置 GitHub 账号与任务规则，按计划自动触发目标仓库的 GitHub Actions workflow。双运行时——Cloudflare Workers + D1（main 分支），或普通 Node + SQLite（`serv00-ct8` 分支，面向 serv00 / ct8.pl 等共享主机）；服务端代码共用，只换运行时绑定，功能完全一致。
 
 ## 功能
 
@@ -39,6 +39,25 @@ npm run db:init
 npm run deploy
 ```
 
+### serv00 / ct8.pl（Node 版，serv00-ct8 分支）
+
+服务端代码零改动，只换运行时绑定：D1 → `node:sqlite` 垫片（`node/d1shim.ts`）、ASSETS → 本地文件、Ratelimit → 进程内计数、Cron Trigger → 外部 crontab 每分钟 `POST /api/trigger`（`SCHEDULER_MODE=cron`，也可设 `interval` 用进程内定时器）、Secrets → 环境变量或站点目录 `config.json`（chmod 600）。
+
+一键部署（在 ct8/serv00 SSH 终端，脚本自己从本分支拉预构建文件 `dist-node/`，服务器上不用构建）：
+
+```bash
+curl -O https://raw.githubusercontent.com/yfzoyz/Cronhub/serv00-ct8/oneclick.sh
+bash oneclick.sh
+# 可选：DOMAIN=xxx.ct8.pl 指定域名（默认 $USER.ct8.pl）
+# 可选：BACKUP_REPO=git@github.com:OWNER/REPO.git 启用每日备份（deploy key 认证）
+```
+
+脚本会选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）、建/改 Node.js 类型站点（Passenger）、生成 `config.json` 与管理员密码（`~/cronhub_admin_password.txt`）、静态文件 a+rX、重启冒烟、建 API 令牌并装每分钟 trigger crontab；幂等可重跑（即更新部署），已有配置不覆盖。
+
+改代码后刷新预构建产物：本地 `npm run build:node`（产出 `dist-node/app.js` + `dist-node/public/`）并提交到本分支。细节与注意事项见 [README-serv00-ct8.md](README-serv00-ct8.md)。
+
+数据备份（可选）：`BACKUP_REPO` 模式下脚本生成 deploy key 并装每日 03:30 crontab，WAL checkpoint 后把 `cronhub.db` + `config.json` 推到私库，git 历史即版本；恢复时把两文件放回站点目录重启即可。注意 `config.json` 含加密密钥与管理员密码，请用私库并只授权 deploy key。
+
 ## 使用说明
 
 1. 用 `ADMIN_PASSWORD` 登录管理页，「账号」页添加 GitHub 账号与 PAT 并验证。
@@ -47,6 +66,12 @@ npm run deploy
 
    ```bash
    npx wrangler d1 execute cronjob_db --remote --command "DELETE FROM settings WHERE key='admin_password_hash'"
+   ```
+
+   Node 版（serv00/ct8）同理删 SQLite 里的哈希：
+
+   ```bash
+   node26 -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync('cronhub.db').exec(\"DELETE FROM settings WHERE key='admin_password_hash'\")"
    ```
 
 ### PAT 权限要求
@@ -150,6 +175,8 @@ curl -X POST https://<你的域名>/api/report \
 | 纯平台 Cron（默认） | 保留 `wrangler.jsonc` 的 `triggers.crons` |
 | 纯外部驱动 | 删除 `triggers` 块（免费计划 Cron 配额共 5 个、不足导致部署失败时的处置），由外部 cron 定时调用 |
 | 两者并存 | 任务按 `next_run_at` 乐观锁认领，重复唤醒只空跑 |
+| Node 版外部驱动（serv00/ct8 默认） | `config.json` 设 `SCHEDULER_MODE=cron`，主机 crontab 每分钟调用本接口（一键脚本自动装好）；Passenger 进程可能被空闲回收，不要依赖进程内定时器 |
+| Node 版进程内驱动 | `SCHEDULER_MODE=interval`，进程每 60 秒自驱一轮（适合常驻进程的部署形态） |
 
 限频（配额均为 5 次/60 秒，见 `wrangler.jsonc` 的 `RATE_LIMITER`）：登录按 IP 计数（成功也计数，限流在验密之前）；`/api/trigger` 认证前按 IP、认证后全局各一层；`/api/report` 按 IP 独立计数（与 trigger 互不抢配额），同一出口 IP 一分钟内回写超过 5 次会返回 429。令牌明文只在创建时展示一次，库里只存 SHA-256 哈希（列表只显示前缀）；令牌可随时撤销，撤销即 401。
 
@@ -162,7 +189,7 @@ curl -X POST https://<你的域名>/api/report \
 - cron 默认按 UTC；任务可指定生效时区（IANA 名称），按该时区墙上时间触发与展示。
 - 调度器每分钟扫描；免费计划 Cron 触发延迟约 1 分钟。漏跑任务只补发一次，不逐轮追赶积压。
 - 编辑任务会按新规则重算下次运行时间；「脚本回写」任务编辑后下次运行会重置为兜底占位时间，需重新手动触发一次播种（或等下一次回写覆盖）。
-- 每次唤醒的外部请求（fetch）总量封顶 40 次：预算耗尽时未派发的到期任务保持到期、留到下一分钟，不记失败；探测与通知同理跳过本轮。
+- 每次唤醒的外部请求（fetch）总量封顶 40 次（为 Workers 免费版子请求上限设计，Node 版沿用同一预算）：预算耗尽时未派发的到期任务保持到期、留到下一分钟，不记失败；探测与通知同理跳过本轮。
 - 全站安全响应头（CSP `script-src 'self'`、HSTS、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 等）覆盖 HTML、静态资源与 API。副作用：Cloudflare Web Analytics 的统计脚本会被 CSP 拦截（只影响统计，不影响功能）。
 - API 约定：请求体必须是 JSON 对象，否则 400「请求体必须是 JSON 对象」；路径里的 id 必须是正整数，否则 400；清理接口（运行记录 / 心跳）的 `days` 显式给出时必须是 1–3650 的整数（传 `{}` 用默认保留期：运行记录 90 天、心跳 30 天；完全无 body 的 POST 返回 400）。
 
@@ -173,6 +200,15 @@ npm ci
 npm run typecheck   # tsc --noEmit
 npm test            # vitest（31 项：会话验签 / SSRF / 请求体校验 / DST / 脚本回写调度）
 npm run build       # vite build，产物在 dist/client（含 _headers、theme-init.js）
+npm run build:node  # serv00/ct8 预构建：dist-node/app.js + dist-node/public/
+```
+
+Node 版本地运行（需 Node ≥22.5 的 `node:sqlite`，24/26 免 flag）：
+
+```bash
+npm run build:node
+ADMIN_PASSWORD=test TOKEN_ENC_KEY=$(openssl rand -hex 32) node dist-node/app.js
+# 数据文件默认 ./cronhub.db；SCHEDULER_MODE=interval 时进程内每分钟自驱
 ```
 
 本地联调（本地 D1，不碰线上数据）：
@@ -186,7 +222,7 @@ npx wrangler dev --local --port 8787 --ip 127.0.0.1
 
 ## 技术栈
 
-Hono · React 18 · Vite · Tailwind CSS v4 · Cloudflare Workers · D1 · Vitest
+Hono · React 18 · Vite · Tailwind CSS v4 · Cloudflare Workers · D1 · Vitest；Node 版另用 @hono/node-server · node:sqlite · esbuild
 
 ## 许可证
 

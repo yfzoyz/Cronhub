@@ -1,6 +1,6 @@
 # Cronhub 脚本回写精确下次运行时间
 
-在 Cronhub（Cloudflare Workers + D1 的 GitHub Actions 调度平台）上新增的「脚本回写」调度类型：
+在 Cronhub（GitHub Actions 调度平台，Cloudflare Workers + D1 或 Node + SQLite 双运行时）上新增的「脚本回写」调度类型：
 被触发的 workflow 运行结束后，把脚本算出的精确下次运行时间回写给调度器，覆盖兜底占位时间。
 
 
@@ -82,7 +82,7 @@ workflow 里在执行步骤之后加一个回写步骤（全自动，不写死�
 
 GitHub Secrets（workflow 所在仓库）：
 
-- `CF_WORKER_URL` = `https://<Cronhub 域名>/api`（末尾不加斜杠）
+- `CF_WORKER_URL` = `https://<Cronhub 域名>/api`（末尾不加斜杠；Node 版部署同理，secret 名沿用不改）
 - `CF_WORKER_TOKEN` = Cronhub API 令牌字符串本身
 
 ## Cronhub 侧配置
