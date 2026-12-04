@@ -1,6 +1,6 @@
 # Cronhub 脚本回写精确下次运行时间
 
-在 Cronhub（GitHub Actions 调度平台，Cloudflare Workers + D1 或 Node + SQLite 双运行时）上新增的「脚本回写」调度类型：
+在 Cronhub（GitHub Actions 调度平台，本分支为 serv00/ct8 Node + SQLite 运行时）上新增的「脚本回写」调度类型：
 被触发的 workflow 运行结束后，把脚本算出的精确下次运行时间回写给调度器，覆盖兜底占位时间。
 
 

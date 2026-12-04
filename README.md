@@ -1,6 +1,6 @@
 # GitHub Actions 定时触发中心
 
-定时任务服务：配置 GitHub 账号与任务规则，按计划自动触发目标仓库的 GitHub Actions workflow。双运行时——Cloudflare Workers + D1（main 分支），或普通 Node + SQLite（`serv00-ct8` 分支，面向 serv00 / ct8.pl 等共享主机）；服务端代码共用，只换运行时绑定，功能完全一致。
+定时任务服务：配置 GitHub 账号与任务规则，按计划自动触发目标仓库的 GitHub Actions workflow。本分支（`serv00-ct8`）是普通 Node + SQLite 运行时，面向 serv00 / ct8.pl 等共享主机；服务端代码与 main 分支的 Cloudflare Workers 版共用，只换运行时绑定，功能完全一致。Workers 版部署见 main 分支 README。
 
 ## 功能
 
@@ -13,33 +13,7 @@
 - **公开状态页**：自定义路径免登录展示监控状态、心跳条带与在线率（不可被 iframe 嵌入，见下文）
 - **Web 管理页**：单密码登录（会话 7 天，改密后旧会话失效），页面内改密，仪表盘总览
 
-## 部署
-
-### GitHub Actions（推荐）
-
-1. Fork 本仓库。
-2. Settings → Secrets and variables → Actions 添加 3 个 secret：
-
-| Secret | 值 |
-|---|---|
-| `CLOUDFLARE_API_TOKEN` | Edit Cloudflare Workers 模板（含 Workers Scripts:Edit、D1:Edit） |
-| `CLOUDFLARE_ACCOUNT_ID` | Dashboard 首页右侧 Account ID |
-| `ADMIN_PASSWORD` | 初始登录密码（仅在从未于页面内改密时生效） |
-
-3. Actions → `Deploy` → `Run workflow`（选 main 分支）。之后推送 main 自动部署（纯文档变更除外）。
-
-首次部署自动创建 D1 数据库（`cronjob_db`）、初始化表结构并生成 `TOKEN_ENC_KEY`——它只在首次部署生成，删除后已保存的 PAT 无法解密；会话签名密钥也由它派生，更换或删除后所有登录会话会失效、需重新登录。
-
-### 本地部署
-
-```bash
-npx wrangler secret put ADMIN_PASSWORD
-npx wrangler secret put TOKEN_ENC_KEY   # openssl rand -hex 32
-npm run db:init
-npm run deploy
-```
-
-### serv00 / ct8.pl（Node 版，serv00-ct8 分支）
+## 部署（serv00 / ct8.pl）
 
 服务端代码零改动，只换运行时绑定：D1 → `node:sqlite` 垫片（`node/d1shim.ts`）、ASSETS → 本地文件、Ratelimit → 进程内计数、Cron Trigger → 进程内精确调度（`SCHEDULER_MODE=interval` 默认：每秒查最近到期时间、到点即跑，秒级精度；`cron` 模式则由外部 crontab `POST /api/trigger` 驱动）、Secrets → 环境变量或站点目录 `config.json`（chmod 600）。
 
@@ -63,12 +37,6 @@ bash oneclick.sh
 1. 用 `ADMIN_PASSWORD` 登录管理页，「账号」页添加 GitHub 账号与 PAT 并验证。
 2. 「任务」页配置触发方式与调度规则；「运行记录」页查看触发详情与 workflow 执行结果。调度规则选「脚本回写」的任务按 [WRITEBACK.md](WRITEBACK.md) 对接（每个任务需先手动触发一次播种）。
 3. 修改密码：账户菜单 →「修改密码」（新密码 8–100 位、不能与当前密码相同），页面内密码优先于 `ADMIN_PASSWORD`。改密成功后当前会话立即失效并跳回登录页，旧会话全部作废；从旧版升级到当前版本时存量会话也会一次性失效、需重新登录（预期行为）。忘记密码时删除库中的哈希即可恢复：
-
-   ```bash
-   npx wrangler d1 execute cronjob_db --remote --command "DELETE FROM settings WHERE key='admin_password_hash'"
-   ```
-
-   Node 版（serv00/ct8）同理删 SQLite 里的哈希：
 
    ```bash
    node26 -e "const {DatabaseSync}=require('node:sqlite');new DatabaseSync('cronhub.db').exec(\"DELETE FROM settings WHERE key='admin_password_hash'\")"
@@ -141,7 +109,7 @@ on:
 ### 心跳监控与任务联动
 
 - **探测**：按间隔发起 GET/HEAD，默认浏览器 UA，可自定义请求头；期望状态码（默认 200-299，支持多码与区间）+ 关键词断言（仅 GET，读取上限 1MB）。
-- **地址限制**：只允许公网 http/https 地址。内网 IP（含 IPv4-mapped / NAT64 嵌入形式）、`localhost`、`.local` / `.internal` 主机名、云元数据地址、内嵌用户名密码的 URL 一律拒绝（提示「URL 不能指向内网地址」）；自定义请求头不能覆盖 `Host`、`Content-Length`、`X-Forwarded-*`、`cf-*` 等危险头；重定向逐跳复验，跨域跳转会剥离 `Authorization` / `Cookie`。域名解析到私网（DNS rebinding）在 Workers 里无法预解析，不在拦截范围。
+- **地址限制**：只允许公网 http/https 地址。内网 IP（含 IPv4-mapped / NAT64 嵌入形式）、`localhost`、`.local` / `.internal` 主机名、云元数据地址、内嵌用户名密码的 URL 一律拒绝（提示「URL 不能指向内网地址」）；自定义请求头不能覆盖 `Host`、`Content-Length`、`X-Forwarded-*`、`cf-*` 等危险头；重定向逐跳复验，跨域跳转会剥离 `Authorization` / `Cookie`。域名解析到私网（DNS rebinding）无法预解析，不在拦截范围。
 - **状态机**：连续失败达阈值（默认 1）判离线，成功即恢复并清零；仅状态切换的当轮推送与联动，不重复发送。
 - **任务联动**：可为监控配置「离线时触发」/「恢复时触发」的任务，像手动触发一样记录运行并追踪结果；删除任务后引用自动置空。
 - **URL 触发**：可为监控配置「离线时访问 URL」/「恢复时访问 URL」，状态切换瞬间 GET 访问一次（如 `https://example.com/restart?pwd=xxx&account=yyy`），与任务联动并行、互不影响。只允许公网 http(s)（含重定向逐跳复验，防跳内网），10 秒超时，最终状态码 200-399 算成功；通知里只显示不带参数的地址，URL 本身明文存库（与通知 Webhook 同口径），公开状态页不返回。
@@ -172,13 +140,11 @@ curl -X POST https://<你的域名>/api/report \
 
 | 形态 | 配置 |
 |---|---|
-| 纯平台 Cron（默认） | 保留 `wrangler.jsonc` 的 `triggers.crons` |
-| 纯外部驱动 | 删除 `triggers` 块（免费计划 Cron 配额共 5 个、不足导致部署失败时的处置），由外部 cron 定时调用 |
+| 进程内驱动（默认） | `SCHEDULER_MODE=interval`：进程每秒查最近到期时间、到点即跑（秒级精度），60 秒保底一轮；保活走外部监控每分钟访问 `/api/auth/me`（期望 401）防 Passenger 空闲回收，不用主机 crontab |
+| 外部驱动 | `config.json` 设 `SCHEDULER_MODE=cron`，由外部定时任务每分钟调用本接口 |
 | 两者并存 | 任务按 `next_run_at` 乐观锁认领，重复唤醒只空跑 |
-| Node 版进程内驱动（serv00/ct8 默认） | `SCHEDULER_MODE=interval`：进程每秒查最近到期时间、到点即跑（秒级精度），60 秒保底一轮；保活走外部监控每分钟访问 `/api/auth/me`（期望 401）防 Passenger 空闲回收，不用主机 crontab |
-| Node 版外部驱动 | `config.json` 设 `SCHEDULER_MODE=cron`，主机 crontab 每分钟调用本接口 |
 
-限频（配额均为 5 次/60 秒，见 `wrangler.jsonc` 的 `RATE_LIMITER`）：登录按 IP 计数（成功也计数，限流在验密之前）；`/api/trigger` 认证前按 IP、认证后全局各一层；`/api/report` 按 IP 独立计数（与 trigger 互不抢配额），同一出口 IP 一分钟内回写超过 5 次会返回 429。令牌明文只在创建时展示一次，库里只存 SHA-256 哈希（列表只显示前缀）；令牌可随时撤销，撤销即 401。
+限频（配额均为 5 次/60 秒，进程内计数）：登录按 IP 计数（成功也计数，限流在验密之前）；`/api/trigger` 认证前按 IP、认证后全局各一层；`/api/report` 按 IP 独立计数（与 trigger 互不抢配额），同一出口 IP 一分钟内回写超过 5 次会返回 429。令牌明文只在创建时展示一次，库里只存 SHA-256 哈希（列表只显示前缀）；令牌可随时撤销，撤销即 401。
 
 ### 公开状态页
 
@@ -187,10 +153,10 @@ curl -X POST https://<你的域名>/api/report \
 ### 其他
 
 - cron 默认按 UTC；任务可指定生效时区（IANA 名称），按该时区墙上时间触发与展示。
-- 调度器每分钟扫描；免费计划 Cron 触发延迟约 1 分钟。漏跑任务只补发一次，不逐轮追赶积压。
+- 调度器进程内秒级扫描（60 秒保底一轮）。漏跑任务只补发一次，不逐轮追赶积压。
 - 编辑任务会按新规则重算下次运行时间；「脚本回写」任务编辑后下次运行会重置为兜底占位时间，需重新手动触发一次播种（或等下一次回写覆盖）。
-- 每次唤醒的外部请求（fetch）总量封顶 40 次（为 Workers 免费版子请求上限设计，Node 版沿用同一预算）：预算耗尽时未派发的到期任务保持到期、留到下一分钟，不记失败；探测与通知同理跳过本轮。
-- 全站安全响应头（CSP `script-src 'self'`、HSTS、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 等）覆盖 HTML、静态资源与 API。副作用：Cloudflare Web Analytics 的统计脚本会被 CSP 拦截（只影响统计，不影响功能）。
+- 每次唤醒的外部请求（fetch）总量封顶 40 次：预算耗尽时未派发的到期任务保持到期、留到下一轮，不记失败；探测与通知同理跳过本轮。
+- 全站安全响应头（CSP `script-src 'self'`、HSTS、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 等）覆盖 HTML、静态资源与 API。
 - API 约定：请求体必须是 JSON 对象，否则 400「请求体必须是 JSON 对象」；路径里的 id 必须是正整数，否则 400；清理接口（运行记录 / 心跳）的 `days` 显式给出时必须是 1–3650 的整数（传 `{}` 用默认保留期：运行记录 90 天、心跳 30 天；完全无 body 的 POST 返回 400）。
 
 ## 本地开发与测试
@@ -211,18 +177,9 @@ ADMIN_PASSWORD=test TOKEN_ENC_KEY=$(openssl rand -hex 32) node dist-node/app.js
 # 数据文件默认 ./cronhub.db；SCHEDULER_MODE=interval 时进程内秒级自驱
 ```
 
-本地联调（本地 D1，不碰线上数据）：
-
-```bash
-# .dev.vars 里放测试用 ADMIN_PASSWORD / TOKEN_ENC_KEY（已被 .gitignore，不要提交）
-npx wrangler d1 execute cronjob_db --local --file=src/schema.sql
-npx wrangler dev --local --port 8787 --ip 127.0.0.1
-# 本地手动跑一轮调度：GET http://127.0.0.1:8787/cdn-cgi/local/scheduled
-```
-
 ## 技术栈
 
-Hono · React 18 · Vite · Tailwind CSS v4 · Cloudflare Workers · D1 · Vitest；Node 版另用 @hono/node-server · node:sqlite · esbuild
+Hono · React 18 · Vite · Tailwind CSS v4 · @hono/node-server · node:sqlite · esbuild · Vitest（服务端代码与 main 分支 Workers 版共用，运行时绑定在 `node/` 适配层）
 
 ## 许可证
 
