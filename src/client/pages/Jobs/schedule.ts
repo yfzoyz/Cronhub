@@ -70,12 +70,12 @@ export function timezoneOptions(current?: string): { value: string; label: strin
 }
 /**
  * 任务「调度相关时间」的展示时区：cron 任务按其生效时区（空 = UTC，不再换算
- * 成本机时间）；脚本回写任务设了时区就按该时区展示回写时间（与描述标注一致），
- * 未设保持本机时区；间隔任务与时区无关，保持本机时区显示。null = 用本机时区。
+ * 成本机时间）；脚本回写的时间由脚本按 UTC 写回（NEXT_RUN_UTC），统一按 UTC
+ * 展示（与描述标注一致）；间隔任务与时区无关，保持本机时区显示。null = 用本机时区。
  */
 export function displayTzOf(s: Schedule, tz?: string | null): string | null {
   if (s.type === "cron") return tz || "UTC";
-  if (s.type === "script") return tz || null;
+  if (s.type === "script") return "UTC";
   return null;
 }
 
@@ -101,16 +101,15 @@ export function describeRule(s: Schedule): string {
 
 /**
  * 人类可读的调度描述：cron 带生效时区（空/UTC 显示 UTC）；脚本回写带回写实际
- * 时刻（next_run_at 的 HH:mm）与展示时区（任务时区优先，未设用本机时区），
- * 无回写时间时只带时区。中点分隔。
+ * 时刻（next_run_at 的 HH:mm），脚本按 UTC 写回故统一标注 UTC，无回写时间时
+ * 只带时区。中点分隔。
  */
 export function describeLocal(s: Schedule, tz?: string | null, nextRunAt?: number | null): string {
   const rule = describeRule(s);
   if (s.type === "cron") return `${rule} · ${tz || "UTC"}`;
   if (s.type === "script") {
-    const effTz = tz || LOCAL_TZ;
-    const clock = fmtClockTz(nextRunAt, effTz);
-    return clock ? `${rule} ${clock} · ${effTz}` : `${rule} · ${effTz}`;
+    const clock = fmtClockTz(nextRunAt, "UTC");
+    return clock ? `${rule} ${clock} · UTC` : `${rule} · UTC`;
   }
   return rule;
 }
