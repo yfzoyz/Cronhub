@@ -56,7 +56,7 @@ bash oneclick.sh
 
 改代码后刷新预构建产物：本地 `npm run build:node`（产出 `dist-node/app.js` + `dist-node/public/`）并提交到本分支。细节与注意事项见 [README-serv00-ct8.md](README-serv00-ct8.md)。
 
-数据备份（可选）：`BACKUP_REPO` 模式下脚本生成 deploy key 并装每日 03:30 crontab，WAL checkpoint 后把 `cronhub.db` + `config.json` 推到私库，git 历史即版本；恢复时把两文件放回站点目录重启即可。注意 `config.json` 含加密密钥与管理员密码，请用私库并只授权 deploy key。
+数据备份（可选）：`BACKUP_REPO` 模式下脚本生成 deploy key 与 `~/backup.sh`（WAL checkpoint 后把 `cronhub.db` + `config.json` 推到私库，git 历史即版本；恢复时把两文件放回站点目录重启即可），并生成 `BACKUP_TOKEN` 写入 `config.json`。触发不用主机 crontab：外部定时任务（GitHub Actions 定时 workflow / 外部 cron 服务）每日访问 `POST /api/backup`（`Authorization: Bearer <BACKUP_TOKEN>`）即可。注意 `config.json` 含加密密钥与管理员密码，请用私库并只授权 deploy key。
 
 ## 使用说明
 

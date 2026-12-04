@@ -127,11 +127,23 @@ git -c user.name="ct8-backup" -c user.email="backup@ct8.local" commit -m "backup
 git push
 EOS
   chmod +x ~/backup.sh
-  ( crontab -l 2>/dev/null | grep -v "backup.sh" ; echo "30 3 * * * bash ~/backup.sh >> ~/backup.log 2>&1" ) | crontab -
-  echo "已装每日 03:30 备份 crontab"
+  # 备份改外部触发（主机 crontab 可能被管理员清理）：生成 BACKUP_TOKEN 写入
+  # config.json，外部定时任务访问 /api/backup 触发
+  BACKUP_TOKEN=$($NODE -e "
+const fs=require('fs');const p='$APPDIR/config.json';
+const c=JSON.parse(fs.readFileSync(p,'utf8'));
+if(!c.BACKUP_TOKEN){c.BACKUP_TOKEN=require('crypto').randomBytes(24).toString('hex');fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');}
+console.log(c.BACKUP_TOKEN);")
+  chmod 600 "$APPDIR/config.json"
+  if crontab -l 2>/dev/null | grep -q "backup.sh"; then
+    crontab -l 2>/dev/null | grep -v "backup.sh" | crontab -
+    echo "已移除旧的每日备份 crontab（改外部触发）"
+  fi
   echo ">>> 把下面公钥加到备份仓库 Settings -> Deploy keys（勾选 Allow write access）:"
   cat ~/.ssh/cronhub_backup.pub
-  echo ">>> 加好后手动跑一次验证: bash ~/backup.sh"
+  echo ">>> 备份触发令牌 BACKUP_TOKEN=$BACKUP_TOKEN"
+  echo ">>> 在备份仓库加 Actions secret BACKUP_TOKEN（同上值）并建定时 workflow 每日 curl -X POST -H \"Authorization: Bearer \$BACKUP_TOKEN\" https://$DOMAIN/api/backup"
+  echo ">>> 加好后手动验证: curl -X POST -H \"Authorization: Bearer $BACKUP_TOKEN\" https://$DOMAIN/api/backup"
 fi
 
 echo "== 完成 =="

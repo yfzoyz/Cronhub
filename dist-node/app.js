@@ -2,6 +2,8 @@
 var import_node_fs = require("node:fs");
 var import_node_path2 = require("node:path");
 var import_node_url = require("node:url");
+var import_node_child_process = require("node:child_process");
+var import_node_crypto = require("node:crypto");
 
 // node_modules/@hono/node-server/dist/constants-BLSFu_RU.mjs
 var X_ALREADY_SENT = "x-hono-already-sent";
@@ -6736,10 +6738,41 @@ var ctx = {
   passThroughOnException() {
   }
 };
+var backupToken = cfg("BACKUP_TOKEN");
+var backupScript = cfg("BACKUP_SCRIPT") || (0, import_node_path2.join)(process.env.HOME || root, "backup.sh");
+var backupRunning = false;
+var tokenOk = (req) => {
+  if (!backupToken) return false;
+  const url = new URL(req.url);
+  const given = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token") || "";
+  const a = Buffer.from(given);
+  const b = Buffer.from(backupToken);
+  return a.length === b.length && (0, import_node_crypto.timingSafeEqual)(a, b);
+};
+var handleBackup = (req) => {
+  if (!backupToken) return Promise.resolve(new Response("not found", { status: 404 }));
+  if (!tokenOk(req))
+    return Promise.resolve(Response.json({ ok: false, error: "unauthorized" }, { status: 401 }));
+  if (backupRunning)
+    return Promise.resolve(Response.json({ ok: false, error: "backup already running" }, { status: 409 }));
+  backupRunning = true;
+  return new Promise((resolve) => {
+    (0, import_node_child_process.execFile)("bash", [backupScript], { timeout: 18e4, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+      backupRunning = false;
+      const out = `${stdout}
+${stderr}`.trim().slice(-2e3);
+      if (err) resolve(Response.json({ ok: false, error: String(err.message), output: out }, { status: 500 }));
+      else resolve(Response.json({ ok: true, output: out }));
+    });
+  });
+};
 var port = Number(process.env.PORT ?? 3e3);
 serve(
   {
-    fetch: (req) => worker_default.fetch(req, env, ctx),
+    fetch: (req) => {
+      if (new URL(req.url).pathname === "/api/backup") return handleBackup(req);
+      return worker_default.fetch(req, env, ctx);
+    },
     port
   },
   (info) => console.log(`cronhub-node listening on :${info.port} (db=${dbPath})`)

@@ -8,6 +8,7 @@
 | ASSETS 静态资源 | 本地文件 + SPA 回退（`node/assets.ts`） |
 | Ratelimit binding | 进程内滑动窗口（`node/ratelimit.ts`） |
 | Cron Trigger 每分钟 | 进程内精确调度（`SCHEDULER_MODE=interval` 默认：每秒查最近到期时间、到点即跑，秒级精度，60 秒保底一轮），或外部 crontab `POST /api/trigger`（`cron` 模式） |
+| （Node 版新增）备份触发 | `POST/GET /api/backup`（`BACKUP_TOKEN` 令牌，`Authorization: Bearer` 或 `?token=`）执行 `~/backup.sh`，供外部定时任务触发，不用主机 crontab |
 | Secrets（ADMIN_PASSWORD / TOKEN_ENC_KEY） | 环境变量，或同目录 `config.json`（chmod 600） |
 
 入口：`node/server.ts`（`@hono/node-server`），esbuild 打包为单文件 `app.js`（CJS）。

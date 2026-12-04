@@ -9,6 +9,8 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
+import { timingSafeEqual } from "node:crypto";
 import { serve } from "@hono/node-server";
 import worker from "../src/worker";
 import { D1Shim } from "./d1shim";
@@ -51,10 +53,48 @@ const ctx = {
   passThroughOnException() {},
 };
 
+// 外部触发备份：POST/GET /api/backup（Bearer BACKUP_TOKEN 或 ?token=），
+// 执行 ~/backup.sh（WAL checkpoint 后推 GitHub 私库）。供 GitHub Actions
+// 定时 workflow 或外部 cron 服务调用，替代主机 crontab（可能被管理员清理）。
+// 未配置 BACKUP_TOKEN 时该端点不存在（404）。
+const backupToken = cfg("BACKUP_TOKEN");
+const backupScript = cfg("BACKUP_SCRIPT") || join(process.env.HOME || root, "backup.sh");
+let backupRunning = false;
+const tokenOk = (req: Request): boolean => {
+  if (!backupToken) return false;
+  const url = new URL(req.url);
+  const given =
+    (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "") ||
+    url.searchParams.get("token") ||
+    "";
+  const a = Buffer.from(given);
+  const b = Buffer.from(backupToken);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+const handleBackup = (req: Request): Promise<Response> => {
+  if (!backupToken) return Promise.resolve(new Response("not found", { status: 404 }));
+  if (!tokenOk(req))
+    return Promise.resolve(Response.json({ ok: false, error: "unauthorized" }, { status: 401 }));
+  if (backupRunning)
+    return Promise.resolve(Response.json({ ok: false, error: "backup already running" }, { status: 409 }));
+  backupRunning = true;
+  return new Promise((resolve) => {
+    execFile("bash", [backupScript], { timeout: 180_000, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+      backupRunning = false;
+      const out = `${stdout}\n${stderr}`.trim().slice(-2000);
+      if (err) resolve(Response.json({ ok: false, error: String(err.message), output: out }, { status: 500 }));
+      else resolve(Response.json({ ok: true, output: out }));
+    });
+  });
+};
+
 const port = Number(process.env.PORT ?? 3000);
 serve(
   {
-    fetch: (req: Request) => worker.fetch(req, env as never, ctx as never),
+    fetch: (req: Request) => {
+      if (new URL(req.url).pathname === "/api/backup") return handleBackup(req);
+      return worker.fetch(req, env as never, ctx as never);
+    },
     port,
   },
   (info) => console.log(`cronhub-node listening on :${info.port} (db=${dbPath})`),
