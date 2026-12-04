@@ -47,9 +47,34 @@ app.route("/api", protectedApi);
 app.all("/api/*", (c) => c.json({ ok: false, error: "Not Found" }, 404));
 app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));
 
+// 全站安全响应头：API 与静态资源统一在出口补齐（ASSETS 响应头不可直接改，
+// 须新建 Response）。CSP 只允许同源脚本（主题脚本已外置到 /theme-init.js）；
+// style 放开 'unsafe-inline' 是因为 React 内联 style 属性需要。
+const SECURITY_HEADERS: Record<string, string> = {
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  "Strict-Transport-Security": "max-age=31536000",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Resource-Policy": "same-origin",
+};
+
+function withSecurityHeaders(res: Response): Response {
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 export default {
   fetch: (req: Request, env: Env, ctx: ExecutionContext) =>
-    ensureMigrated(env).then(() => app.fetch(req, env, ctx)),
+    ensureMigrated(env)
+      .then(() => app.fetch(req, env, ctx))
+      .then(withSecurityHeaders),
   scheduled: async (_event: ScheduledController, env: Env, ctx: ExecutionContext) => {
     await ensureMigrated(env);
     // 一次唤醒共享一个子请求预算：派发+追踪+探测+联动+通知的 fetch 总量
