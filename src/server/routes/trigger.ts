@@ -1,5 +1,6 @@
 import { createMiddleware } from "hono/factory";
 import { Hono } from "hono";
+import { SubrequestBudget, WAKE_FETCH_BUDGET } from "../budget";
 import { sha256Hex } from "../crypto";
 import { runDueJobs, type WaitUntilHost } from "../scheduler";
 import { runDueMonitors } from "../monitor";
@@ -47,9 +48,12 @@ triggerRoutes.post("/", async (c) => {
   try {
     ctx = c.executionCtx;
   } catch { /* 测试环境无 ExecutionContext */ }
+  // 与 scheduled 同构：一次调用共享一个子请求预算（并发共享同一计数器，
+  // tryAcquire 同步执行无竞态），fetch 总量封顶防免费版 50 subrequest 爆掉
+  const budget = new SubrequestBudget(WAKE_FETCH_BUDGET);
   const [jobs, monitors] = await Promise.all([
-    runDueJobs(c.env, now, ctx),
-    runDueMonitors(c.env, now, ctx),
+    runDueJobs(c.env, now, ctx, budget),
+    runDueMonitors(c.env, now, ctx, budget),
   ]);
   return c.json({
     ok: true,

@@ -93,8 +93,7 @@ function validateMonitorBody(body: Record<string, unknown>): { ok: true; data: M
         return { ok: false, error: "自定义请求头不能包含 Host/Content-Length/CF-* 等危险头" };
       }
       headers_json = JSON.stringify(v);
-    } catch (e) {
-      if ((e as Error).message.includes("危险头")) throw e;
+    } catch {
       return { ok: false, error: "自定义请求头必须是「字符串值的 JSON 对象」，如 {\"X-Token\": \"abc\"}" };
     }
   }

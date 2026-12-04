@@ -2,6 +2,7 @@
 // workflow 是否真的跑完、成败与否由本模块轮询 GitHub Runs API 回填到 runs 表的
 // gh_* 列。与调度器同样遵循「尽力而为」：任何 GitHub/D1 异常只影响本轮追踪，
 // 绝不外抛、绝不影响触发循环本身。
+import type { SubrequestBudget } from "./budget";
 import { decryptText } from "./crypto";
 import { getWorkflowRun, listWorkflowRuns, type WorkflowRunSummary } from "./github";
 import { notifyWorkflowFailed, sendNotify, type ChannelRow, type NotifyPayload } from "./notify";
@@ -57,8 +58,9 @@ export async function pollGhRuns(
   env: Env,
   now: number = Date.now(),
   fetchFn: typeof fetch = fetch,
-  opts?: { waitUntil?: (p: Promise<unknown>) => void },
+  opts?: { waitUntil?: (p: Promise<unknown>) => void; budget?: SubrequestBudget },
 ): Promise<RunTrackResult> {
+  const budget = opts?.budget;
   const cutoff = now - TRACK_WINDOW_MS;
 
   // 待追踪行：只追成功触发的（触发本身失败没有 run 可言）；waiting/running 都查，
@@ -127,8 +129,12 @@ export async function pollGhRuns(
     return r.status === "completed" && r.conclusion !== null;
   }
 
-  // repo 级去重：同 repo 多个待追踪行共享一次列表拉取（速率友好）。
-  const repoListCache = new Map<string, WorkflowRunSummary[] | null>();
+  // repo 级去重：缓存 Promise 而非结果，同 repo 同批并发只发一次列表拉取
+  // （缓存结果的话并发协程在首个 fetch 返回前都会各自再发一次）。
+  const repoListCache = new Map<string, Promise<WorkflowRunSummary[] | null>>();
+  // 本轮已认领的 gh_run_id：matchRun 选中后同步登记，防同批并发把同一条
+  // GitHub run 绑给多条 runs 行（DB 占用查询看不到同批未落库的认领）。
+  const claimedRunIds = new Set<number>();
 
   // 有界并发逐行处理；行内异常消化，不影响其余行。
   async function processRow(row: (typeof rows)[number]): Promise<void> {
@@ -145,26 +151,23 @@ export async function pollGhRuns(
 
       if (row.gh_run_id) {
         // 已绑定：直接按 id 刷新（列表分页可能已覆盖不到长跑 run）。
-        const res = await getWorkflowRun(account.token, row.repo, row.gh_run_id, fetchFn);
+        const res = await getWorkflowRun(account.token, row.repo, row.gh_run_id, fetchFn, 15_000, { budget });
         if (res.ok) current = res.run;
       } else {
-        // 未绑定：在窗口内匹配。同 repo 共享列表结果。
+        // 未绑定：在窗口内匹配。同 repo 共享同一次列表拉取（Promise 合并）。
         const cacheKey = `${row.repo}|${row.trigger_type}|${row.workflow_id ?? ""}`;
-        let list: WorkflowRunSummary[] | null | undefined;
-        if (repoListCache.has(cacheKey)) {
-          list = repoListCache.get(cacheKey);
-        } else {
-          const res = await listWorkflowRuns(account.token, {
+        let listPromise = repoListCache.get(cacheKey);
+        if (!listPromise) {
+          listPromise = listWorkflowRuns(account.token, {
             repo: row.repo,
             workflowId: row.trigger_type === "workflow_dispatch" ? row.workflow_id : null,
             event: row.trigger_type === "repository_dispatch" ? "repository_dispatch" : "workflow_dispatch",
-          }, fetchFn);
-          list = res.ok ? res.runs : null;
-          repoListCache.set(cacheKey, list);
-          if (!res.ok) return; // GitHub 侧异常：本轮跳过，下轮重试
+          }, fetchFn, 15_000, { budget }).then((res) => (res.ok ? res.runs : null));
+          repoListCache.set(cacheKey, listPromise);
         }
-        if (!list) return;
-        current = await matchRun(row, list, env, now);
+        const list = await listPromise;
+        if (!list) return; // GitHub 侧异常/预算耗尽：本轮跳过，下轮重试
+        current = await matchRun(row, list, env, now, claimedRunIds);
       }
 
       if (!current) return; // 没匹配到：保持 waiting，下轮再试（窗口内）
@@ -175,13 +178,21 @@ export async function pollGhRuns(
 
       if (isCompleted(current)) {
         const failed = current.conclusion !== "success";
-        // 绑定带条件防并发重复绑定/重复告警：未绑定行只认领 IS NULL，
-        // 已绑定行只认领自己那条 run。
-        const upd = await env.DB.prepare(
-          `UPDATE runs SET gh_state='done', gh_run_id=?, gh_conclusion=?, gh_run_url=?, gh_completed_at=? WHERE id=? AND (gh_run_id IS NULL OR gh_run_id=?)`,
-        )
-          .bind(current.run_id, current.conclusion, current.html_url, current.updated_at, row.run_id, current.run_id)
-          .run();
+        // 绑定带条件防并发重复绑定/重复告警：必须带 gh_state IN
+        // ('waiting','running')——只比 gh_run_id 的话，先落 done 的实例
+        // 之后，另一个带着同一 run_id 的实例仍能命中并重复发失败告警。
+        // 未绑定行只认领 IS NULL，已绑定行只认领自己那条 run。
+        const upd = row.gh_run_id
+          ? await env.DB.prepare(
+              `UPDATE runs SET gh_state='done', gh_run_id=?, gh_conclusion=?, gh_run_url=?, gh_completed_at=? WHERE id=? AND gh_state IN ('waiting','running') AND gh_run_id=?`,
+            )
+              .bind(current.run_id, current.conclusion, current.html_url, current.updated_at, row.run_id, current.run_id)
+              .run()
+          : await env.DB.prepare(
+              `UPDATE runs SET gh_state='done', gh_run_id=?, gh_conclusion=?, gh_run_url=?, gh_completed_at=? WHERE id=? AND gh_state IN ('waiting','running') AND gh_run_id IS NULL`,
+            )
+              .bind(current.run_id, current.conclusion, current.html_url, current.updated_at, row.run_id)
+              .run();
         if ((upd.meta.changes ?? 0) !== 1) return;
         result.updated++;
         if (failed) {
@@ -198,13 +209,14 @@ export async function pollGhRuns(
           }
         }
       } else {
-        // 仍在排队/执行：绑定 id、推进到 running（IS NULL 条件防并发重复绑定）。
+        // 仍在排队/执行：绑定 id、推进到 running。两条都带 gh_state 条件，
+        // 禁止把并发实例已落 done 的行改回 running。
         if (!row.gh_run_id) {
-          await env.DB.prepare(`UPDATE runs SET gh_state='running', gh_run_id=?, gh_run_url=? WHERE id=? AND gh_run_id IS NULL`)
+          await env.DB.prepare(`UPDATE runs SET gh_state='running', gh_run_id=?, gh_run_url=? WHERE id=? AND gh_run_id IS NULL AND gh_state IN ('waiting','running')`)
             .bind(current.run_id, current.html_url, row.run_id)
             .run();
         } else if (row.gh_state !== "running") {
-          await env.DB.prepare(`UPDATE runs SET gh_state='running' WHERE id=?`).bind(row.run_id).run();
+          await env.DB.prepare(`UPDATE runs SET gh_state='running' WHERE id=? AND gh_state='waiting'`).bind(row.run_id).run();
         }
       }
     } catch { /* 单行失败不影响其余行 */ }
@@ -224,7 +236,7 @@ export async function pollGhRuns(
   if (notifications.length > 0 && channels.length > 0) {
     const sends: Promise<boolean>[] = [];
     for (const n of notifications) {
-      for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetchFn));
+      for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetchFn, 8_000, budget));
     }
     const all = Promise.allSettled(sends);
     if (opts?.waitUntil) opts.waitUntil(all);
@@ -247,6 +259,9 @@ async function matchRun(
   list: WorkflowRunSummary[],
   env: Env,
   now: number,
+  // 本轮同批已认领集合：选中 best 后在任何 await 之前同步登记，
+  // 防并发协程把同一条 run 重复绑给多行
+  claimedRunIds: Set<number>,
 ): Promise<WorkflowRunSummary | null> {
   const windowStart = row.triggered_at - CREATED_BEFORE_MS;
   // 排除已占用：查同 repo 其他 runs 行已绑定的 gh_run_id。
@@ -269,7 +284,7 @@ async function matchRun(
   const effectiveRef = row.trigger_type === "workflow_dispatch" ? (row.ref || "main") : null;
   const candidates = list
     .filter((r) => r.created_at >= windowStart && r.created_at <= now)
-    .filter((r) => !taken.has(r.run_id))
+    .filter((r) => !taken.has(r.run_id) && !claimedRunIds.has(r.run_id))
     .filter((r) => effectiveRef == null || r.head_branch === effectiveRef);
   if (candidates.length === 0) return null;
   // created_at 最接近 triggered_at 者
@@ -282,5 +297,7 @@ async function matchRun(
       bestDelta = d;
     }
   }
+  // 同步认领（此后到返回无 await）：同批并发协程过滤时即可见
+  claimedRunIds.add(best.run_id);
   return best;
 }

@@ -13,6 +13,7 @@ import triggerRoutes from "./server/routes/trigger";
 import reportRoutes from "./server/routes/report";
 import statusRoutes from "./server/routes/status";
 import statusPageRoutes from "./server/routes/status-page";
+import { SubrequestBudget, WAKE_FETCH_BUDGET } from "./server/budget";
 import { requireAuth } from "./server/middleware";
 import { runDueJobs } from "./server/scheduler";
 import { runDueMonitors } from "./server/monitor";
@@ -51,7 +52,10 @@ export default {
     ensureMigrated(env).then(() => app.fetch(req, env, ctx)),
   scheduled: async (_event: ScheduledController, env: Env, ctx: ExecutionContext) => {
     await ensureMigrated(env);
-    await runDueJobs(env, Date.now(), ctx);
-    await runDueMonitors(env, Date.now(), ctx);
+    // 一次唤醒共享一个子请求预算：派发+追踪+探测+联动+通知的 fetch 总量
+    // 封顶 WAKE_FETCH_BUDGET（40），给 D1 等留余量，防免费版 50 上限爆掉
+    const budget = new SubrequestBudget(WAKE_FETCH_BUDGET);
+    await runDueJobs(env, Date.now(), ctx, budget);
+    await runDueMonitors(env, Date.now(), ctx, budget);
   },
 } satisfies ExportedHandler<Env>;

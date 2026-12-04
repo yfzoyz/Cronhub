@@ -1,6 +1,7 @@
 // 失败告警 webhook：把任务失败 / 自动停用 / PAT 失效推送到外部渠道。
 // 告警是尽力而为——超时单次尝试、任何失败静默返回 false，绝不允许告警
 // 故障反过来拖垮或打断调度循环本身。
+import type { SubrequestBudget } from "./budget";
 import { checkPublicUrl } from "./ssrf";
 import type { Env } from "./types";
 
@@ -75,10 +76,13 @@ export async function sendNotify(
   payload: NotifyPayload,
   fetchFn: typeof fetch = fetch,
   timeoutMs = 8_000,
+  // 共享子请求预算（见 budget.ts）：唤醒路径传入，耗尽时跳过发送返回 false
+  budget?: SubrequestBudget,
 ): Promise<boolean> {
   const req = buildNotifyRequest(cfg, payload);
   // 发送前复验 SSRF（防存量脏数据）；重定向不跟随，防 302 跳内网
   if (!checkPublicUrl(req.url, true).ok) return false;
+  if (budget && !budget.tryAcquire()) return false;
   try {
     const res = await fetchFn(req.url, {
       method: "POST",
