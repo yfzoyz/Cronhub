@@ -12,6 +12,14 @@
 # 幂等：可重复运行（更新部署）；已有 config.json / crontab 触发行不会被覆盖
 # ============================================================
 set -u
+# 自更新防护：本脚本在 ~/cronhub-src 内运行时，下面的 git reset 会改写正在
+# 执行的文件，bash 按字节偏移续读会错跳段落；先复制到 /tmp 再执行
+if [ "${ONECLICK_REEXEC:-}" != "1" ]; then
+  case "$0" in
+    */cronhub-src/*)
+      cp "$0" /tmp/oneclick-run.sh && ONECLICK_REEXEC=1 exec bash /tmp/oneclick-run.sh "$@" ;;
+  esac
+fi
 DOMAIN="${DOMAIN:-$USER.ct8.pl}"
 REPO="${REPO:-https://github.com/yfzoyz/Cronhub.git}"
 BRANCH="${BRANCH:-serv00-ct8}"
