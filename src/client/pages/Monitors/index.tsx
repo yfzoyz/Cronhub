@@ -109,6 +109,7 @@ export default function Monitors() {
       timeout_sec: Math.round(m.timeout_ms / 1000),
       interval_min: Math.round(m.interval_seconds / 60),
       fail_threshold: m.fail_threshold,
+      enabled: m.enabled ?? 1,
       pause_start: m.pause_start ?? "", pause_end: m.pause_end ?? "",
       timezone: m.timezone ?? LOCAL_TZ,
       notify: m.notify ?? 0, channelIds,
@@ -120,8 +121,6 @@ export default function Monitors() {
   async function submit() {
     if (!form) return;
     setBusy(true);
-    // 表单不含 enabled；编辑时回传原有启用状态，避免停用的监控被静默重新启用
-    const editing = form.id ? list?.find(m => m.id === form.id) : undefined;
     const { channelIds, ...rest } = form;
     const body = {
       ...rest,
@@ -137,7 +136,7 @@ export default function Monitors() {
       on_up_job_id: rest.on_up_job_id || null,
       on_down_url: rest.on_down_url.trim() || null,
       on_up_url: rest.on_up_url.trim() || null,
-      enabled: editing ? editing.enabled : 1,
+      enabled: rest.enabled,
     };
     try {
       if (form.id) await put(`/api/monitors/${form.id}`, body);

@@ -17,6 +17,8 @@ export type MonitorFormData = {
   timeout_sec: number;
   interval_min: number;
   fail_threshold: number;
+  /** 启用状态：1 = 启用，0 = 停用（停用后不探测，可在列表「已停用」筛选里看到） */
+  enabled: number;
   notify: number;
   /** 状态变化通知渠道多选；null = 全部渠道（含以后新增的） */
   channelIds: number[] | null;
@@ -36,6 +38,7 @@ export type MonitorFormData = {
 export const EMPTY_FORM: MonitorFormData = {
   name: "", url: "", method: "GET", expected_status: "200-299", keyword: "",
   headers_json: "", timeout_sec: 10, interval_min: 5, fail_threshold: 1,
+  enabled: 1,
   notify: 0, channelIds: null, on_down_job_id: 0, on_up_job_id: 0,
   on_down_url: "", on_up_url: "",
   pause_start: "", pause_end: "", timezone: LOCAL_TZ,
@@ -198,6 +201,14 @@ export default function MonitorForm({
                 onBlur={touch("keyword")} onChange={e => set({ keyword: e.target.value })} />
             )}
           </Field>
+          <div className="mb-4">
+            <div className="flex items-center justify-between rounded-lg border border-border bg-surface px-3 py-2.5">
+              <span className="text-sm text-fg">启用监控</span>
+              <Switch checked={form.enabled === 1} label="启用监控"
+                onChange={v => set({ enabled: v ? 1 : 0 })} />
+            </div>
+            <p className="mt-1.5 text-xs text-fg-muted">关闭即停用：不再探测、不告警不联动，在列表「已停用」筛选里可见；列表行右侧的开关也能直接启停。</p>
+          </div>
         </Group>
 
         <Group title="探测设置">
