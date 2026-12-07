@@ -35,14 +35,13 @@ export default function MonitorDetail({ monitor, onClose }: Props) {
   const [hasMore, setHasMore] = useState(false);
 
   async function load() {
-    const [s, recent, page1] = await Promise.all([
+    const [s, page1] = await Promise.all([
       get<MonitorStats>(`/api/monitors/${monitor.id}/stats`),
-      get<Heartbeat[]>(`/api/monitors/${monitor.id}/heartbeats?limit=${PAGE_SIZE}`),
       get<Heartbeat[]>(`/api/monitors/${monitor.id}/heartbeats?limit=${PAGE_SIZE + 1}`),
     ]);
     setStats(s);
     // 接口按 id 倒序返回（新→旧）；条带需要旧→新（左旧右新，与列表卡片一致）
-    setBeats(recent.slice(0, PAGE_SIZE).reverse());
+    setBeats(page1.slice(0, PAGE_SIZE).reverse());
     setRows(page1.slice(0, PAGE_SIZE));
     setHasMore(page1.length > PAGE_SIZE);
   }

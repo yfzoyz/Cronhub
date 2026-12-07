@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildUpgradeCommand,
   cleanupSuccessfulUpgradeBackups,
+  clearUpgradeCheckCache,
   combineDirHash,
   fetchLatestRelease,
   fetchReleaseTags,
@@ -25,7 +26,9 @@ import {
   readUpgradeProgress,
   readVersion,
   resolveCurrentDisplayVersion,
+  resolveDisplayVersionFromHashes,
   UPGRADE_BACKUP_CLEANUP_GRACE_MS,
+  UPGRADE_CHECK_CACHE_TTL_MS,
   UPGRADE_PROGRESS_STALE_MS,
   UPGRADE_STEPS,
   writeProgressFile,
@@ -61,6 +64,9 @@ function makeDeps(home: string, appDir: string, extra: Partial<UpgradeDeps> = {}
 async function body(res: Response): Promise<Record<string, unknown>> {
   return (await res.json()) as Record<string, unknown>;
 }
+
+// 检查更新的 GitHub 缓存是模块级内存：每个测试开始前清掉，避免桩数据互相串味
+beforeEach(() => clearUpgradeCheckCache());
 
 describe("gitBlobSha / hasContentUpdate", () => {
   it("git blob SHA 与 git hash-object 一致", () => {
@@ -252,6 +258,8 @@ describe("handleVersion / handleUpgradeCheck", () => {
     expect(d1).toMatchObject({ supported: true, current: "a".repeat(40), latest: "v1.0.0", updateAvailable: false });
     // 只改前端文件（app.js 不变）→ 提示更新
     const frontOnly = remoteTree(gitBlobSha(Buffer.from("// fake app\n")), gitBlobSha(Buffer.from("<html>new</html>\n")));
+    // 两次检查用的桩数据不同：清掉第一次的 GitHub 缓存再查第二次
+    clearUpgradeCheckCache();
     const r2 = await handleUpgradeCheck(
       new Request("http://x/api/upgrade/check"),
       makeDeps(home, appDir, { fetchFn: stub(frontOnly) as unknown as typeof fetch }),
@@ -331,6 +339,125 @@ describe("handleVersion / handleUpgradeCheck", () => {
     expect(d.supported).toBe(true);
     expect(typeof d.error).toBe("string");
     rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("handleUpgradeCheck GitHub 缓存（只缓存 GitHub 侧数据）", () => {
+  // 桩：releases/latest 与发行版列表固定，树按 tag 返回；记下每次调用的 URL
+  const treeFor = (appJs: string, index: string) => ({
+    tree: [
+      { path: "dist-node/app.js", sha: appJs, type: "blob" },
+      { path: "dist-node/public/index.html", sha: index, type: "blob" },
+      { path: "dist-node/version.json", sha: "f".repeat(40), type: "blob" },
+    ],
+    truncated: false,
+  });
+  const makeCountingStub = (trees: Record<string, unknown>, latestTag = "v1.0.2") => {
+    const calls: string[] = [];
+    const fn = vi.fn(async (url: string) => {
+      calls.push(String(url));
+      if (String(url).includes("releases/latest")) {
+        return new Response(JSON.stringify({ tag_name: latestTag }), { status: 200 });
+      }
+      if (String(url).includes("/releases?")) {
+        return new Response(JSON.stringify([{ tag_name: "v1.0.2" }, { tag_name: "v1.0.1" }]), { status: 200 });
+      }
+      const m = String(url).match(/git\/trees\/([^?]+)/);
+      const tree = m ? trees[decodeURIComponent(m[1])] : undefined;
+      if (!tree) return new Response("nope", { status: 404 });
+      return new Response(JSON.stringify(tree), { status: 200 });
+    });
+    return { fn, calls };
+  };
+  const countKind = (calls: string[], kind: string) => calls.filter((u) => u.includes(kind)).length;
+
+  it("第二次检查不调 GitHub：缓存命中零外部调用", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home, "a".repeat(40));
+    const localAppJs = gitBlobSha(Buffer.from("// fake app\n"));
+    const localIndex = gitBlobSha(Buffer.from("<html/>\n"));
+    const same = treeFor(localAppJs, localIndex);
+    const { fn, calls } = makeCountingStub({ "v1.0.2": same, "v1.0.1": same });
+    const deps = makeDeps(home, appDir, { fetchFn: fn as unknown as typeof fetch });
+    const r1 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
+    const d1 = (await body(r1)).data as Record<string, unknown>;
+    expect(d1).toMatchObject({ latest: "v1.0.2", updateAvailable: false });
+    expect(calls.length).toBe(5); // latest 1 + 最新 tag 树 1 + 列表 1 + 各 tag 树 2
+    expect(countKind(calls, "releases/latest")).toBe(1);
+    expect(countKind(calls, "/releases?")).toBe(1);
+    expect(countKind(calls, "git/trees")).toBe(3);
+    const r2 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
+    const d2 = (await body(r2)).data as Record<string, unknown>;
+    expect(d2).toEqual(d1);
+    expect(calls.length).toBe(5); // 第二次零新增调用
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("本地文件改了，第二次检查实时反映（本地哈希不进缓存）", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home, "a".repeat(40));
+    const localAppJs = gitBlobSha(Buffer.from("// fake app\n"));
+    const localIndex = gitBlobSha(Buffer.from("<html/>\n"));
+    const same = treeFor(localAppJs, localIndex);
+    const { fn, calls } = makeCountingStub({ "v1.0.2": same, "v1.0.1": same });
+    const deps = makeDeps(home, appDir, { fetchFn: fn as unknown as typeof fetch });
+    const r1 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
+    expect(((await body(r1)).data as Record<string, unknown>).updateAvailable).toBe(false);
+    // 只改本地前端文件（GitHub 侧桩不变）：本地哈希实时重算，应提示更新
+    writeFileSync(join(appDir, "public", "index.html"), "<html>new</html>\n");
+    const r2 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
+    const d2 = (await body(r2)).data as Record<string, unknown>;
+    expect(d2.updateAvailable).toBe(true);
+    expect(d2.current).toBe("a".repeat(40)); // 与发行版对不上，回退构建 commit
+    expect(calls.length).toBe(5); // 仍是第一次那 5 次调用，GitHub 侧用了缓存
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("缓存过期后重新调 GitHub", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home, "a".repeat(40));
+    const localAppJs = gitBlobSha(Buffer.from("// fake app\n"));
+    const localIndex = gitBlobSha(Buffer.from("<html/>\n"));
+    const same = treeFor(localAppJs, localIndex);
+    const { fn, calls } = makeCountingStub({ "v1.0.2": same, "v1.0.1": same });
+    const deps = makeDeps(home, appDir, { fetchFn: fn as unknown as typeof fetch });
+    const t0 = Date.now();
+    await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
+    expect(calls.length).toBe(5);
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => t0 + UPGRADE_CHECK_CACHE_TTL_MS + 1000);
+    try {
+      await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls.length).toBe(10); // 过期后重新取齐
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("GitHub 失败不缓存：失败可立即重试", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home, "a".repeat(40));
+    const down = vi.fn(async () => {
+      throw new Error("fetch failed");
+    });
+    const depsDown = makeDeps(home, appDir, { fetchFn: down as unknown as typeof fetch });
+    const r1 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), depsDown);
+    expect(typeof ((await body(r1)).data as Record<string, unknown>).error).toBe("string");
+    const r2 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), depsDown);
+    expect(typeof ((await body(r2)).data as Record<string, unknown>).error).toBe("string");
+    expect(down.mock.calls.length).toBe(2); // 两次都重新调了，没被缓存的失败结果挡住
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("resolveDisplayVersionFromHashes：按 tag 顺序取第一个匹配的", () => {
+    const hashByTag = new Map([
+      ["v1.0.2", "b".repeat(40)],
+      ["v1.0.1", "a".repeat(40)],
+    ]);
+    expect(resolveDisplayVersionFromHashes("a".repeat(40), "fallback", ["v1.0.2", "v1.0.1"], hashByTag)).toBe("v1.0.1");
+    expect(resolveDisplayVersionFromHashes("b".repeat(40), "fallback", ["v1.0.2", "v1.0.1"], hashByTag)).toBe("v1.0.2");
+    expect(resolveDisplayVersionFromHashes("c".repeat(40), "fallback", ["v1.0.2", "v1.0.1"], hashByTag)).toBe("fallback");
+    expect(resolveDisplayVersionFromHashes(null, "fallback", ["v1.0.2"], hashByTag)).toBe("fallback");
   });
 });
 

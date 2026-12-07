@@ -371,7 +371,7 @@ monitorRoutes.get("/:id/heartbeats", async (c) => {
   const limit = Math.min(200, Math.max(1, Number(c.req.query("limit") ?? 50) || 50));
   const before = Number(c.req.query("before") ?? 0) || 0;
   const rows = await c.env.DB.prepare(
-    "SELECT * FROM heartbeats WHERE monitor_id=? AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?",
+    "SELECT * FROM heartbeats WHERE monitor_id=? AND (? = 0 OR id < ?) ORDER BY created_at DESC, id DESC LIMIT ?",
   )
     .bind(id, before, before, limit)
     .all();

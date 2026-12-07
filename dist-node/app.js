@@ -6004,7 +6004,7 @@ monitorRoutes.get("/:id/heartbeats", async (c) => {
   const limit = Math.min(200, Math.max(1, Number(c.req.query("limit") ?? 50) || 50));
   const before = Number(c.req.query("before") ?? 0) || 0;
   const rows = await c.env.DB.prepare(
-    "SELECT * FROM heartbeats WHERE monitor_id=? AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?"
+    "SELECT * FROM heartbeats WHERE monitor_id=? AND (? = 0 OR id < ?) ORDER BY created_at DESC, id DESC LIMIT ?"
   ).bind(id, before, before, limit).all();
   return c.json({ ok: true, data: rows.results ?? [] });
 });
@@ -6921,6 +6921,24 @@ var D1Shim = class {
   }
 };
 
+// node/http.ts
+var jsonOk = (data, status = 200) => Response.json({ ok: true, data }, { status });
+var jsonErr = (error, status) => Response.json({ ok: false, error }, { status });
+function applyApiCacheHeaders(pathname, res) {
+  if (pathname.startsWith("/api/") && !res.headers.has("cache-control")) {
+    res.headers.set("Cache-Control", "no-store");
+  }
+  return res;
+}
+async function readJsonBody(req) {
+  try {
+    const b = await req.json();
+    return b && typeof b === "object" && !Array.isArray(b) ? b : null;
+  } catch {
+    return null;
+  }
+}
+
 // node/assets.ts
 var import_promises = require("node:fs/promises");
 var import_node_path = require("node:path");
@@ -6937,6 +6955,14 @@ var MIME = {
   ".woff2": "font/woff2",
   ".map": "application/json"
 };
+var HASHED_ASSETS_PREFIX = "assets/";
+var NO_CACHE_FILES = /* @__PURE__ */ new Set(["index.html", "theme-init.js", "favicon.svg"]);
+function cacheControlFor(rel) {
+  const clean = rel.replace(/^\//, "");
+  if (clean.startsWith(HASHED_ASSETS_PREFIX)) return "public, max-age=31536000, immutable";
+  if (NO_CACHE_FILES.has(clean)) return "no-cache";
+  return void 0;
+}
 function makeAssets(root2) {
   return {
     async fetch(req) {
@@ -6947,13 +6973,16 @@ function makeAssets(root2) {
       try {
         const data = await (0, import_promises.readFile)(file);
         const ext = rel.slice(rel.lastIndexOf("."));
-        return new Response(data, {
-          headers: { "content-type": MIME[ext] ?? "application/octet-stream" }
-        });
+        const headers = { "content-type": MIME[ext] ?? "application/octet-stream" };
+        const cc = cacheControlFor(rel);
+        if (cc) headers["cache-control"] = cc;
+        return new Response(data, { headers });
       } catch {
         if (!/\.[a-z0-9]+$/i.test(rel)) {
           const html = await (0, import_promises.readFile)((0, import_node_path.join)(root2, "index.html"));
-          return new Response(html, { headers: { "content-type": MIME[".html"] } });
+          return new Response(html, {
+            headers: { "content-type": MIME[".html"], "cache-control": "no-cache" }
+          });
         }
         return new Response("Not Found", { status: 404 });
       }
@@ -6985,20 +7014,6 @@ var import_node_fs = require("node:fs");
 var import_node_path2 = require("node:path");
 var import_node_child_process = require("node:child_process");
 var import_node_crypto = require("node:crypto");
-
-// node/http.ts
-var jsonOk = (data, status = 200) => Response.json({ ok: true, data }, { status });
-var jsonErr = (error, status) => Response.json({ ok: false, error }, { status });
-async function readJsonBody(req) {
-  try {
-    const b = await req.json();
-    return b && typeof b === "object" && !Array.isArray(b) ? b : null;
-  } catch {
-    return null;
-  }
-}
-
-// node/upgrade.ts
 var SHA_RE = /^[0-9a-f]{7,40}$/;
 var GITHUB_BRANCH = "serv00-ct8";
 var GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
@@ -7204,20 +7219,45 @@ async function fetchReleaseTags(fetchFn = fetch) {
   }
   return tags.slice(0, MAX_RELEASES_TO_MATCH);
 }
-async function resolveCurrentDisplayVersion(localHash, fallback, fetchFn = fetch) {
+var UPGRADE_CHECK_CACHE_TTL_MS = 5 * 60 * 1e3;
+var githubSnapshot = null;
+function clearUpgradeCheckCache() {
+  githubSnapshot = null;
+}
+function resolveDisplayVersionFromHashes(localHash, fallback, tags, hashByTag) {
   if (!localHash) return fallback;
-  try {
-    const tags = await fetchReleaseTags(fetchFn);
-    for (const tag of tags) {
-      try {
-        if (await fetchRemoteDirHash(fetchFn, tag) === localHash) return tag;
-      } catch {
-        continue;
-      }
-    }
-  } catch {
+  for (const tag of tags) {
+    if (hashByTag.get(tag) === localHash) return tag;
   }
   return fallback;
+}
+async function loadGitHubReleaseSnapshot(fetchFn = fetch, now) {
+  if (githubSnapshot !== null && now - githubSnapshot.at < UPGRADE_CHECK_CACHE_TTL_MS) {
+    return githubSnapshot;
+  }
+  const release = await fetchLatestRelease(fetchFn);
+  if (!release) {
+    const snap2 = { at: now, latestTag: null, latestHash: null, tags: [], hashByTag: /* @__PURE__ */ new Map() };
+    githubSnapshot = snap2;
+    return snap2;
+  }
+  const latestHash = await fetchRemoteDirHash(fetchFn, release.tag);
+  let tags;
+  try {
+    tags = await fetchReleaseTags(fetchFn);
+  } catch {
+    tags = [];
+  }
+  const hashByTag = /* @__PURE__ */ new Map();
+  const settled = await Promise.allSettled(
+    tags.map(async (tag) => ({ tag, hash: await fetchRemoteDirHash(fetchFn, tag) }))
+  );
+  for (const s of settled) {
+    if (s.status === "fulfilled") hashByTag.set(s.value.tag, s.value.hash);
+  }
+  const snap = { at: now, latestTag: release.tag, latestHash, tags, hashByTag };
+  githubSnapshot = snap;
+  return snap;
 }
 async function fetchLatestRelease(fetchFn = fetch) {
   const res = await fetchFn(GITHUB_RELEASES_LATEST_URL, {
@@ -7258,8 +7298,8 @@ async function handleUpgradeCheck(req, deps) {
   const versionCommit = readVersion(deps.appDir).commit;
   const localHash = readLocalDirHash(deps.appDir);
   try {
-    const release = await fetchLatestRelease(deps.fetchFn);
-    if (!release) {
+    const snap = await loadGitHubReleaseSnapshot(deps.fetchFn, Date.now());
+    if (!snap.latestTag) {
       return jsonOk({
         supported: true,
         current: versionCommit,
@@ -7268,13 +7308,12 @@ async function handleUpgradeCheck(req, deps) {
         note: "\u6682\u65E0\u53D1\u884C\u7248"
       });
     }
-    const remoteHash = await fetchRemoteDirHash(deps.fetchFn, release.tag);
-    const current = await resolveCurrentDisplayVersion(localHash, versionCommit, deps.fetchFn);
+    const current = resolveDisplayVersionFromHashes(localHash, versionCommit, snap.tags, snap.hashByTag);
     return jsonOk({
       supported: true,
       current,
-      latest: release.tag,
-      updateAvailable: hasContentUpdate(localHash, remoteHash)
+      latest: snap.latestTag,
+      updateAvailable: hasContentUpdate(localHash, snap.latestHash ?? "")
     });
   } catch (e) {
     return jsonOk({
@@ -7354,6 +7393,7 @@ async function handleUpgradeApply(req, deps) {
   if (upgradeRunning) return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
   if (readUpgradeProgress(deps.home).status === "running") return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
   upgradeRunning = true;
+  clearUpgradeCheckCache();
   try {
     deps.checkpoint?.();
     const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:]/g, "").replace("T", "-").split(".")[0];
@@ -8357,33 +8397,34 @@ var setupDeps = {
     fileCfg.TOKEN_ENC_KEY = key;
   }
 };
+async function handleNodeRequest(req) {
+  const p = new URL(req.url).pathname;
+  if (p === "/api/backup") return handleBackup(req);
+  if (p === "/api/setup/status") return handleSetupStatus(req, setupDeps);
+  if (p === "/api/setup/password") return handleSetupPassword(req, setupDeps);
+  if (p === "/api/setup/backup-key") return handleSetupBackupKey(req, setupDeps);
+  if (p === "/api/setup/backups") return handleSetupBackups(req, setupDeps);
+  if (p === "/api/setup/restore") return handleSetupRestore(req, setupDeps);
+  if (p === "/api/auth/login") {
+    try {
+      if (await needsSetup(setupDeps)) {
+        return Response.json({ ok: false, error: "\u8BF7\u5148\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E" }, { status: 401 });
+      }
+    } catch {
+    }
+  }
+  if (p === "/api/backup/status" || p === "/api/backup/config" || p === "/api/backup/key" || p === "/api/backup/run" || p === "/api/backup/list" || p === "/api/backup/restore") {
+    return handleBackupAdmin(req, backupAdminDeps);
+  }
+  if (p === "/api/version") return handleVersion(req, upgradeDeps);
+  if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
+  if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
+  if (p === "/api/upgrade/progress") return handleUpgradeProgress(req, upgradeDeps);
+  return worker_default.fetch(req, env, ctx);
+}
 serve(
   {
-    fetch: async (req) => {
-      const p = new URL(req.url).pathname;
-      if (p === "/api/backup") return handleBackup(req);
-      if (p === "/api/setup/status") return handleSetupStatus(req, setupDeps);
-      if (p === "/api/setup/password") return handleSetupPassword(req, setupDeps);
-      if (p === "/api/setup/backup-key") return handleSetupBackupKey(req, setupDeps);
-      if (p === "/api/setup/backups") return handleSetupBackups(req, setupDeps);
-      if (p === "/api/setup/restore") return handleSetupRestore(req, setupDeps);
-      if (p === "/api/auth/login") {
-        try {
-          if (await needsSetup(setupDeps)) {
-            return Response.json({ ok: false, error: "\u8BF7\u5148\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E" }, { status: 401 });
-          }
-        } catch {
-        }
-      }
-      if (p === "/api/backup/status" || p === "/api/backup/config" || p === "/api/backup/key" || p === "/api/backup/run" || p === "/api/backup/list" || p === "/api/backup/restore") {
-        return handleBackupAdmin(req, backupAdminDeps);
-      }
-      if (p === "/api/version") return handleVersion(req, upgradeDeps);
-      if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
-      if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
-      if (p === "/api/upgrade/progress") return handleUpgradeProgress(req, upgradeDeps);
-      return worker_default.fetch(req, env, ctx);
-    },
+    fetch: async (req) => applyApiCacheHeaders(new URL(req.url).pathname, await handleNodeRequest(req)),
     port
   },
   (info) => {

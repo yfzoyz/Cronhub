@@ -318,6 +318,79 @@ export async function fetchReleaseTags(fetchFn: typeof fetch = fetch): Promise<s
   return tags.slice(0, MAX_RELEASES_TO_MATCH);
 }
 
+/** 检查更新的 GitHub 侧缓存：只缓存 GitHub API 返回的发行版数据（最新 tag、
+ * 最新 tag 的 dist-node 哈希、发行版列表、各 tag 的树哈希），短窗口 5 分钟。
+ * 本地 version.json / 内容哈希每次实时算，不参与缓存；升级进度读进度文件，
+ * 同样每次实时读。升级启动时清缓存（新进程本就会重建内存缓存）。
+ * 刚发版后 5 分钟内检查可能仍显示旧发行版，属可接受的延迟。 */
+export const UPGRADE_CHECK_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type GitHubReleaseSnapshot = {
+  at: number;
+  /** 最新发行版 tag；null = 仓库没有任何发行版 */
+  latestTag: string | null;
+  /** 最新 tag 的 dist-node 组合哈希；无发行版时为 null */
+  latestHash: string | null;
+  /** 发行版列表（最新在前） */
+  tags: string[];
+  /** 各 tag 的 dist-node 组合哈希（取不到的 tag 不在里面） */
+  hashByTag: Map<string, string>;
+};
+
+let githubSnapshot: GitHubReleaseSnapshot | null = null;
+
+/** 清掉检查更新的 GitHub 缓存（测试用；升级启动时也会清）。 */
+export function clearUpgradeCheckCache(): void {
+  githubSnapshot = null;
+}
+
+/** 纯函数：按 tag 顺序（最新在前）找第一个内容哈希与本地一致的发行版号；都没有时回退。 */
+export function resolveDisplayVersionFromHashes(
+  localHash: string | null,
+  fallback: string,
+  tags: string[],
+  hashByTag: Map<string, string>,
+): string {
+  if (!localHash) return fallback;
+  for (const tag of tags) {
+    if (hashByTag.get(tag) === localHash) return tag;
+  }
+  return fallback;
+}
+
+/** 取（或复用）GitHub 发行版快照：缓存命中时零外部调用；未命中时一次取齐
+ *（最新 tag + 最新 tag 的树哈希 + 发行版列表 + 各 tag 的树哈希并行取）。
+ * 任一关键调用失败时抛错（调用方按旧口径报检查失败），失败不写缓存；
+ * 发行版列表取不到只影响“当前版本”显示，回退为空列表不抛错。 */
+async function loadGitHubReleaseSnapshot(fetchFn: typeof fetch = fetch, now: number): Promise<GitHubReleaseSnapshot> {
+  if (githubSnapshot !== null && now - githubSnapshot.at < UPGRADE_CHECK_CACHE_TTL_MS) {
+    return githubSnapshot;
+  }
+  const release = await fetchLatestRelease(fetchFn);
+  if (!release) {
+    const snap: GitHubReleaseSnapshot = { at: now, latestTag: null, latestHash: null, tags: [], hashByTag: new Map() };
+    githubSnapshot = snap;
+    return snap;
+  }
+  const latestHash = await fetchRemoteDirHash(fetchFn, release.tag);
+  let tags: string[];
+  try {
+    tags = await fetchReleaseTags(fetchFn);
+  } catch {
+    tags = [];
+  }
+  const hashByTag = new Map<string, string>();
+  const settled = await Promise.allSettled(
+    tags.map(async (tag) => ({ tag, hash: await fetchRemoteDirHash(fetchFn, tag) })),
+  );
+  for (const s of settled) {
+    if (s.status === "fulfilled") hashByTag.set(s.value.tag, s.value.hash);
+  }
+  const snap: GitHubReleaseSnapshot = { at: now, latestTag: release.tag, latestHash, tags, hashByTag };
+  githubSnapshot = snap;
+  return snap;
+}
+
 /** 把本地内容哈希反查成发行版号：逐个发行版算 dist-node 哈希，第一个
  * 与本地相同的 tag 就是当前版本（如 v1.0.1）；都对不上（本地比所有发行版
  * 都新，或列表取不到）时回退到 version.json 的构建 commit。升级判定本身
@@ -330,13 +403,15 @@ export async function resolveCurrentDisplayVersion(
   if (!localHash) return fallback;
   try {
     const tags = await fetchReleaseTags(fetchFn);
-    for (const tag of tags) {
-      try {
-        if ((await fetchRemoteDirHash(fetchFn, tag)) === localHash) return tag;
-      } catch {
-        continue; // 某个发行版的树取不到就跳过，不拖垮整个检查
-      }
+    const settled = await Promise.allSettled(
+      tags.map(async (tag) => ({ tag, hash: await fetchRemoteDirHash(fetchFn, tag) })),
+    );
+    const hashByTag = new Map<string, string>();
+    for (const s of settled) {
+      // 某个发行版的树取不到就跳过，不拖垮整个检查
+      if (s.status === "fulfilled") hashByTag.set(s.value.tag, s.value.hash);
     }
+    return resolveDisplayVersionFromHashes(localHash, fallback, tags, hashByTag);
   } catch {
     // 列表取不到就回退显示，不报错
   }
@@ -408,11 +483,12 @@ export async function handleVersion(req: Request, deps: UpgradeDeps): Promise<Re
 
 export async function handleUpgradeCheck(req: Request, deps: UpgradeDeps): Promise<Response> {
   if (!(await deps.isAdmin(req))) return jsonErr("未登录", 401);
+  // 本地版本与内容哈希每次实时算，不进缓存（缓存只覆盖 GitHub 侧数据）
   const versionCommit = readVersion(deps.appDir).commit;
   const localHash = readLocalDirHash(deps.appDir);
   try {
-    const release = await fetchLatestRelease(deps.fetchFn);
-    if (!release) {
+    const snap = await loadGitHubReleaseSnapshot(deps.fetchFn, Date.now());
+    if (!snap.latestTag) {
       // 还没有任何发行版：不算有更新，也不算错误，前端显示提示即可
       return jsonOk({
         supported: true,
@@ -422,15 +498,14 @@ export async function handleUpgradeCheck(req: Request, deps: UpgradeDeps): Promi
         note: "暂无发行版",
       } satisfies CheckResult);
     }
-    const remoteHash = await fetchRemoteDirHash(deps.fetchFn, release.tag);
     // “当前版本”显示：本地内容与某个发行版一致时显示该发行版号（如 v1.0.1），
     // 对不上时才回退到 version.json 的构建 commit；升级判定仍只看哈希
-    const current = await resolveCurrentDisplayVersion(localHash, versionCommit, deps.fetchFn);
+    const current = resolveDisplayVersionFromHashes(localHash, versionCommit, snap.tags, snap.hashByTag);
     return jsonOk({
       supported: true,
       current,
-      latest: release.tag,
-      updateAvailable: hasContentUpdate(localHash, remoteHash),
+      latest: snap.latestTag,
+      updateAvailable: hasContentUpdate(localHash, snap.latestHash ?? ""),
     } satisfies CheckResult);
   } catch (e) {
     // GitHub 不可达时不 500：前端据此显示“检查失败”，菜单入口本身仍有效
@@ -544,6 +619,8 @@ export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promi
   // 服务重启后内存标记会丢：再看进度文件，running 且新鲜说明上一次升级还没跑完
   if (readUpgradeProgress(deps.home).status === "running") return jsonErr("升级已在进行中", 409);
   upgradeRunning = true;
+  // 升级后本地内容变了：清掉检查更新的 GitHub 缓存，下次检查重新取
+  clearUpgradeCheckCache();
   try {
     deps.checkpoint?.();
     const ts = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").split(".")[0];

@@ -25,6 +25,7 @@ import worker from "../src/worker";
 import { verifySessionToken } from "../src/server/crypto";
 import { getAuthState, getSetting, KEY_PASSWORD_HASH, setSetting } from "../src/server/settings";
 import { D1Shim } from "./d1shim";
+import { applyApiCacheHeaders } from "./http";
 import { makeAssets } from "./assets";
 import { makeRateLimiter } from "./ratelimit";
 import { handleUpgradeApply, handleUpgradeCheck, handleUpgradeProgress, handleVersion, readVersion, startUpgradeBackupCleanup } from "./upgrade";
@@ -192,43 +193,49 @@ const setupDeps: SetupDeps = {
   },
 };
 
+// 入口路由（仅 Node 版）：/api/* 先走 Node 专属 handler，其余交给 worker
+//（Hono 应用 + ASSETS 静态资源）。入口统一给 /api/* 动态响应补 no-store
+//（见 node/http.ts 的 applyApiCacheHeaders），静态资源缓存头由 makeAssets 定。
+async function handleNodeRequest(req: Request): Promise<Response> {
+  const p = new URL(req.url).pathname;
+  if (p === "/api/backup") return handleBackup(req);
+  if (p === "/api/setup/status") return handleSetupStatus(req, setupDeps);
+  if (p === "/api/setup/password") return handleSetupPassword(req, setupDeps);
+  if (p === "/api/setup/backup-key") return handleSetupBackupKey(req, setupDeps);
+  if (p === "/api/setup/backups") return handleSetupBackups(req, setupDeps);
+  if (p === "/api/setup/restore") return handleSetupRestore(req, setupDeps);
+  // 未完成首次设置时登录一律拒绝（空密码也拒绝；verifyPassword("", "")
+  // 本就会相等，auth.ts 虽有 !!password 守卫，这里再拦一道并给明确提示）
+  if (p === "/api/auth/login") {
+    try {
+      if (await needsSetup(setupDeps)) {
+        return Response.json({ ok: false, error: "请先完成首次设置" }, { status: 401 });
+      }
+    } catch {
+      /* 设置状态读失败时不阻断登录，走 worker 的正常校验 */
+    }
+  }
+  if (
+    p === "/api/backup/status" ||
+    p === "/api/backup/config" ||
+    p === "/api/backup/key" ||
+    p === "/api/backup/run" ||
+    p === "/api/backup/list" ||
+    p === "/api/backup/restore"
+  ) {
+    return handleBackupAdmin(req, backupAdminDeps);
+  }
+  if (p === "/api/version") return handleVersion(req, upgradeDeps);
+  if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
+  if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
+  if (p === "/api/upgrade/progress") return handleUpgradeProgress(req, upgradeDeps);
+  return worker.fetch(req, env as never, ctx as never);
+}
+
 serve(
   {
-    fetch: async (req: Request) => {
-      const p = new URL(req.url).pathname;
-      if (p === "/api/backup") return handleBackup(req);
-      if (p === "/api/setup/status") return handleSetupStatus(req, setupDeps);
-      if (p === "/api/setup/password") return handleSetupPassword(req, setupDeps);
-      if (p === "/api/setup/backup-key") return handleSetupBackupKey(req, setupDeps);
-      if (p === "/api/setup/backups") return handleSetupBackups(req, setupDeps);
-      if (p === "/api/setup/restore") return handleSetupRestore(req, setupDeps);
-      // 未完成首次设置时登录一律拒绝（空密码也拒绝；verifyPassword("", "")
-      // 本就会相等，auth.ts 虽有 !!password 守卫，这里再拦一道并给明确提示）
-      if (p === "/api/auth/login") {
-        try {
-          if (await needsSetup(setupDeps)) {
-            return Response.json({ ok: false, error: "请先完成首次设置" }, { status: 401 });
-          }
-        } catch {
-          /* 设置状态读失败时不阻断登录，走 worker 的正常校验 */
-        }
-      }
-      if (
-        p === "/api/backup/status" ||
-        p === "/api/backup/config" ||
-        p === "/api/backup/key" ||
-        p === "/api/backup/run" ||
-        p === "/api/backup/list" ||
-        p === "/api/backup/restore"
-      ) {
-        return handleBackupAdmin(req, backupAdminDeps);
-      }
-      if (p === "/api/version") return handleVersion(req, upgradeDeps);
-      if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
-      if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
-      if (p === "/api/upgrade/progress") return handleUpgradeProgress(req, upgradeDeps);
-      return worker.fetch(req, env as never, ctx as never);
-    },
+    fetch: async (req: Request) =>
+      applyApiCacheHeaders(new URL(req.url).pathname, await handleNodeRequest(req)),
     port,
   },
   (info) => {

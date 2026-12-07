@@ -223,6 +223,41 @@ describe("EXPLAIN QUERY PLAN 回归守卫", () => {
     const text = rows.map((r) => r.detail).join("\n");
     expect(text).toContain("SCAN");
   });
+  it("心跳分页 ORDER BY created_at DESC, id DESC 走索引、无临时排序", () => {
+    const db = freshDb();
+    const page = plan(
+      db,
+      `SELECT * FROM heartbeats WHERE monitor_id=? AND (? = 0 OR id < ?) ORDER BY created_at DESC, id DESC LIMIT ?`,
+      1, 0, 0, 50,
+    );
+    expect(page).toContain("USING INDEX idx_heartbeats_monitor");
+    expect(page).not.toContain("SCAN");
+    expect(page).not.toContain("TEMP B-TREE");
+  });
+});
+
+describe("心跳分页 ORDER BY 对齐", () => {
+  it("created_at DESC, id DESC 与旧 id DESC 顺序一致（含同毫秒按 id 排）", async () => {
+    const db = freshDb();
+    const env = makeEnv(db);
+    const now = Date.now();
+    const m = insertMonitor(db, 1);
+    // 按时间顺序插入（真实探测的 created_at 随 id 单调增），含一对同毫秒
+    insertHeartbeat(db, m, now - 3000, "up", 100);
+    insertHeartbeat(db, m, now - 2000, "up", 400);
+    insertHeartbeat(db, m, now - 1000, "down", 200);
+    insertHeartbeat(db, m, now - 1000, "up", 300);
+    insertHeartbeat(db, m, now, "up", 500);
+    const res = await monitorRoutes.request(`/${m}/heartbeats?limit=50`, {}, env);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; data: Array<{ id: number; created_at: number }> };
+    expect(body.ok).toBe(true);
+    const ids = body.data.map((r) => r.id);
+    expect(ids).toEqual([...ids].sort((a, b) => b - a)); // 与旧 id DESC 顺序一致
+    const tie = body.data.filter((r) => r.created_at === now - 1000);
+    expect(tie).toHaveLength(2);
+    expect(tie[0].id).toBeGreaterThan(tie[1].id); // 同毫秒按 id 倒序
+  });
 });
 
 describe("迁移 8：心跳索引补 id 列", () => {
