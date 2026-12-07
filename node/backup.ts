@@ -381,11 +381,24 @@ if [ "$COUNT" -gt ${MAX_BACKUPS} ]; then
 fi
 rm -f cronhub.db config.json
 # 仓库 README 与 zip 在同一次提交里更新（备份失败时 set -e 已提前退出，不会写到它）
-SIZE=$(du -h "$NAME" | cut -f1)
+# 大小用 wc -c 取精确字节数再格式化：du 量的是磁盘块占用（FreeBSD 手册写明
+# du 显示 file system block usage，真实大小要用 -A），在 serv00 上曾把
+# 168054 字节的 zip 报成 512B；本地复现 1462 字节的 zip 被 du 报成 4.0K。
+# README 每行末尾两个空格是 Markdown 硬换行，否则 GitHub 渲染会连成一行。
+BYTES=$(wc -c < "$NAME" | tr -d ' ')
+if [ "$BYTES" -ge 1073741824 ]; then
+  SIZE="$((BYTES / 1073741824))G"
+elif [ "$BYTES" -ge 1048576 ]; then
+  SIZE="$((BYTES / 1048576))M"
+elif [ "$BYTES" -ge 1024 ]; then
+  SIZE="$((BYTES / 1024))K"
+else
+  SIZE="$BYTES"B
+fi
 SHOW_DATE=$(printf '%s' "$TS" | cut -d- -f1-3)
 SHOW_TIME=$(printf '%s' "$TS" | cut -d- -f4-6 | tr '-' ':')
 {
-  printf '%s\n' "Cronhub 备份" "最新备份: $NAME" "备份时间: $SHOW_DATE $SHOW_TIME" "文件大小: $SIZE"
+  printf '%s  \n' "Cronhub 备份" "最新备份: $NAME" "备份时间: $SHOW_DATE $SHOW_TIME" "文件大小: $SIZE"
 } > README.md
 git add -A
 git -c user.name="ct8-backup" -c user.email="backup@ct8.local" commit -m "backup $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)" || exit 0

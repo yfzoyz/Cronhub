@@ -195,13 +195,17 @@ describe("buildBackupScriptContent", () => {
     expect(s).toContain("rm -f cronhub.db config.json");
     expect(s).toContain("git push");
     expect(s).toContain("GIT_SSH_COMMAND");
-    // 仓库 README：四行，文件名/北京时间/真实大小，写在 git add 之前
+    // 仓库 README：四行，文件名/北京时间/真实大小，写在 git add 之前；
+    // 每行末尾两个空格（Markdown 硬换行）；大小用 wc -c 精确字节数，不用 du（du 量磁盘块占用）
     expect(s).toContain('} > README.md');
     expect(s).toContain('"Cronhub 备份"');
     expect(s).toContain('"最新备份: $NAME"');
     expect(s).toContain('"备份时间: $SHOW_DATE $SHOW_TIME"');
     expect(s).toContain('"文件大小: $SIZE"');
-    expect(s).toContain('SIZE=$(du -h "$NAME" | cut -f1)');
+    expect(s).toContain("printf '%s  \n'");
+    expect(s).toContain("BYTES=$(wc -c < \"$NAME\" | tr -d ' ')");
+    expect(s).toContain('SIZE="$((BYTES / 1024))K"');
+    expect(s).not.toContain("du -h");
     expect(s.indexOf("} > README.md")).toBeLessThan(s.indexOf("git add -A"));
     expect(s).not.toContain('cp "$APPDIR/cronhub.db"');
     expect(s).not.toContain("date -u");
@@ -305,6 +309,29 @@ describe("buildZipPackSnippet / buildZipExtractSnippet（stubbed PATH 覆盖 fal
   });
 });
 
+/** 与 backup.sh 模板里的大小格式化同款规则：精确字节数按最大单位取整 */
+function formatBackupSize(bytes: number): string {
+  if (bytes >= 1073741824) return `${Math.floor(bytes / 1073741824)}G`;
+  if (bytes >= 1048576) return `${Math.floor(bytes / 1048576)}M`;
+  if (bytes >= 1024) return `${Math.floor(bytes / 1024)}K`;
+  return `${bytes}B`;
+}
+
+/** README 四行断言：每行末尾两个空格（Markdown 硬换行），内容与真实 zip 一致 */
+function expectReadme(raw: string, zipName: string, zipBytes: number): void {
+  const lines = raw.split("\n");
+  expect(lines).toHaveLength(5);
+  expect(lines[4]).toBe("");
+  for (const line of lines.slice(0, 4)) expect(line.endsWith("  ")).toBe(true);
+  const body = lines.slice(0, 4).map((l) => l.slice(0, -2));
+  expect(body[0]).toBe("Cronhub 备份");
+  expect(body[1]).toBe(`最新备份: ${zipName}`);
+  const stamp = zipName.replace("Cronhub-", "").replace(".zip", "");
+  const [y, mo, d, h, mi, se] = stamp.split("-");
+  expect(body[2]).toBe(`备份时间: ${y}-${mo}-${d} ${h}:${mi}:${se}`);
+  expect(body[3]).toBe(`文件大小: ${formatBackupSize(zipBytes)}`);
+}
+
 describe("生成的 backup.sh 端到端（桩 git/node，真 zip）", () => {
   it("生成 zip、只留最新 5 个、删旧格式散文件", async () => {
     const home = tmpHome();
@@ -341,16 +368,9 @@ describe("生成的 backup.sh 端到端（桩 git/node，真 zip）", () => {
     expect(names[names.length - 1]).toMatch(/^Cronhub-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/);
     expect(existsSync(join(repoDir, "cronhub.db"))).toBe(false);
     expect(existsSync(join(repoDir, "config.json"))).toBe(false);
-    // 仓库 README 与 zip 同一次生成：四行，文件名与时间是同一时刻
-    const readme = readFileSync(join(repoDir, "README.md"), "utf8").trim().split("\n");
-    expect(readme).toHaveLength(4);
-    expect(readme[0]).toBe("Cronhub 备份");
-    expect(readme[1]).toBe(`最新备份: ${names[names.length - 1]}`);
-    const stamp = names[names.length - 1].replace("Cronhub-", "").replace(".zip", "");
-    const [y, mo, d, h, mi, se] = stamp.split("-");
-    expect(readme[2]).toBe(`备份时间: ${y}-${mo}-${d} ${h}:${mi}:${se}`);
-    expect(readme[3]).toMatch(/^文件大小: \d+(\.\d+)?[KMGT]$/);
+    // 仓库 README 与 zip 同一次生成：四行硬换行，大小与真实 zip 文件一致
     const newest = join(repoDir, names[names.length - 1]);
+    expectReadme(readFileSync(join(repoDir, "README.md"), "utf8"), names[names.length - 1], statSync(newest).size);
     const content = execFileSync(
       "python3",
       ["-c", "import sys,zipfile;z=zipfile.ZipFile(sys.argv[1]);print('\\n'.join(sorted(z.namelist())));print(z.read('cronhub.db').decode())", newest],
@@ -845,12 +865,9 @@ exit 0
     expect(names[names.length - 1]).toMatch(/^Cronhub-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/);
     expect(existsSync(join(repoDir, "cronhub.db"))).toBe(false);
     expect(existsSync(join(repoDir, "config.json"))).toBe(false);
-    // 分支备份也同步写 README（文件在工作树里，自然按分支走）
-    const readme = readFileSync(join(repoDir, "README.md"), "utf8").trim().split("\n");
-    expect(readme).toHaveLength(4);
-    expect(readme[0]).toBe("Cronhub 备份");
-    expect(readme[1]).toBe(`最新备份: ${names[names.length - 1]}`);
-    expect(readme[3]).toMatch(/^文件大小: \d+(\.\d+)?[KMGT]$/);
+    // 分支备份也同步写 README（文件在工作树里，自然按分支走）：四行硬换行，大小与真实 zip 一致
+    const newest = join(repoDir, names[names.length - 1]);
+    expectReadme(readFileSync(join(repoDir, "README.md"), "utf8"), names[names.length - 1], statSync(newest).size);
     rmSync(home, { recursive: true, force: true });
     rmSync(bin, { recursive: true, force: true });
   });

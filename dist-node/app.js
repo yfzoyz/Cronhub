@@ -7461,11 +7461,24 @@ if [ "$COUNT" -gt ${MAX_BACKUPS} ]; then
 fi
 rm -f cronhub.db config.json
 # \u4ED3\u5E93 README \u4E0E zip \u5728\u540C\u4E00\u6B21\u63D0\u4EA4\u91CC\u66F4\u65B0\uFF08\u5907\u4EFD\u5931\u8D25\u65F6 set -e \u5DF2\u63D0\u524D\u9000\u51FA\uFF0C\u4E0D\u4F1A\u5199\u5230\u5B83\uFF09
-SIZE=$(du -h "$NAME" | cut -f1)
+# \u5927\u5C0F\u7528 wc -c \u53D6\u7CBE\u786E\u5B57\u8282\u6570\u518D\u683C\u5F0F\u5316\uFF1Adu \u91CF\u7684\u662F\u78C1\u76D8\u5757\u5360\u7528\uFF08FreeBSD \u624B\u518C\u5199\u660E
+# du \u663E\u793A file system block usage\uFF0C\u771F\u5B9E\u5927\u5C0F\u8981\u7528 -A\uFF09\uFF0C\u5728 serv00 \u4E0A\u66FE\u628A
+# 168054 \u5B57\u8282\u7684 zip \u62A5\u6210 512B\uFF1B\u672C\u5730\u590D\u73B0 1462 \u5B57\u8282\u7684 zip \u88AB du \u62A5\u6210 4.0K\u3002
+# README \u6BCF\u884C\u672B\u5C3E\u4E24\u4E2A\u7A7A\u683C\u662F Markdown \u786C\u6362\u884C\uFF0C\u5426\u5219 GitHub \u6E32\u67D3\u4F1A\u8FDE\u6210\u4E00\u884C\u3002
+BYTES=$(wc -c < "$NAME" | tr -d ' ')
+if [ "$BYTES" -ge 1073741824 ]; then
+  SIZE="$((BYTES / 1073741824))G"
+elif [ "$BYTES" -ge 1048576 ]; then
+  SIZE="$((BYTES / 1048576))M"
+elif [ "$BYTES" -ge 1024 ]; then
+  SIZE="$((BYTES / 1024))K"
+else
+  SIZE="$BYTES"B
+fi
 SHOW_DATE=$(printf '%s' "$TS" | cut -d- -f1-3)
 SHOW_TIME=$(printf '%s' "$TS" | cut -d- -f4-6 | tr '-' ':')
 {
-  printf '%s
+  printf '%s  
 ' "Cronhub \u5907\u4EFD" "\u6700\u65B0\u5907\u4EFD: $NAME" "\u5907\u4EFD\u65F6\u95F4: $SHOW_DATE $SHOW_TIME" "\u6587\u4EF6\u5927\u5C0F: $SIZE"
 } > README.md
 git add -A
