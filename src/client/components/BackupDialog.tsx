@@ -15,6 +15,7 @@ type BackupStatusData = {
   time: string;
   timezone: string;
   repo: string | null;
+  branch: string;
   nextRunAt: number | null;
   lastAt: number | null;
   lastStatus: string | null;
@@ -53,6 +54,7 @@ export default function BackupDialog({ open, onClose }: Props) {
   const [time, setTime] = useState("02:30");
   const [timezone, setTimezone] = useState("Asia/Shanghai");
   const [repo, setRepo] = useState("");
+  const [branch, setBranch] = useState("");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -68,6 +70,7 @@ export default function BackupDialog({ open, onClose }: Props) {
       setTime(s.time);
       setTimezone(s.timezone);
       setRepo(s.repo ?? "");
+      setBranch(s.branch ?? "");
       const l = await get<BackupListData>("/api/backup/list");
       if (!alive.current) return;
       setList(l);
@@ -106,10 +109,13 @@ export default function BackupDialog({ open, onClose }: Props) {
         time,
         timezone,
         repo: repo.trim() || undefined,
+        branch: branch.trim(),
       });
       if (!alive.current) return;
       setStatus(s);
       setInfo("已保存。" + (s.configured ? "" : "还没有备份仓库，定时备份还跑不起来。"));
+      // 分支可能改了，重新拉恢复列表
+      await load();
     } catch (err) {
       if (!alive.current) return;
       setError(errText(err));
@@ -262,6 +268,12 @@ export default function BackupDialog({ open, onClose }: Props) {
                 aria-describedby={describedBy} value={repo} onChange={e => setRepo(e.target.value)} />
             )}
           </Field>
+          <Field label="分支（可选）" hint="留空用仓库默认分支；填分支名可把备份存到该分支，不存在时自动新建">
+            {({ id, describedBy }) => (
+              <Input id={id} autoComplete="off" placeholder="如 ct8，留空为默认分支"
+                aria-describedby={describedBy} value={branch} onChange={e => setBranch(e.target.value)} />
+            )}
+          </Field>
           <p className="text-fg-muted">
             状态：{status ? (status.configured ? "已配置" : "未配置") : "读取中…"}
             {status?.repo ? `（${status.repo}）` : ""}
@@ -286,7 +298,7 @@ export default function BackupDialog({ open, onClose }: Props) {
           )}
           {list && list.zips.length > 0 && (
             <div className="space-y-2">
-              <p className="text-fg-muted">备份仓库（最新 5 个）：</p>
+              <p className="text-fg-muted">备份仓库{status?.branch ? `（分支 ${status.branch}）` : "（默认分支）"}（最新 5 个）：</p>
               {list.zips.map(z => (
                 <div key={z.name} className="flex items-center gap-2">
                   <span className="min-w-0 flex-1 truncate">

@@ -8,7 +8,7 @@ import { verifyPasswordHash } from "../src/server/crypto";
 import { KEY_PASSWORD_HASH } from "../src/server/settings";
 import type { Env } from "../src/server/types";
 import { handleSetupBackupKey, handleSetupBackups, handleSetupPassword, handleSetupRestore, handleSetupStatus, needsSetup, type SetupDeps } from "./setup";
-import type { SettingsStore } from "./backup";
+import type { ExecFn, SettingsStore } from "./backup";
 
 function tmpHome(): string {
   return mkdtempSync(join(tmpdir(), "cronhub-setup-test-"));
@@ -319,6 +319,105 @@ describe("handleSetupRestore", () => {
     const r2 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git" }), deps);
     expect(r2.status).toBe(400);
     expect(((await r2.json()) as { error: string }).error).toContain("仓库里没有可恢复的备份");
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("handleSetupBackups（分支）", () => {
+  function fakeRunner() {
+    return vi.fn((file: string, args: string[]) => {
+      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-key");
+      return { stdout: "ssh-ed25519 AAAAC3FAKE" };
+    });
+  }
+
+  function makeRepo(home: string): void {
+    const repoDir = join(home, "cronhub-backup-repo");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(join(repoDir, ".git"), { recursive: true });
+    writeFileSync(join(repoDir, "Cronhub-2026-12-07-02-30-00.zip"), "z");
+  }
+
+  it("分支透传：同步切到该分支，响应里带回分支名", async () => {
+    const home = tmpHome();
+    const { store } = memStore();
+    makeRepo(home);
+    const calls: string[][] = [];
+    const exec: ExecFn = async (_f, args) => {
+      calls.push([...args]);
+      return { ok: true, output: "" };
+    };
+    const { deps } = makeSetup(home, store, { keyRunner: fakeRunner(), exec });
+    const res = await handleSetupBackups(
+      new Request("http://x/api/setup/backups", {
+        method: "POST",
+        body: JSON.stringify({ repo: "git@github.com:o/r.git", branch: "ct8" }),
+      }),
+      deps,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { data: { zips: Array<{ name: string }>; branch: string } };
+    expect(body.data.branch).toBe("ct8");
+    expect(body.data.zips.map((z) => z.name)).toEqual(["Cronhub-2026-12-07-02-30-00.zip"]);
+    expect(calls.some((c) => c.includes("checkout") && c.includes("ct8"))).toBe(true);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("非法分支 400", async () => {
+    const home = tmpHome();
+    const { store } = memStore();
+    const { deps } = makeSetup(home, store, { keyRunner: fakeRunner(), exec: async () => ({ ok: true, output: "" }) });
+    const res = await handleSetupBackups(
+      new Request("http://x/api/setup/backups", {
+        method: "POST",
+        body: JSON.stringify({ repo: "git@github.com:o/r.git", branch: "../evil" }),
+      }),
+      deps,
+    );
+    expect(res.status).toBe(400);
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("handleSetupRestore（分支）", () => {
+  function git(cwd: string, ...args: string[]) {
+    execFileSync("git", args, { cwd, stdio: "ignore", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+  }
+
+  it("从分支恢复后，backup.sh 与 config 都按该分支配好", async () => {
+    const home = tmpHome();
+    const { store } = memStore();
+    const repoDir = join(home, "cronhub-backup-repo");
+    mkdirSync(repoDir, { recursive: true });
+    git(repoDir, "init", "-q");
+    execFileSync(
+      "python3",
+      ["-c", "import zipfile;z=zipfile.ZipFile('Cronhub-2026-12-07-02-30-00.zip','w');z.writestr('cronhub.db','zip-db');z.writestr('config.json','{\"ADMIN_PASSWORD\":\"zip\"}')"],
+      { cwd: repoDir },
+    );
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "-qm", "backup 2026-12-07T02:30:00+08:00");
+    const runner = vi.fn((file: string, args: string[]) => {
+      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-key");
+      return { stdout: "ssh-ed25519 AAAAC3FAKE" };
+    });
+    const { deps } = makeSetup(home, store, { keyRunner: runner, exec: async () => ({ ok: true, output: "" }) });
+    const appDir = join(home, "app");
+    writeFileSync(join(appDir, "cronhub.db"), "old-db");
+    writeFileSync(join(appDir, "config.json"), JSON.stringify({ ADMIN_PASSWORD: "old" }));
+    const res = await handleSetupRestore(
+      new Request("http://x/api/setup/restore", {
+        method: "POST",
+        body: JSON.stringify({ repo: "git@github.com:o/r.git", branch: "ct8", file: "Cronhub-2026-12-07-02-30-00.zip" }),
+      }),
+      deps,
+    );
+    expect(res.status).toBe(200);
+    expect(readFileSync(join(appDir, "cronhub.db"), "utf8")).toBe("zip-db");
+    expect(readFileSync(join(home, "backup.sh"), "utf8")).toContain("BRANCH='ct8'");
+    const cfg = JSON.parse(readFileSync(join(appDir, "config.json"), "utf8")) as Record<string, string>;
+    expect(cfg.BACKUP_BRANCH).toBe("ct8");
+    expect(cfg.BACKUP_REPO).toBe("git@github.com:o/r.git");
     rmSync(home, { recursive: true, force: true });
   });
 });

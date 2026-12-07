@@ -13,6 +13,7 @@ import {
   backupRepoDir,
   ensureBackupSetup,
   ensureDeployKey,
+  isValidBackupBranch,
   listRepoBackups,
   parseBackupRepo,
   readLiveConfig,
@@ -94,7 +95,8 @@ export async function handleSetupBackupKey(_req: Request, deps: SetupDeps): Prom
 }
 
 /** 拉取备份仓库的备份列表（供首次设置时选择）：zip（最新 5 个）+ 旧格式兜底项。
- * 仓库里既无 zip 又无旧格式文件时返回空列表（前端显示“仓库里没有可恢复的备份”）。 */
+ * branch 可选，空 = 默认分支；仓库里既无 zip 又无旧格式文件时返回空列表
+ * （前端显示“仓库里没有可恢复的备份”）。 */
 export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise<Response> {
   if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
   if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
@@ -104,12 +106,14 @@ export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise
   if (!parsed) {
     return jsonErr("仓库地址格式不对，只支持 git@github.com:账号/仓库.git 或 https://github.com/账号/仓库.git", 400);
   }
+  const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
+  if (!isValidBackupBranch(branch)) return jsonErr("备份分支名格式不对", 400);
   const backupDeps: BackupDeps = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
   try {
     ensureDeployKey(backupDeps.home, deps.keyRunner);
-    await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec });
+    await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec }, branch);
     const { zips, legacy } = listRepoBackups(backupRepoDir(backupDeps));
-    return jsonOk({ zips, legacy });
+    return jsonOk({ zips, legacy, branch });
   } catch (e) {
     return jsonErr(`拉取备份列表失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
   }
@@ -125,10 +129,12 @@ export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise
     return jsonErr("仓库地址格式不对，只支持 git@github.com:账号/仓库.git 或 https://github.com/账号/仓库.git", 400);
   }
   const fileRaw = body && typeof body.file === "string" ? body.file.trim() : "";
+  const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
+  if (!isValidBackupBranch(branch)) return jsonErr("备份分支名格式不对", 400);
   const backupDeps: BackupDeps = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
   try {
     ensureDeployKey(backupDeps.home, deps.keyRunner);
-    await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec });
+    await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec }, branch);
     const { zips, legacy } = listRepoBackups(backupRepoDir(backupDeps));
     // 选备份：file 是 zip 名或 "legacy"；不传默认最新一个 zip，没有 zip 就用
     // 旧格式兜底；既无 zip 又无旧格式时明确报错。
@@ -157,7 +163,7 @@ export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise
           appDir: backupDeps.appDir,
           configPath: backupDeps.configPath,
           keyRunner: deps.keyRunner,
-        });
+        }, branch);
       },
     });
     return jsonOk({ restoring: true });

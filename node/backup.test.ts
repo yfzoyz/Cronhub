@@ -17,6 +17,8 @@ import {
   ensureBackupSetup,
   ensureDeployKey,
   formatBackupZipName,
+  handleBackupAdmin,
+  isValidBackupBranch,
   isValidBackupTime,
   isValidTimezone,
   listBackups,
@@ -28,14 +30,17 @@ import {
   runBackupIfDue,
   shellQuote,
   startBackup,
+  syncBackupRepo,
   validateRestoreTarget,
   zipNameToIso,
   zonedTimeToUtc,
   _resetBackupLock,
   DEFAULT_BACKUP_TIME,
+  KEY_BACKUP_BRANCH,
   KEY_BACKUP_ENABLED,
   KEY_BACKUP_LAST_DATE,
   KEY_BACKUP_LAST_STATUS,
+  KEY_BACKUP_REPO,
   KEY_BACKUP_TIME,
   type BackupDeps,
   type ExecFn,
@@ -660,6 +665,368 @@ describe("restoreBackup", () => {
       restoreBackup(store, deps, { tar: "x-backup-20261207-120000.tar.gz" }),
     ).rejects.toThrow(/config\.json/);
     expect(readFileSync(join(deps.appDir, "cronhub.db"), "utf8")).toBe("old-db");
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("isValidBackupBranch", () => {
+  it("空 = 默认分支；合法分支名通过", () => {
+    expect(isValidBackupBranch("")).toBe(true);
+    expect(isValidBackupBranch("ct8")).toBe(true);
+    expect(isValidBackupBranch("backup/ct8")).toBe(true);
+    expect(isValidBackupBranch("v1.0.0")).toBe(true);
+    expect(isValidBackupBranch("a-b_c.d/e")).toBe(true);
+  });
+
+  it("非法分支名拒绝", () => {
+    expect(isValidBackupBranch("/ct8")).toBe(false);
+    expect(isValidBackupBranch("ct8/")).toBe(false);
+    expect(isValidBackupBranch("../evil")).toBe(false);
+    expect(isValidBackupBranch("a..b")).toBe(false);
+    expect(isValidBackupBranch("a//b")).toBe(false);
+    expect(isValidBackupBranch("a b")).toBe(false);
+    expect(isValidBackupBranch("a;b")).toBe(false);
+    expect(isValidBackupBranch("a$b")).toBe(false);
+    expect(isValidBackupBranch("-x")).toBe(false);
+    expect(isValidBackupBranch(".x")).toBe(false);
+    expect(isValidBackupBranch("a.lock")).toBe(false);
+    expect(isValidBackupBranch("a".repeat(101))).toBe(false);
+  });
+});
+
+describe("buildBackupScriptContent（分支）", () => {
+  it("填分支：clone -b，分支不存在时新建，push 带 -u", () => {
+    const s = buildBackupScriptContent({
+      appDir: "/home/u/app",
+      backupDir: "/home/u/repo",
+      backupRepo: "git@github.com:o/r.git",
+      branch: "ct8",
+    });
+    expect(s).toContain("BRANCH='ct8'");
+    expect(s).toContain('git clone -b "$BRANCH" git@github.com:o/r.git');
+    expect(s).toContain('git checkout -b "$BRANCH"');
+    expect(s).toContain('git fetch origin');
+    expect(s).toContain('git pull --ff-only origin "$BRANCH"');
+    expect(s).toContain('git push -u origin "$BRANCH"');
+    // zip 逻辑不变
+    expect(s).toContain("Cronhub-$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S).zip");
+    expect(s).toContain("head -n $((COUNT - 5))");
+    expect(s).toContain("rm -f cronhub.db config.json");
+  });
+
+  it("不填分支：模板与之前一致", () => {
+    const s = buildBackupScriptContent({
+      appDir: "/a",
+      backupDir: "/b",
+      backupRepo: "git@github.com:o/r.git",
+    });
+    expect(s).toContain("git clone git@github.com:o/r.git");
+    expect(s).toContain("git pull --ff-only");
+    expect(s).toContain("git push\n");
+    expect(s).not.toContain("BRANCH=");
+    expect(s).not.toContain("git push -u");
+    expect(s).not.toContain("clone -b");
+  });
+
+  it("非法分支名建模板时直接抛错", () => {
+    expect(() =>
+      buildBackupScriptContent({ appDir: "/a", backupDir: "/b", backupRepo: "git@github.com:o/r.git", branch: "../x" }),
+    ).toThrow(/分支/);
+  });
+});
+
+describe("生成的 backup.sh（分支模式）端到端（桩 git，真 zip）", () => {
+  function stubGitForBranch(bin: string): void {
+    // clone -b 失败（分支在远端不存在）→ 走 fallback；其余 git 命令成功
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/bash
+if [ "$1" = "clone" ]; then
+  if [ "$2" = "-b" ]; then exit 1; fi
+  mkdir -p "$3/.git"
+  exit 0
+fi
+exit 0
+`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    writeFileSync(join(bin, "node"), "#!/bin/bash\nexit 0\n");
+    chmodSync(join(bin, "node"), 0o755);
+  }
+
+  async function runScript(scriptPath: string, home: string, bin: string): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      execFile(
+        "bash",
+        [scriptPath],
+        { env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: home }, cwd: home },
+        (err, stdout, stderr) => {
+          if (err) reject(new Error(`${stderr}\n${stdout}`));
+          else resolve();
+        },
+      );
+    });
+  }
+
+  it("分支不存在：fallback 建分支、生成 zip、只留最新 5 个、删旧格式散文件", async () => {
+    const home = tmpHome();
+    const appDir = join(home, "app");
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(appDir, "cronhub.db"), "db");
+    writeFileSync(join(appDir, "config.json"), "{}");
+    const repoDir = join(home, "cronhub-backup-repo");
+    mkdirSync(repoDir, { recursive: true });
+    for (let i = 1; i <= 6; i++) {
+      writeFileSync(join(repoDir, `Cronhub-2026-08-1${i}-04-31-26.zip`), "old-zip");
+    }
+    writeFileSync(join(repoDir, "cronhub.db"), "old");
+    writeFileSync(join(repoDir, "config.json"), "{}");
+    const bin = mkdtempSync(join(tmpdir(), "cronhub-branch-bin-"));
+    stubGitForBranch(bin);
+    const scriptPath = join(home, "backup.sh");
+    writeFileSync(
+      scriptPath,
+      buildBackupScriptContent({ appDir, backupDir: repoDir, backupRepo: "git@github.com:o/r.git", branch: "ct8" }),
+    );
+    chmodSync(scriptPath, 0o755);
+    await runScript(scriptPath, home, bin);
+    const names = readdirSync(repoDir).filter((n) => n.endsWith(".zip")).sort();
+    expect(names).toHaveLength(5);
+    expect(names[names.length - 1]).toMatch(/^Cronhub-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/);
+    expect(existsSync(join(repoDir, "cronhub.db"))).toBe(false);
+    expect(existsSync(join(repoDir, "config.json"))).toBe(false);
+    rmSync(home, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  });
+
+  it("已有克隆目录：切分支后备份", async () => {
+    const home = tmpHome();
+    const appDir = join(home, "app");
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(appDir, "cronhub.db"), "db");
+    writeFileSync(join(appDir, "config.json"), "{}");
+    const repoDir = join(home, "cronhub-backup-repo");
+    mkdirSync(join(repoDir, ".git"), { recursive: true });
+    writeFileSync(join(repoDir, "Cronhub-2026-08-11-04-31-26.zip"), "old-zip");
+    const bin = mkdtempSync(join(tmpdir(), "cronhub-branch-bin-"));
+    stubGitForBranch(bin);
+    const scriptPath = join(home, "backup.sh");
+    writeFileSync(
+      scriptPath,
+      buildBackupScriptContent({ appDir, backupDir: repoDir, backupRepo: "git@github.com:o/r.git", branch: "backup/ct8" }),
+    );
+    chmodSync(scriptPath, 0o755);
+    await runScript(scriptPath, home, bin);
+    const names = readdirSync(repoDir).filter((n) => n.endsWith(".zip")).sort();
+    expect(names).toHaveLength(2);
+    expect(names[1]).toMatch(/^Cronhub-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/);
+    rmSync(home, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  });
+});
+
+describe("syncBackupRepo（分支）", () => {
+  function recordingExec(failOn?: (args: string[]) => boolean): { exec: ExecFn; calls: string[][] } {
+    const calls: string[][] = [];
+    const exec: ExecFn = async (_file, args) => {
+      calls.push([...args]);
+      if (failOn?.(args)) return { ok: false, output: "stub-fail" };
+      return { ok: true, output: "" };
+    };
+    return { exec, calls };
+  }
+
+  it("无分支：保持旧调用序列（clone / pull --ff-only）", async () => {
+    const home = tmpHome();
+    const { exec, calls } = recordingExec();
+    const dir = join(home, "cronhub-backup-repo");
+    await syncBackupRepo("git@github.com:o/r.git", { home, exec });
+    expect(calls).toEqual([["clone", "git@github.com:o/r.git", dir]]);
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    calls.length = 0;
+    await syncBackupRepo("git@github.com:o/r.git", { home, exec });
+    expect(calls).toEqual([["-C", dir, "pull", "--ff-only"]]);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("分支已存在：clone -b", async () => {
+    const home = tmpHome();
+    const { exec, calls } = recordingExec();
+    const dir = join(home, "cronhub-backup-repo");
+    await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "ct8");
+    expect(calls).toEqual([["clone", "-b", "ct8", "git@github.com:o/r.git", dir]]);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("分支不存在：clone -b 失败 → clone 默认分支 → checkout -b", async () => {
+    const home = tmpHome();
+    const { exec, calls } = recordingExec((args) => args[0] === "clone" && args.includes("-b"));
+    const dir = join(home, "cronhub-backup-repo");
+    await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "ct8");
+    expect(calls).toEqual([
+      ["clone", "-b", "ct8", "git@github.com:o/r.git", dir],
+      ["clone", "git@github.com:o/r.git", dir],
+      ["-C", dir, "checkout", "-b", "ct8"],
+    ]);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("已有克隆目录：fetch → checkout → pull --ff-only origin <分支>", async () => {
+    const home = tmpHome();
+    const { exec, calls } = recordingExec();
+    const dir = join(home, "cronhub-backup-repo");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "ct8");
+    expect(calls).toEqual([
+      ["-C", dir, "fetch", "origin"],
+      ["-C", dir, "checkout", "ct8"],
+      ["-C", dir, "pull", "--ff-only", "origin", "ct8"],
+    ]);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("已有克隆目录且 checkout 失败：checkout -b 新建，不拉取", async () => {
+    const home = tmpHome();
+    const { exec, calls } = recordingExec(
+      (args) => args[0] === "-C" && args[2] === "checkout" && args[3] !== "-b",
+    );
+    const dir = join(home, "cronhub-backup-repo");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "new-branch");
+    expect(calls).toEqual([
+      ["-C", dir, "fetch", "origin"],
+      ["-C", dir, "checkout", "new-branch"],
+      ["-C", dir, "checkout", "-b", "new-branch"],
+    ]);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("非法分支与非法仓库拒绝", async () => {
+    const home = tmpHome();
+    const { exec } = recordingExec();
+    await expect(syncBackupRepo("git@github.com:o/r.git", { home, exec }, "../evil")).rejects.toThrow(/分支/);
+    await expect(syncBackupRepo("https://example.com/x.git", { home, exec }, "ct8")).rejects.toThrow(/仓库地址/);
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("ensureBackupSetup（分支）", () => {
+  it("分支写进 settings、config 与 backup.sh；不传分支沿用已有", async () => {
+    const home = tmpHome();
+    const deps = makeDeps(home);
+    writeFileSync(deps.configPath, JSON.stringify({ SCHEDULER_MODE: "interval" }));
+    const { store, map } = memStore();
+    const runner = vi.fn((file: string, args: string[]) => {
+      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-private-key");
+      return { stdout: "ssh-ed25519 AAAAC3FAKE cronhub-backup@ct8" };
+    });
+    await ensureBackupSetup("git@github.com:o/r.git", store, { home, appDir: deps.appDir, configPath: deps.configPath, keyRunner: runner }, "ct8");
+    expect(map.get("backup_branch")).toBe("ct8");
+    expect(map.get("backup_repo")).toBe("git@github.com:o/r.git");
+    const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
+    expect(cfg.BACKUP_BRANCH).toBe("ct8");
+    expect(cfg.BACKUP_REPO).toBe("git@github.com:o/r.git");
+    expect(readFileSync(join(home, "backup.sh"), "utf8")).toContain("BRANCH='ct8'");
+    // 只换仓库、不传分支：沿用 ct8，不重置
+    await ensureBackupSetup("git@github.com:o/r2.git", store, { home, appDir: deps.appDir, configPath: deps.configPath, keyRunner: runner });
+    expect(map.get("backup_branch")).toBe("ct8");
+    const script = readFileSync(join(home, "backup.sh"), "utf8");
+    expect(script).toContain("git@github.com:o/r2.git");
+    expect(script).toContain("BRANCH='ct8'");
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("handleBackupAdmin（分支）", () => {
+  function adminReq(path: string, method: string, body?: unknown): Request {
+    return new Request(`http://x${path}`, {
+      method,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  it("config：保存分支、非法分支 400、传空字符串改回默认分支", async () => {
+    const home = tmpHome();
+    const deps = makeDeps(home, { exec: okExec });
+    const { store, map } = memStore();
+    const admin = { isAdmin: async () => true, store, deps };
+    const bad = await handleBackupAdmin(
+      adminReq("/api/backup/config", "POST", { enabled: false, time: "02:30", timezone: "Asia/Shanghai", branch: "../evil" }),
+      admin,
+    );
+    expect(bad.status).toBe(400);
+    const ok = await handleBackupAdmin(
+      adminReq("/api/backup/config", "POST", { enabled: false, time: "02:30", timezone: "Asia/Shanghai", branch: "ct8" }),
+      admin,
+    );
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { data: { branch: string } }).data.branch).toBe("ct8");
+    expect(map.get(KEY_BACKUP_BRANCH)).toBe("ct8");
+    const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
+    expect(cfg.BACKUP_BRANCH).toBe("ct8");
+    const ok2 = await handleBackupAdmin(
+      adminReq("/api/backup/config", "POST", { enabled: false, time: "02:30", timezone: "Asia/Shanghai", branch: "" }),
+      admin,
+    );
+    expect(ok2.status).toBe(200);
+    expect(((await ok2.json()) as { data: { branch: string } }).data.branch).toBe("");
+    const anon = await handleBackupAdmin(adminReq("/api/backup/status", "GET"), {
+      isAdmin: async () => false,
+      store,
+      deps,
+    });
+    expect(anon.status).toBe(401);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("list：按配置分支同步后列出该分支的 zip", async () => {
+    const home = tmpHome();
+    const execCalls: string[][] = [];
+    const exec: ExecFn = async (_f, args) => {
+      execCalls.push([...args]);
+      return { ok: true, output: "" };
+    };
+    const deps = makeDeps(home, { exec });
+    const repoDir = join(home, "cronhub-backup-repo");
+    mkdirSync(join(repoDir, ".git"), { recursive: true });
+    writeFileSync(join(repoDir, "Cronhub-2026-12-07-02-30-00.zip"), "z");
+    const { store } = memStore({ [KEY_BACKUP_REPO]: "git@github.com:o/r.git", [KEY_BACKUP_BRANCH]: "ct8" });
+    const admin = { isAdmin: async () => true, store, deps };
+    const res = await handleBackupAdmin(adminReq("/api/backup/list", "GET"), admin);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { data: { zips: Array<{ name: string }> } };
+    expect(body.data.zips.map((z) => z.name)).toEqual(["Cronhub-2026-12-07-02-30-00.zip"]);
+    expect(execCalls.some((c) => c.includes("checkout") && c.includes("ct8"))).toBe(true);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("restore：按配置分支同步后从该分支恢复", async () => {
+    const home = tmpHome();
+    const deps = makeDeps(home, { exec: okExec });
+    const { store } = memStore({ [KEY_BACKUP_REPO]: "git@github.com:o/r.git", [KEY_BACKUP_BRANCH]: "ct8" });
+    writeFileSync(join(deps.appDir, "cronhub.db"), "old-db");
+    writeFileSync(join(deps.appDir, "config.json"), "{}");
+    const repoDir = join(home, "cronhub-backup-repo");
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync(
+      "python3",
+      ["-c", "import zipfile;z=zipfile.ZipFile('Cronhub-2026-12-07-02-30-00.zip','w');z.writestr('cronhub.db','new-db');z.writestr('config.json','{}')"],
+      { cwd: repoDir },
+    );
+    execFileSync("git", ["add", "-A"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-qm", "backup"], {
+      cwd: repoDir,
+      stdio: "ignore",
+      env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+    });
+    const admin = { isAdmin: async () => true, store, deps };
+    const res = await handleBackupAdmin(
+      adminReq("/api/backup/restore", "POST", { file: "Cronhub-2026-12-07-02-30-00.zip" }),
+      admin,
+    );
+    expect(res.status).toBe(200);
+    expect(readFileSync(join(deps.appDir, "cronhub.db"), "utf8")).toBe("new-db");
     rmSync(home, { recursive: true, force: true });
   });
 });

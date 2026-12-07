@@ -14,6 +14,7 @@ type Mode = "password" | "restore";
 type SetupBackupList = {
   zips: Array<{ name: string; size: number; date: string }>;
   legacy: { date: string } | null;
+  branch: string;
 };
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -25,6 +26,7 @@ export default function Setup() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [repo, setRepo] = useState("");
+  const [branch, setBranch] = useState("");
   const [pubKey, setPubKey] = useState("");
   const [copied, setCopied] = useState(false);
   const [backups, setBackups] = useState<SetupBackupList | null>(null);
@@ -113,7 +115,7 @@ export default function Setup() {
     setError("");
     setInfo("");
     try {
-      const r = await post<SetupBackupList>("/api/setup/backups", { repo: repo.trim() });
+      const r = await post<SetupBackupList>("/api/setup/backups", { repo: repo.trim(), branch: branch.trim() || undefined });
       setBackups(r);
       if (r.zips.length > 0) setSelected(r.zips[0].name);
       else if (r.legacy) setSelected("legacy");
@@ -142,7 +144,7 @@ export default function Setup() {
     setError("");
     setInfo("正在恢复选中的备份，服务器会重启一次，请稍候…");
     try {
-      const r = await post<{ restoring: boolean }>("/api/setup/restore", { repo: repo.trim(), file: selected });
+      const r = await post<{ restoring: boolean }>("/api/setup/restore", { repo: repo.trim(), branch: branch.trim() || undefined, file: selected });
       if (!r.restoring) throw new Error("恢复没有启动");
       // 恢复后站点会重启：轮询设置状态，直到不再需要首次设置（说明备份里的
       // 密码已生效），再去登录页。超时也不报错，给出下一步。
@@ -235,6 +237,13 @@ export default function Setup() {
                     value={repo} onChange={e => setRepo(e.target.value)} />
                 )}
               </Field>
+              <Field label="分支（可选）" hint="留空用仓库默认分支；备份在别的分支就填分支名">
+                {({ id, describedBy }) => (
+                  <Input id={id} autoComplete="off" placeholder="如 ct8，留空为默认分支"
+                    aria-describedby={describedBy}
+                    value={branch} onChange={e => setBranch(e.target.value)} />
+                )}
+              </Field>
               <div className="space-y-2">
                 <Button type="button" variant="secondary" loading={busy} onClick={() => void fetchKey()}>
                   获取部署公钥
@@ -260,6 +269,7 @@ export default function Setup() {
                 )}
                 {backups && (backups.zips.length > 0 || backups.legacy) && (
                   <div className="space-y-2" role="radiogroup" aria-label="选择要恢复的备份">
+                    <p className="text-sm text-fg-muted">分支：{backups.branch || "默认分支"}</p>
                     {backups.zips.map(z => (
                       <label key={z.name} className="flex cursor-pointer items-center gap-2 text-sm">
                         <input type="radio" name="setup-backup" value={z.name}
