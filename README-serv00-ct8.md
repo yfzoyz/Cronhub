@@ -78,6 +78,26 @@ bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clon
 
 热升级不碰 `config.json` 与 `cronhub.db`（内置升级步骤只换程序文件），也不需要进 SSH；接口只允许已登录管理员调用。是否更新按整个 `dist-node/` 目录的内容哈希判断（远端用 GitHub 树 API 取整棵树、本地遍历站点目录，都按 `path blob-sha` 清单算组合哈希，`version.json` 每次构建都变、排除在外）；commit 只做展示，不参与判断。
 
+### 手动发版（GitHub Release）
+
+发版只走 `.github/workflows/release.yml`，仅 `workflow_dispatch`，只能手动触发，不响应 push / schedule。触发时输入发行版号（`vX.Y.Z` 格式，如 `v1.0.2`，已存在的号会直接失败）与发行说明（留空则自动生成）；工作流在 `serv00-ct8` 分支头上创建 Release，站内「检查更新」据此判断有无新版。
+
+注意：Actions 网页只列出默认分支（main）上的工作流，这个文件在 `serv00-ct8` 分支上，网页上看不到它。触发走 API，例如让助手跑：
+
+```bash
+python3 ~/workspace/custom-connectors/custom.github-yfzoyz/bin/github_rest_yfzoyz.py dispatch-workflow release.yml serv00-ct8 v1.0.2
+```
+
+或直接调 GitHub API（需有 repo 权限的 token）：
+
+```bash
+curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.github+json" \
+  https://api.github.com/repos/yfzoyz/Cronhub/actions/workflows/release.yml/dispatches \
+  -d '{"ref":"serv00-ct8","inputs":{"tag":"v1.0.2"}}'
+```
+
+发版后到线上站管理员菜单「检查更新」一键升级。想在 Actions 网页上直接点，就要把这个文件也放到 main 分支（只加一个工作流文件，不动 CF 代码）。
+
 ## 备份与恢复（UI 面板，仅 Node 版）
 
 右上角管理员菜单 → 「退出登录」上面有一项「备份与恢复」（CF 版没有这个接口，菜单里不显示）。
@@ -103,6 +123,7 @@ bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clon
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
+- 2026-12-07 20:44 — 新增手动发版工作流 `.github/workflows/release.yml`：仅 `workflow_dispatch`，只能手动触发；输入发行版号（vX.Y.Z）与发行说明（留空自动生成），在 `serv00-ct8` 分支头上创建 GitHub Release。Actions 网页只列默认分支的工作流，分支上的这个看不到，触发走 API（助手侧已加 `dispatch-workflow` 命令）。
 - 2026-12-07 20:28 `0a1ad6a` — 安装脚本只留全新安装与卸载，备份/升级/恢复移出脚本：`oneclick.sh` 删 `install`/`upgrade`/`auto` 模式与 `BACKUP_REPO` 配置（无参数即安装，站点已存在拒绝；不再生成管理员密码与 `~/cronhub_admin_password.txt`），`restore.sh` 删除；站内热升级改内置步骤（git 拉取分支 + 拷程序文件 + 重启，不再调 `oneclick.sh upgrade`）。新增首次访问设置（`/setup`：设置新密码，或填仓库拉取备份恢复；未设置前登录一律拒绝）与站内「备份与恢复」面板（定时备份改内置定时、每天只一次、手动不占名额；恢复列出仓库最近 10 次与本地 tar 包，恢复前打回滚包）。测试 103/103、类型检查通过；本地冒烟验证了设置→登录→备份状态全流程，桩模拟验证了安装/拒绝覆盖/卸载。旧「本机备份」任务（派发 GitHub workflow 那条）请在验证新定时备份跑通后自行停用/删除。
 - 2026-12-07 19:50 `7bf9b38` — 升级弹窗已是最新时直接显示发行版号（如 v1.0.0）而不是构建 commit；有更新时最新版本显示发行版 tag。
 - 2026-12-07 19:40 `417e945` — 热升级改按发行版检查：检查接口先取 GitHub 最新发行版 tag，再按该 tag 的整棵树算 `dist-node/` 组合哈希；没有发行版时不报更新（显示“暂无发行版”）；入口探测改走本地 `/api/version`，只有用户点开「检查更新」才真正查 GitHub——小改动不再频繁报更新，发行版只能手动发。
