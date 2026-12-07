@@ -32,11 +32,11 @@ export default function MonitorRow({ monitor: m, beats, probing, onToggle, onPro
         <div className="max-w-48 truncate font-medium text-fg">{m.name}</div>
         {safeUrl ? (
           <a href={safeUrl} target="_blank" rel="noreferrer" title={m.url}
-            className="mt-0.5 max-w-48 truncate font-mono text-xs text-fg-subtle transition-colors duration-fast ease-smooth hover:text-fg">
+            className="mt-0.5 block max-w-48 truncate font-mono text-xs text-fg-subtle transition-colors duration-fast ease-smooth hover:text-fg">
             {m.url}
           </a>
         ) : (
-          <span title={m.url} className="mt-0.5 max-w-48 truncate font-mono text-xs text-fg-subtle">{m.url}</span>
+          <span title={m.url} className="mt-0.5 block max-w-48 truncate font-mono text-xs text-fg-subtle">{m.url}</span>
         )}
       </td>
       <td className="p-3 text-center"><Badge tone={badge.tone}>{badge.label}</Badge></td>
