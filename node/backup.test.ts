@@ -98,6 +98,39 @@ describe("parseBackupRepo", () => {
     expect(parseBackupRepo("https://github.com/oyz6/x.git\nmalicious")).toBe(null);
     expect(parseBackupRepo("")).toBe(null);
   });
+
+  it("简写 账号/仓库：归一化成 SSH 地址", () => {
+    expect(parseBackupRepo("yfzoyz/cronhub-ct8-backup")).toMatchObject({
+      owner: "yfzoyz",
+      name: "cronhub-ct8-backup",
+      sshUrl: "git@github.com:yfzoyz/cronhub-ct8-backup.git",
+      httpsUrl: "https://github.com/yfzoyz/cronhub-ct8-backup.git",
+    });
+    // 前后空格容忍、末尾多余的 .git 去掉
+    expect(parseBackupRepo("  oyz6/my-repo  ")).toMatchObject({
+      owner: "oyz6",
+      name: "my-repo",
+      sshUrl: "git@github.com:oyz6/my-repo.git",
+    });
+    expect(parseBackupRepo("oyz6/my-repo.git")).toMatchObject({
+      owner: "oyz6",
+      name: "my-repo",
+      sshUrl: "git@github.com:oyz6/my-repo.git",
+    });
+  });
+
+  it("非法简写被拒", () => {
+    expect(parseBackupRepo("/cronhub-ct8-backup")).toBe(null); // 空账号
+    expect(parseBackupRepo("yfzoyz/")).toBe(null); // 空仓库
+    expect(parseBackupRepo("yfzoyz/cronhub-ct8-backup/extra")).toBe(null); // 多余斜杠
+    expect(parseBackupRepo("yfzoyz/my repo")).toBe(null); // 空格
+    expect(parseBackupRepo("yfzoyz/..")).toBe(null); // .. 段
+    expect(parseBackupRepo("a..b/repo")).toBe(null); // 账号含 ..
+    expect(parseBackupRepo("yfzoyz/re..po")).toBe(null); // 仓库含 ..
+    expect(parseBackupRepo("github.com/yfzoyz/repo")).toBe(null); // 带主机头
+    expect(parseBackupRepo("yfzoyz")).toBe(null); // 只有一段
+    expect(parseBackupRepo("git@github.com:yfzoyz/repo")).toBe(null); // SSH 缺 .git 仍拒绝
+  });
 });
 
 describe("时间与时区", () => {

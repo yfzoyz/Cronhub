@@ -230,9 +230,9 @@ export default function Setup() {
             </form>
           ) : (
             <form onSubmit={submitRestore} className="space-y-4">
-              <Field label="备份仓库地址" hint="就是以前备份用的那个私库，如 git@github.com:账号/仓库.git" error={error || null}>
+              <Field label="备份仓库地址" hint="就是以前备份用的那个私库，填 账号/仓库，如 yfzoyz/cronhub-ct8-backup，也可填完整 git 地址" error={error || null}>
                 {({ id, describedBy }) => (
-                  <Input id={id} autoFocus autoComplete="off" placeholder="git@github.com:账号/仓库.git"
+                  <Input id={id} autoFocus autoComplete="off" placeholder="yfzoyz/cronhub-ct8-backup"
                     aria-describedby={describedBy} invalid={!!error}
                     value={repo} onChange={e => setRepo(e.target.value)} />
                 )}

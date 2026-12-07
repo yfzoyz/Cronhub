@@ -262,9 +262,9 @@ export default function BackupDialog({ open, onClose }: Props) {
 
         <section className="space-y-3 border-t border-border pt-4">
           <h3 className="font-medium">备份仓库</h3>
-          <Field label="仓库地址" hint="私库，如 git@github.com:账号/仓库.git；填好后点上面的“保存设置”">
+          <Field label="仓库地址" hint="填 账号/仓库，如 yfzoyz/cronhub-ct8-backup，也可填完整 git 地址；填好后点上面的“保存设置”">
             {({ id, describedBy }) => (
-              <Input id={id} autoComplete="off" placeholder="git@github.com:账号/仓库.git"
+              <Input id={id} autoComplete="off" placeholder="yfzoyz/cronhub-ct8-backup"
                 aria-describedby={describedBy} value={repo} onChange={e => setRepo(e.target.value)} />
             )}
           </Field>

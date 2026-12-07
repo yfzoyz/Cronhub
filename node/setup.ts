@@ -104,7 +104,7 @@ export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr("仓库地址格式不对，只支持 git@github.com:账号/仓库.git 或 https://github.com/账号/仓库.git", 400);
+    return jsonErr("仓库地址格式不对，填 账号/仓库（如 yfzoyz/cronhub-ct8-backup），也可填完整 git 地址", 400);
   }
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
   if (!isValidBackupBranch(branch)) return jsonErr("备份分支名格式不对", 400);
@@ -126,7 +126,7 @@ export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr("仓库地址格式不对，只支持 git@github.com:账号/仓库.git 或 https://github.com/账号/仓库.git", 400);
+    return jsonErr("仓库地址格式不对，填 账号/仓库（如 yfzoyz/cronhub-ct8-backup），也可填完整 git 地址", 400);
   }
   const fileRaw = body && typeof body.file === "string" ? body.file.trim() : "";
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";

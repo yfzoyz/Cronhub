@@ -7348,10 +7348,20 @@ function nextBackupAt(now, time, tz) {
 }
 var SSH_RE = /^git@github\.com:([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
 var HTTPS_RE = /^https:\/\/github\.com\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
+var SHORT_RE = /^([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)$/;
 function parseBackupRepo(repo) {
-  const m = SSH_RE.exec(repo.trim()) ?? HTTPS_RE.exec(repo.trim());
-  if (!m) return null;
-  const [, owner, name] = m;
+  const trimmed = repo.trim();
+  const m = SSH_RE.exec(trimmed) ?? HTTPS_RE.exec(trimmed);
+  if (m) {
+    const [, owner2, name2] = m;
+    return { owner: owner2, name: name2, sshUrl: `git@github.com:${owner2}/${name2}.git`, httpsUrl: `https://github.com/${owner2}/${name2}.git` };
+  }
+  const s = SHORT_RE.exec(trimmed);
+  if (!s) return null;
+  const [, owner, rawName] = s;
+  if (owner.includes("..") || rawName.includes("..")) return null;
+  const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
+  if (!name) return null;
   return { owner, name, sshUrl: `git@github.com:${owner}/${name}.git`, httpsUrl: `https://github.com/${owner}/${name}.git` };
 }
 function defaultKeyRunner(file, args) {
@@ -8021,7 +8031,7 @@ async function handleSetupBackups(req, deps) {
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u53EA\u652F\u6301 git@github.com:\u8D26\u53F7/\u4ED3\u5E93.git \u6216 https://github.com/\u8D26\u53F7/\u4ED3\u5E93.git", 400);
+    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF08\u5982 yfzoyz/cronhub-ct8-backup\uFF09\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
   }
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
   if (!isValidBackupBranch(branch)) return jsonErr3("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9", 400);
@@ -8042,7 +8052,7 @@ async function handleSetupRestore(req, deps) {
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u53EA\u652F\u6301 git@github.com:\u8D26\u53F7/\u4ED3\u5E93.git \u6216 https://github.com/\u8D26\u53F7/\u4ED3\u5E93.git", 400);
+    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF08\u5982 yfzoyz/cronhub-ct8-backup\uFF09\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
   }
   const fileRaw = body && typeof body.file === "string" ? body.file.trim() : "";
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";

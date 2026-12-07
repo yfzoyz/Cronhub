@@ -199,12 +199,24 @@ export type ParsedRepo = { owner: string; name: string; sshUrl: string; httpsUrl
 
 const SSH_RE = /^git@github\.com:([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
 const HTTPS_RE = /^https:\/\/github\.com\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
+const SHORT_RE = /^([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)$/;
 
-/** 只允许 github.com 上的私库/公开库两种写法，其他一律拒绝（防 SSRF 与命令注入） */
+/** 仓库地址三种写法，都只认 github.com，其他一律拒绝（防 SSRF 与命令注入）：
+ * 简写 账号/仓库（内部归一化成 SSH 地址，末尾多余的 .git 去掉）、完整 SSH、
+ * 完整 HTTPS。简写不带主机头，所以只含 :// 或 @ 的都不会误进简写。 */
 export function parseBackupRepo(repo: string): ParsedRepo | null {
-  const m = SSH_RE.exec(repo.trim()) ?? HTTPS_RE.exec(repo.trim());
-  if (!m) return null;
-  const [, owner, name] = m as unknown as [string, string, string];
+  const trimmed = repo.trim();
+  const m = SSH_RE.exec(trimmed) ?? HTTPS_RE.exec(trimmed);
+  if (m) {
+    const [, owner, name] = m as unknown as [string, string, string];
+    return { owner, name, sshUrl: `git@github.com:${owner}/${name}.git`, httpsUrl: `https://github.com/${owner}/${name}.git` };
+  }
+  const s = SHORT_RE.exec(trimmed);
+  if (!s) return null;
+  const [, owner, rawName] = s as unknown as [string, string, string];
+  if (owner.includes("..") || rawName.includes("..")) return null;
+  const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
+  if (!name) return null;
   return { owner, name, sshUrl: `git@github.com:${owner}/${name}.git`, httpsUrl: `https://github.com/${owner}/${name}.git` };
 }
 

@@ -1,0 +1,1 @@
+import{r as i}from"./index-7rreZ-rE.js";function n(t,e,r=!0){const u=i.useRef(t);u.current=t,i.useEffect(()=>{if(!r)return;const s=setInterval(()=>{document.visibilityState==="visible"&&u.current()},e);return()=>clearInterval(s)},[e,r])}export{n as u};
