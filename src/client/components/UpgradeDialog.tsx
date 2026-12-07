@@ -9,6 +9,7 @@ type CheckData = {
   current: string;
   latest: string;
   updateAvailable: boolean;
+  note?: string;
   error?: string;
 };
 type ApplyData = { upgrading: boolean; backupDir: string; current: string };
@@ -22,16 +23,18 @@ type Status =
   | "failed"
   | "checkfailed";
 
-const short = (s: string) => (s === "dev" ? "dev（本地构建）" : s.slice(0, 7));
+// commit 显示前 7 位；发行版 tag（如 v1.0.0）短，直接全显示
+const short = (s: string) => (s === "dev" ? "dev（本地构建）" : s.length <= 12 ? s : s.slice(0, 7));
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 // 升级后等新进程起来：每 3 秒问一次版本，最多等 120 秒
 const POLL_MS = 3_000;
 const POLL_MAX = 40;
 
 /**
- * 检查更新（仅 Node 版有入口，CF 版没有 /api/upgrade/check，菜单里不显示）。
- * 打开即自动检查；有新版本时一键升级，后台跑 oneclick.sh upgrade，
- * 轮询 /api/upgrade/check 直到显示无更新（按 dist-node 目录内容哈希判断）。
+ * 检查更新（仅 Node 版有入口，CF 版没有 /api/version，菜单里不显示）。
+ * 打开即自动检查（这是用户手动点的，不算自动触发）；只按 GitHub 发行版
+ * 检查，小修小改不触发更新。有新版本时一键升级，后台跑 oneclick.sh upgrade，
+ * 轮询 /api/upgrade/check 直到显示无更新（按发行版 tag 的 dist-node 目录内容哈希判断）。
  */
 export default function UpgradeDialog({ open, onClose }: Props) {
   const [status, setStatus] = useState<Status>("checking");
@@ -129,15 +132,16 @@ export default function UpgradeDialog({ open, onClose }: Props) {
       {status === "checking" && <p className="text-sm text-fg-muted">正在检查新版本…</p>}
       {status === "uptodate" && check && (
         <div className="space-y-1 text-sm">
-          <p>当前已是最新版本。</p>
+          {check.note ? <p>{check.note}，请等待发布新版本。</p> : <p>当前已是最新版本。</p>}
           <p className="text-fg-muted">当前版本：<code>{short(check.current)}</code></p>
+          {check.latest && <p className="text-fg-muted">最新发行版：<code>{short(check.latest)}</code></p>}
         </div>
       )}
       {status === "available" && check && (
         <div className="space-y-1 text-sm">
           <p>发现新版本，可以升级。</p>
           <p className="text-fg-muted">当前版本：<code>{short(check.current)}</code></p>
-          <p className="text-fg-muted">最新版本：<code>{short(check.latest)}</code></p>
+          <p className="text-fg-muted">最新发行版：<code>{short(check.latest)}</code></p>
           <p className="text-fg-muted">升级会先备份当前站点目录，再后台更新并重启；数据与配置不会动。</p>
         </div>
       )}
@@ -149,7 +153,7 @@ export default function UpgradeDialog({ open, onClose }: Props) {
       )}
       {status === "done" && check && (
         <div className="space-y-1 text-sm">
-          <p className="text-success">升级完成，当前已是最新版本 <code>{short(check.latest)}</code>。</p>
+          <p className="text-success">升级完成，当前已是最新发行版 <code>{short(check.latest)}</code>。</p>
           {backupDir && <p className="text-fg-muted">旧版本备份在：<code className="break-all">{backupDir}</code></p>}
         </div>
       )}

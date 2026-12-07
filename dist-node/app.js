@@ -7007,8 +7007,8 @@ var import_node_child_process = require("node:child_process");
 var import_node_crypto = require("node:crypto");
 var SHA_RE = /^[0-9a-f]{7,40}$/;
 var GITHUB_BRANCH = "serv00-ct8";
-var GITHUB_COMMITS_URL = `https://api.github.com/repos/yfzoyz/Cronhub/commits/${GITHUB_BRANCH}`;
-var GITHUB_TREES_URL = `https://api.github.com/repos/yfzoyz/Cronhub/git/trees/${GITHUB_BRANCH}?recursive=1`;
+var GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
+var treesUrl = (ref) => `https://api.github.com/repos/yfzoyz/Cronhub/git/trees/${encodeURIComponent(ref)}?recursive=1`;
 var DIST_NODE_PREFIX = "dist-node/";
 var EXCLUDED_FROM_HASH = "dist-node/version.json";
 function isValidSha(s) {
@@ -7074,18 +7074,19 @@ function readVersion(appDir2) {
     return { commit: "dev", builtAt: null };
   }
 }
-async function fetchLatestCommit(fetchFn = fetch) {
-  const res = await fetchFn(GITHUB_COMMITS_URL, {
+async function fetchLatestRelease(fetchFn = fetch) {
+  const res = await fetchFn(GITHUB_RELEASES_LATEST_URL, {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(1e4)
   });
+  if (res.status === 404) return null;
   if (!res.ok) throw new Error(`GitHub API ${res.status}`);
   const data = await res.json();
-  if (typeof data.sha !== "string" || !isValidSha(data.sha)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
-  return data.sha;
+  if (typeof data.tag_name !== "string" || !data.tag_name) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
+  return { tag: data.tag_name };
 }
-async function fetchRemoteDirHash(fetchFn = fetch) {
-  const res = await fetchFn(GITHUB_TREES_URL, {
+async function fetchRemoteDirHash(fetchFn = fetch, ref = GITHUB_BRANCH) {
+  const res = await fetchFn(treesUrl(ref), {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(1e4)
   });
@@ -7113,15 +7114,21 @@ async function handleUpgradeCheck(req, deps) {
   if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
   const current = readVersion(deps.appDir).commit;
   try {
-    const [latest, remoteHash] = await Promise.all([
-      // 最新 commit 只做展示，取失败不影响更新判断
-      fetchLatestCommit(deps.fetchFn).catch(() => ""),
-      fetchRemoteDirHash(deps.fetchFn)
-    ]);
+    const release = await fetchLatestRelease(deps.fetchFn);
+    if (!release) {
+      return jsonOk({
+        supported: true,
+        current,
+        latest: "",
+        updateAvailable: false,
+        note: "\u6682\u65E0\u53D1\u884C\u7248"
+      });
+    }
+    const remoteHash = await fetchRemoteDirHash(deps.fetchFn, release.tag);
     return jsonOk({
       supported: true,
       current,
-      latest,
+      latest: release.tag,
       updateAvailable: hasContentUpdate(readLocalDirHash(deps.appDir), remoteHash)
     });
   } catch (e) {

@@ -15,8 +15,9 @@
 # ============================================================
 set -u
 # 自更新防护：本脚本在 ~/cronhub-src 内运行时，下面的 git reset 会改写正在
-# 执行的文件，bash 按字节偏移续读会错跳段落；先复制到 /tmp 再执行
-if [ "${ONECLICK_REEXEC:-}" != "1" ]; then
+# 执行的文件，bash 按字节偏移续读会错跳段落；先复制到 /tmp 再执行。
+# 只在最初一次调用时触发（ONECLICK_REEXEC 为空）；=1/=2 时不再重复拷。
+if [ -z "${ONECLICK_REEXEC:-}" ]; then
   case "$0" in
     */cronhub-src/*)
       cp "$0" /tmp/oneclick-run.sh && ONECLICK_REEXEC=1 exec bash /tmp/oneclick-run.sh "$@" ;;
@@ -26,6 +27,8 @@ DOMAIN="${DOMAIN:-$USER.ct8.pl}"
 REPO="${REPO:-https://github.com/yfzoyz/Cronhub.git}"
 BRANCH="${BRANCH:-serv00-ct8}"
 BACKUP_REPO="${BACKUP_REPO:-}"
+# 原始参数（下面的模式解析会 shift，二次重执行时用这份原样传递）
+ARGS=("$@")
 # 安装/升级模式（无参数 = auto，旧行为：有则升级、无则安装）
 MODE="${1:-auto}"
 case "$MODE" in
@@ -45,6 +48,13 @@ else
   git clone --depth 1 --branch "$BRANCH" "$REPO" "$SRC"
 fi
 [ -f "$SRC/dist-node/app.js" ] || { echo "分支里没有 dist-node/app.js，请先在本地跑 npm run build:node 并提交"; exit 1; }
+# 第二重重执行：git pull 可能更新了本脚本；若 $SRC 里是新版，用新版重执行一次，
+# 确保部署步骤永远是拉取后的最新版（否则 version.json 这类新步骤会被旧脚本漏掉，
+# 线上 2026-12-07 的升级就因此漏拷了 version.json）。
+# 重执行最多两次，不会循环；pull 失败时 $SRC 内容不变，比较相同，不重执行。
+if [ "${ONECLICK_REEXEC:-}" = "1" ] && [ -f "$SRC/oneclick.sh" ] && ! cmp -s "$SRC/oneclick.sh" "$0"; then
+  cp "$SRC/oneclick.sh" /tmp/oneclick-run.sh && ONECLICK_REEXEC=2 exec bash /tmp/oneclick-run.sh "${ARGS[@]}"
+fi
 
 # --- 1. 选带 node:sqlite 的 node ---
 NODE=""

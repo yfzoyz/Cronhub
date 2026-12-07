@@ -1,15 +1,14 @@
 // 热升级（仅 Node 版）：版本检查与一键升级。
-// 版本比较按内容不按 commit：快照推送每次都会产生新的远端 commit，
-// 即使内容没变，拿 commit 比会对刚升完级的站误报“有更新”；只比一个
-// app.js 也会误判——只改前端时 app.js 不变，会漏报有更新。所以是否
-// 有更新看整个 dist-node/ 目录的内容哈希：远端用 git/trees API 取整
-// 棵树，本地遍历站点目录，两边都按 "path blob-sha" 行清单（按 path
-// 排序）算一个组合哈希；version.json 每次构建的 builtAt 都不同，排
-// 除在外；commit 只做展示。
+// 只按发行版检查，不跟分支的每次推送：只有发布了 GitHub Release 才算
+// 新版本，小修小改不触发更新。流程：先调 Releases API 取最新发行版
+// 的 tag，没有发行版时直接返回无更新（带说明，不是错误）；有 tag 后
+// 用 git/trees API 取该 tag 的整棵树，按 "path blob-sha" 行清单算
+// dist-node/ 的组合哈希（version.json 每次构建的 builtAt 都不同，排
+// 除在外），与本地站点目录的哈希比对；commit 与 tag 只做展示。
+// 检查只在用户点开「检查更新」弹窗时触发；菜单入口是否显示靠本地的
+// GET /api/version 探测，不连 GitHub。
 // 接口只挂在 node/server.ts，不进 src/server——CF Workers 版无法自我
-// 升级；前端靠 GET /api/upgrade/check 是否 200 来探测能力，CF 版没有
-// 这个接口（404）即不显示入口。
-// 升级不碰用户数据与配置：oneclick.sh upgrade 只换 app.js/public/
+// 升级；升级不碰用户数据与配置：oneclick.sh upgrade 只换 app.js/public/
 // version.json，不覆盖 config.json 与 cronhub.db。
 import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -18,13 +17,15 @@ import { createHash } from "node:crypto";
 
 export type VersionInfo = { commit: string; builtAt: string | null };
 export type CheckResult =
-  | { supported: true; current: string; latest: string; updateAvailable: boolean }
+  | { supported: true; current: string; latest: string; updateAvailable: boolean; note?: string }
   | { supported: true; error: string };
 
 const SHA_RE = /^[0-9a-f]{7,40}$/;
 export const GITHUB_BRANCH = "serv00-ct8";
-export const GITHUB_COMMITS_URL = `https://api.github.com/repos/yfzoyz/Cronhub/commits/${GITHUB_BRANCH}`;
-export const GITHUB_TREES_URL = `https://api.github.com/repos/yfzoyz/Cronhub/git/trees/${GITHUB_BRANCH}?recursive=1`;
+export const GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
+/** git/trees API 地址（ref 可以是分支名或发行版 tag）。 */
+export const treesUrl = (ref: string): string =>
+  `https://api.github.com/repos/yfzoyz/Cronhub/git/trees/${encodeURIComponent(ref)}?recursive=1`;
 /** dist-node 在远端树里的目录前缀；本地站点目录就是 dist-node 的内容本身。 */
 export const DIST_NODE_PREFIX = "dist-node/";
 /** 每次构建都会变（builtAt），不参与内容比较。 */
@@ -114,23 +115,25 @@ export function readVersion(appDir: string): VersionInfo {
   }
 }
 
-/** 取 serv00-ct8 分支最新 commit SHA（仅展示用，不决定是否有更新）。 */
-export async function fetchLatestCommit(fetchFn: typeof fetch = fetch): Promise<string> {
-  const res = await fetchFn(GITHUB_COMMITS_URL, {
+/** 取最新发行版的 tag；仓库还没有任何发行版时返回 null（404 不是错误）。
+ * 只有正式发布的版本才算更新，小修小改的推送不触发。 */
+export async function fetchLatestRelease(fetchFn: typeof fetch = fetch): Promise<{ tag: string } | null> {
+  const res = await fetchFn(GITHUB_RELEASES_LATEST_URL, {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(10_000),
   });
+  if (res.status === 404) return null;
   if (!res.ok) throw new Error(`GitHub API ${res.status}`);
-  const data = (await res.json()) as { sha?: unknown };
-  if (typeof data.sha !== "string" || !isValidSha(data.sha)) throw new Error("GitHub 返回异常");
-  return data.sha;
+  const data = (await res.json()) as { tag_name?: unknown };
+  if (typeof data.tag_name !== "string" || !data.tag_name) throw new Error("GitHub 返回异常");
+  return { tag: data.tag_name };
 }
 
-/** 取 serv00-ct8 分支上 dist-node/ 的组合哈希（决定是否有更新）。
+/** 取指定 ref（发行版 tag，默认分支）上 dist-node/ 的组合哈希（决定是否有更新）。
  * 用 git/trees API 一次拿到整棵树，只取 blob 类型的 dist-node/ 文件，
  * 排除每次构建都变的 version.json；树被截断时直接抛错，不拿半棵树比较。 */
-export async function fetchRemoteDirHash(fetchFn: typeof fetch = fetch): Promise<string> {
-  const res = await fetchFn(GITHUB_TREES_URL, {
+export async function fetchRemoteDirHash(fetchFn: typeof fetch = fetch, ref: string = GITHUB_BRANCH): Promise<string> {
+  const res = await fetchFn(treesUrl(ref), {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(10_000),
   });
@@ -178,15 +181,22 @@ export async function handleUpgradeCheck(req: Request, deps: UpgradeDeps): Promi
   if (!(await deps.isAdmin(req))) return jsonErr("未登录", 401);
   const current = readVersion(deps.appDir).commit;
   try {
-    const [latest, remoteHash] = await Promise.all([
-      // 最新 commit 只做展示，取失败不影响更新判断
-      fetchLatestCommit(deps.fetchFn).catch(() => ""),
-      fetchRemoteDirHash(deps.fetchFn),
-    ]);
+    const release = await fetchLatestRelease(deps.fetchFn);
+    if (!release) {
+      // 还没有任何发行版：不算有更新，也不算错误，前端显示提示即可
+      return jsonOk({
+        supported: true,
+        current,
+        latest: "",
+        updateAvailable: false,
+        note: "暂无发行版",
+      } satisfies CheckResult);
+    }
+    const remoteHash = await fetchRemoteDirHash(deps.fetchFn, release.tag);
     return jsonOk({
       supported: true,
       current,
-      latest,
+      latest: release.tag,
       updateAvailable: hasContentUpdate(readLocalDirHash(deps.appDir), remoteHash),
     } satisfies CheckResult);
   } catch (e) {

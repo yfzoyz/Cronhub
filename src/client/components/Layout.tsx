@@ -74,8 +74,9 @@ export default function Layout() {
   const [notifyOpen, setNotifyOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
-  // 热升级入口只在 Node 版显示：CF 版没有 /api/upgrade/check（404），
-  // 这里用原生 fetch 探测——不用 api.ts 的 get，404/401 时它会抛错或跳登录页。
+  // 热升级入口只在 Node 版显示：CF 版没有 /api/version（404）。
+  // 这里只调本地接口探测，不连 GitHub——只有用户点开「检查更新」
+  // 弹窗时才真正去查 GitHub 发行版；不用 api.ts 的 get，404/401 时它会抛错或跳登录页。
   const [upgradeSupported, setUpgradeSupported] = useState(false);
   const drawerRef = useRef<HTMLDialogElement>(null);
 
@@ -83,10 +84,10 @@ export default function Layout() {
     let alive = true;
     (async () => {
       try {
-        const res = await fetch("/api/upgrade/check", { signal: AbortSignal.timeout(5_000) });
+        const res = await fetch("/api/version", { signal: AbortSignal.timeout(5_000) });
         if (!res.ok) return;
-        const j = (await res.json().catch(() => null)) as { ok?: boolean; data?: { supported?: boolean } } | null;
-        if (alive && j?.ok && j.data?.supported) setUpgradeSupported(true);
+        const j = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+        if (alive && j?.ok) setUpgradeSupported(true);
       } catch {
         /* 无此接口或网络异常：不显示入口 */
       }

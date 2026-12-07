@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   combineDirHash,
-  fetchLatestCommit,
+  fetchLatestRelease,
   fetchRemoteDirHash,
   gitBlobSha,
   handleUpgradeApply,
@@ -132,18 +132,22 @@ describe("readVersion", () => {
   });
 });
 
-describe("fetchLatestCommit", () => {
-  it("解析 GitHub commits API 的 sha", async () => {
-    const sha = "c".repeat(40);
-    const fakeFetch = vi.fn(async () => new Response(JSON.stringify({ sha }), { status: 200 }));
-    await expect(fetchLatestCommit(fakeFetch as unknown as typeof fetch)).resolves.toBe(sha);
+describe("fetchLatestRelease", () => {
+  it("解析 GitHub releases/latest 的 tag_name", async () => {
+    const fakeFetch = vi.fn(async () => new Response(JSON.stringify({ tag_name: "v1.0.0" }), { status: 200 }));
+    await expect(fetchLatestRelease(fakeFetch as unknown as typeof fetch)).resolves.toEqual({ tag: "v1.0.0" });
+  });
+
+  it("没有任何发行版（404）时返回 null，不是错误", async () => {
+    const notFound = vi.fn(async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 }));
+    await expect(fetchLatestRelease(notFound as unknown as typeof fetch)).resolves.toBe(null);
   });
 
   it("API 失败或返回异常时抛错", async () => {
     const bad = vi.fn(async () => new Response("nope", { status: 500 }));
-    await expect(fetchLatestCommit(bad as unknown as typeof fetch)).rejects.toThrow();
-    const noSha = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
-    await expect(fetchLatestCommit(noSha as unknown as typeof fetch)).rejects.toThrow();
+    await expect(fetchLatestRelease(bad as unknown as typeof fetch)).rejects.toThrow();
+    const noTag = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    await expect(fetchLatestRelease(noTag as unknown as typeof fetch)).rejects.toThrow();
   });
 });
 
@@ -169,6 +173,16 @@ describe("fetchRemoteDirHash", () => {
     await expect(fetchRemoteDirHash(fakeFetch as unknown as typeof fetch)).resolves.toBe(expected);
   });
 
+  it("按传入的 ref（发行版 tag）取树", async () => {
+    let seenUrl = "";
+    const fakeFetch = vi.fn(async (url: string) => {
+      seenUrl = url;
+      return new Response(JSON.stringify(treeBody), { status: 200 });
+    });
+    await fetchRemoteDirHash(fakeFetch as unknown as typeof fetch, "v1.0.0");
+    expect(seenUrl).toContain("git/trees/v1.0.0");
+  });
+
   it("API 失败 / 树被截断 / 树缺失 / 没有 dist-node 文件时抛错", async () => {
     const bad = vi.fn(async () => new Response("nope", { status: 500 }));
     await expect(fetchRemoteDirHash(bad as unknown as typeof fetch)).rejects.toThrow();
@@ -192,7 +206,7 @@ describe("handleVersion / handleUpgradeCheck", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("check：按 dist-node 整目录哈希判断，相同内容即使 commit 不同也不提示更新", async () => {
+  it("check：只按发行版判断——有发行版且内容不同才提示更新", async () => {
     const home = tmpHome();
     const appDir = makeAppDir(home, "a".repeat(40));
     const localHash = readLocalDirHash(appDir) as string;
@@ -204,35 +218,92 @@ describe("handleVersion / handleUpgradeCheck", () => {
       ],
       truncated: false,
     });
-    // 远端 dist-node 内容与本地一致，但远端 commit 不同 → 不提示更新
-    const stub = (commitSha: string, tree: unknown) =>
-      vi.fn(async (url: string) =>
-        new Response(JSON.stringify(String(url).includes("git/trees") ? tree : { sha: commitSha }), { status: 200 }));
-    const sameTree = remoteTree(gitBlobSha(Buffer.from("// fake app\n")), gitBlobSha(Buffer.from("<html/>\n")));
     expect(combineDirHash([
       { path: "dist-node/app.js", sha: gitBlobSha(Buffer.from("// fake app\n")) },
       { path: "dist-node/public/index.html", sha: gitBlobSha(Buffer.from("<html/>\n")) },
     ])).toBe(localHash);
+    // 按 URL 分流的桩：releases/latest 返回 tag，git/trees 返回树
+    const stub = (tree: unknown, releaseStatus = 200, treeStatus = 200) =>
+      vi.fn(async (url: string) => {
+        if (String(url).includes("releases/latest")) {
+          return new Response(JSON.stringify({ tag_name: "v1.0.0" }), { status: releaseStatus });
+        }
+        return new Response(JSON.stringify(tree), { status: treeStatus });
+      });
+    const sameTree = remoteTree(gitBlobSha(Buffer.from("// fake app\n")), gitBlobSha(Buffer.from("<html/>\n")));
+    // 发行版内容与本地一致 → 无更新，最新版本显示 tag
     const r1 = await handleUpgradeCheck(
       new Request("http://x/api/upgrade/check"),
-      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), sameTree) as unknown as typeof fetch }),
+      makeDeps(home, appDir, { fetchFn: stub(sameTree) as unknown as typeof fetch }),
     );
     const d1 = (await body(r1)).data as Record<string, unknown>;
-    expect(d1).toMatchObject({ supported: true, current: "a".repeat(40), latest: "b".repeat(40), updateAvailable: false });
+    expect(d1).toMatchObject({ supported: true, current: "a".repeat(40), latest: "v1.0.0", updateAvailable: false });
     // 只改前端文件（app.js 不变）→ 提示更新
     const frontOnly = remoteTree(gitBlobSha(Buffer.from("// fake app\n")), gitBlobSha(Buffer.from("<html>new</html>\n")));
     const r2 = await handleUpgradeCheck(
       new Request("http://x/api/upgrade/check"),
-      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), frontOnly) as unknown as typeof fetch }),
+      makeDeps(home, appDir, { fetchFn: stub(frontOnly) as unknown as typeof fetch }),
     );
-    expect(((await body(r2)).data as Record<string, unknown>).updateAvailable).toBe(true);
-    // 只改 version.json（builtAt）→ 不提示更新
-    const versionOnly = remoteTree(gitBlobSha(Buffer.from("// fake app\n")), gitBlobSha(Buffer.from("<html/>\n")), "0".repeat(40));
-    const r3 = await handleUpgradeCheck(
+    const d2 = (await body(r2)).data as Record<string, unknown>;
+    expect(d2).toMatchObject({ latest: "v1.0.0", updateAvailable: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("check：没有任何发行版时无更新且带说明，不是错误", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const notFound = vi.fn(async (url: string) => {
+      if (String(url).includes("releases/latest")) {
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ tree: [], truncated: false }), { status: 200 });
+    });
+    const r = await handleUpgradeCheck(
       new Request("http://x/api/upgrade/check"),
-      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), versionOnly) as unknown as typeof fetch }),
+      makeDeps(home, appDir, { fetchFn: notFound as unknown as typeof fetch }),
     );
-    expect(((await body(r3)).data as Record<string, unknown>).updateAvailable).toBe(false);
+    expect(r.status).toBe(200);
+    const d = (await body(r)).data as Record<string, unknown>;
+    expect(d).toMatchObject({ supported: true, updateAvailable: false, latest: "" });
+    expect(typeof d.note).toBe("string");
+    expect(d.error).toBeUndefined();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("check：releases API 失败或 tag 的树 API 失败时返回 error", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const treeBody = {
+      tree: [
+        { path: "dist-node/app.js", sha: "a".repeat(40), type: "blob" },
+        { path: "dist-node/public/index.html", sha: "b".repeat(40), type: "blob" },
+      ],
+      truncated: false,
+    };
+    // releases 500
+    const relFail = vi.fn(async (url: string) => {
+      if (String(url).includes("releases/latest")) {
+        return new Response("nope", { status: 500 });
+      }
+      return new Response(JSON.stringify(treeBody), { status: 200 });
+    });
+    const r1 = await handleUpgradeCheck(
+      new Request("http://x/api/upgrade/check"),
+      makeDeps(home, appDir, { fetchFn: relFail as unknown as typeof fetch }),
+    );
+    expect(typeof ((await body(r1)).data as Record<string, unknown>).error).toBe("string");
+    // 有发行版，但 tag 的树 500
+    const treeFail = vi.fn(async (url: string) => {
+      if (String(url).includes("releases/latest")) {
+        return new Response(JSON.stringify({ tag_name: "v1.0.0" }), { status: 200 });
+      }
+      return new Response("nope", { status: 500 });
+    });
+    const r2 = await handleUpgradeCheck(
+      new Request("http://x/api/upgrade/check"),
+      makeDeps(home, appDir, { fetchFn: treeFail as unknown as typeof fetch }),
+    );
+    expect(typeof ((await body(r2)).data as Record<string, unknown>).error).toBe("string");
     rmSync(home, { recursive: true, force: true });
   });
 
