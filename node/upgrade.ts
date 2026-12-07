@@ -13,7 +13,7 @@
 // 注意：升级不再调 oneclick.sh（oneclick 只做全新安装）；升级步骤
 // 由 buildUpgradeCommand 拼装（git 拉取分支 + 拷文件 + devil 重启），
 // 测试覆盖命令内容。
-import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -159,6 +159,61 @@ export function readUpgradeProgress(home: string): UpgradeProgress {
   } catch {
     return { ...idle, status: "failed", error: "进度文件损坏，无法读取", backupDir };
   }
+}
+
+/** 升级成功自动删旧备份：只删进度为 done 且完成超过宽限期的备份目录。
+ * 失败/进行中的备份保留备查；没有 progress.json 的目录（如手动备份）不动。
+ * 宽限期默认 10 分钟，与进度 stale 判定一致——前端 180 秒轮询窗口内绝
+ * 不会删，网络抖动也不会让已完成的升级误报失败。返回删掉的目录。 */
+export const UPGRADE_BACKUP_CLEANUP_GRACE_MS = 10 * 60 * 1000;
+/** 新进程定期清理的间隔。 */
+export const UPGRADE_BACKUP_CLEANUP_INTERVAL_MS = 60_000;
+
+export function cleanupSuccessfulUpgradeBackups(
+  home: string,
+  now: number = Date.now(),
+  graceMs: number = UPGRADE_BACKUP_CLEANUP_GRACE_MS,
+): string[] {
+  const base = join(home, "cronhub-upgrade-backup");
+  let names: string[];
+  try {
+    names = readdirSync(base);
+  } catch {
+    return [];
+  }
+  const deleted: string[] = [];
+  for (const name of names) {
+    const dir = join(base, name);
+    try {
+      if (!statSync(dir).isDirectory()) continue;
+      const file = join(dir, "progress.json");
+      if (!existsSync(file)) continue;
+      const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+      if (raw.status !== "done") continue; // 失败/进行中保留备查
+      const updatedAt = typeof raw.updatedAt === "string" ? Date.parse(raw.updatedAt) : NaN;
+      if (Number.isNaN(updatedAt) || now - updatedAt < graceMs) continue;
+      rmSync(dir, { recursive: true, force: true });
+      deleted.push(dir);
+    } catch {
+      continue; // 单个目录读/删失败不拖垮整轮清理
+    }
+  }
+  return deleted;
+}
+
+/** 启动定期清理（由升级后的新进程负责删，升级脚本本身不管删）：
+ * 新进程起来后每分钟扫一次，把已完成超过宽限期的升级备份删掉；失败的
+ * 保留。unref，不阻止进程退出；只在 node/server.ts 启动时调一次。 */
+export function startUpgradeBackupCleanup(home: string): void {
+  const run = () => {
+    try {
+      cleanupSuccessfulUpgradeBackups(home);
+    } catch {
+      /* 清理失败不影响主服务 */
+    }
+  };
+  run();
+  setInterval(run, UPGRADE_BACKUP_CLEANUP_INTERVAL_MS).unref();
 }
 
 export function isValidSha(s: string): boolean {
@@ -402,7 +457,10 @@ export async function handleUpgradeProgress(req: Request, deps: UpgradeDeps): Pr
  * app.js、version.json、public/、src/schema.sql 到站点目录 → 权限
  * → devil www restart → 验证首页 200。只换程序文件，不碰 config.json 与 cronhub.db。
  * 传了 progressFile 时，关键步骤前后往进度文件写状态（见 progress()/fail()），
- * 服务重启后新进程照样能读到；不传时保持原来的纯命令。
+ * 服务重启后新进程照样能读到；不传时保持原来的纯命令。任一步骤失败时
+ * fail() 先自动回退（备份里的程序文件拷回 + 重启服务）再写 failed 进度；
+ * 成功后备份目录不由脚本删，改由新进程定期清理（见
+ * cleanupSuccessfulUpgradeBackups），失败的备份保留备查。
  */
 export function buildUpgradeCommand(deps: UpgradeDeps, progressFile?: string): string {
   const srcDir = join(deps.home, "cronhub-src");
@@ -411,12 +469,20 @@ export function buildUpgradeCommand(deps: UpgradeDeps, progressFile?: string): s
   const lines: string[] = ["set -e"];
   // progress <已完成步数> <running|done|failed> <当前步骤名> <错误文本>：
   // 错误文本只用固定文案（无引号/反斜杠/换行），printf 直接写 JSON 是安全的。
+  // rollback()：任一步骤失败时自动回退——把备份里的程序文件（app.js、
+  // version.json、public/、src/schema.sql）拷回站点目录，删 -wal/-shm 后
+  // 重启服务，再写 failed 进度。数据库文件本身不覆盖（升级脚本从不写库，
+  // 回退拷库会丢掉升级窗口内写入的心跳/任务数据；新代码的迁移都是追加式，
+  // 旧代码跑在已迁移的库上没问题），与面板原有的手动回滚口径一致。
   if (progressFile) {
     lines.push(
       `PROGRESS_FILE="${progressFile}"`,
       `VERIFY_URL="${verifyUrl}"`,
+      `APP_DIR="${deps.appDir}"`,
+      `BACKUP_DIR="$(dirname "$PROGRESS_FILE")"`,
       `progress() { local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{"status":"%s","stepIndex":%s,"totalSteps":6,"step":"%s","error":"%s","updatedAt":"%s"}\\n' "$2" "$1" "$3" "$4" "$now" > "$PROGRESS_FILE.tmp" && mv "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" || true; }`,
-      `fail() { progress "$1" failed "$2" "$3" || true; exit 1; }`,
+      `rollback() { local ok=1; cp "$BACKUP_DIR/app.js" "$APP_DIR/app.js" 2>/dev/null || ok=0; cp "$BACKUP_DIR/version.json" "$APP_DIR/version.json" 2>/dev/null || true; rm -rf "$APP_DIR/public" 2>/dev/null || true; cp -r "$BACKUP_DIR/public" "$APP_DIR/public" 2>/dev/null || ok=0; cp "$BACKUP_DIR/src/schema.sql" "$APP_DIR/src/schema.sql" 2>/dev/null || true; chmod -R a+rX "$APP_DIR/public" 2>/dev/null || true; chmod 644 "$APP_DIR/app.js" "$APP_DIR/version.json" 2>/dev/null || true; rm -f "$APP_DIR/cronhub.db-wal" "$APP_DIR/cronhub.db-shm" 2>/dev/null || true; if [ "$ok" = "1" ] && devil www restart "${deps.domain}" 2>/dev/null; then progress "$1" failed "$2" "$3（已自动回退到升级前版本）" || true; else progress "$1" failed "$2" "$3（自动回退失败，请按备份手动恢复）" || true; fi; }`,
+      `fail() { rollback "$1" "$2" "$3"; exit 1; }`,
     );
   }
   // 有进度文件时在关键步骤前后打点；没有时不产生空行（保持旧命令原样）。

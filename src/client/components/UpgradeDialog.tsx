@@ -179,7 +179,7 @@ export default function UpgradeDialog({ open, onClose }: Props) {
           <p>发现新版本，可以升级。</p>
           <p className="text-fg-muted">当前版本：<code>{short(check.current)}</code></p>
           <p className="text-fg-muted">最新发行版：<code>{short(check.latest)}</code></p>
-          <p className="text-fg-muted">升级会先备份当前站点目录，再后台更新并重启；数据与配置不会动。</p>
+          <p className="text-fg-muted">升级会先备份当前站点目录，再后台更新并重启；数据与配置不会动；失败时自动回退到升级前版本，成功后备份自动删除。</p>
         </div>
       )}
       {status === "upgrading" && (
@@ -225,7 +225,7 @@ export default function UpgradeDialog({ open, onClose }: Props) {
           ) : check.latest ? (
             <p className="text-fg-muted">当前已是最新发行版 <code>{short(check.latest)}</code>。</p>
           ) : null}
-          {backupDir && <p className="text-fg-muted">旧版本备份在：<code className="break-all">{backupDir}</code></p>}
+          {backupDir && <p className="text-fg-muted">旧版本备份在：<code className="break-all">{backupDir}</code>，升级成功后将自动删除。</p>}
         </div>
       )}
       {status === "checkfailed" && (
@@ -236,11 +236,11 @@ export default function UpgradeDialog({ open, onClose }: Props) {
       )}
       {status === "failed" && (
         <div className="space-y-1 text-sm">
-          <p>升级没有在预期时间内完成。{failReason}</p>
+          <p>升级失败。{failReason}</p>
           {backupDir && (
             <p className="text-fg-muted">
-              回滚方法：把 <code className="break-all">{backupDir}</code> 里的 app.js、public、version.json
-              拷回站点目录，删 cronhub.db-wal / cronhub.db-shm 后执行{" "}
+              备份保留在：<code className="break-all">{backupDir}</code>。如自动回退失败，可按此目录手动恢复：
+              拷回 app.js、public、version.json，删 cronhub.db-wal / cronhub.db-shm 后执行{" "}
               <code>devil www restart &lt;域名&gt;</code>。
             </p>
           )}

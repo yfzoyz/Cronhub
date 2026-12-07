@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildUpgradeCommand,
+  cleanupSuccessfulUpgradeBackups,
   combineDirHash,
   fetchLatestRelease,
   fetchReleaseTags,
@@ -24,6 +25,7 @@ import {
   readUpgradeProgress,
   readVersion,
   resolveCurrentDisplayVersion,
+  UPGRADE_BACKUP_CLEANUP_GRACE_MS,
   UPGRADE_PROGRESS_STALE_MS,
   UPGRADE_STEPS,
   writeProgressFile,
@@ -639,6 +641,105 @@ describe("handleUpgradeApply", () => {
     await sleep(300);
     rmSync(home, { recursive: true, force: true });
   }, 40_000);
+
+  it("验证失败时自动回退：程序文件拷回旧版、服务重启、备份保留", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    // fake devil：每次调用追加一行到 marker（升级重启 + 回退重启至少 2 次）
+    const marker = join(home, "restarted.txt");
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), "#!/bin/bash\nexit 0\n");
+    writeFileSync(join(bin, "devil"), `#!/bin/bash\necho "restart $*" >> "${marker}"\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    chmodSync(join(bin, "devil"), 0o755);
+    const srcDir = join(home, "cronhub-src");
+    mkdirSync(join(srcDir, ".git"), { recursive: true });
+    mkdirSync(join(srcDir, "dist-node", "public"), { recursive: true });
+    mkdirSync(join(srcDir, "src"), { recursive: true });
+    writeFileSync(join(srcDir, "dist-node", "app.js"), "// new app\n");
+    writeFileSync(join(srcDir, "dist-node", "version.json"), JSON.stringify({ commit: "b".repeat(40), builtAt: "2026-12-08T00:00:00Z" }));
+    writeFileSync(join(srcDir, "dist-node", "public", "index.html"), "<html>new</html>\n");
+    writeFileSync(join(srcDir, "src", "schema.sql"), "-- new schema\n");
+    const deps = makeDeps(home, appDir, {
+      verifyUrl: "http://127.0.0.1:1/",
+      spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), deps);
+    expect(res.status).toBe(200);
+    const data = (await body(res)).data as Record<string, unknown>;
+    const backupDir = data.backupDir as string;
+    const pf = join(backupDir, "progress.json");
+    for (let i = 0; i < 200; i++) {
+      const cur = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+      if (cur.status === "failed") break;
+      await sleep(100);
+    }
+    const failed = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+    expect(failed.status).toBe("failed");
+    expect(String(failed.error)).toMatch(/验证上线失败/);
+    expect(String(failed.error)).toMatch(/已自动回退到升级前版本/);
+    // 程序文件已拷回旧版（回退前是新版内容）
+    expect(readFileSync(join(appDir, "app.js"), "utf8")).toBe("// fake app\n");
+    expect(readFileSync(join(appDir, "public", "index.html"), "utf8")).toBe("<html/>\n");
+    expect(readFileSync(join(appDir, "version.json"), "utf8")).toContain("a".repeat(40));
+    // devil 重启至少调了两次（升级一次 + 回退一次）
+    expect(readFileSync(marker, "utf8").trim().split("\n").length).toBeGreaterThanOrEqual(2);
+    // 失败的备份保留备查，不删
+    expect(existsSync(backupDir)).toBe(true);
+    await sleep(300);
+    rmSync(home, { recursive: true, force: true });
+  }, 40_000);
+
+  it("验证成功后进度接口返回 done；清理只删超过宽限期的成功备份", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const bin = fakeBin(home, "exit 0");
+    const srcDir = join(home, "cronhub-src");
+    mkdirSync(join(srcDir, ".git"), { recursive: true });
+    mkdirSync(join(srcDir, "dist-node", "public"), { recursive: true });
+    mkdirSync(join(srcDir, "src"), { recursive: true });
+    writeFileSync(join(srcDir, "dist-node", "app.js"), "// new app\n");
+    writeFileSync(join(srcDir, "dist-node", "version.json"), JSON.stringify({ commit: "b".repeat(40), builtAt: "2026-12-08T00:00:00Z" }));
+    writeFileSync(join(srcDir, "dist-node", "public", "index.html"), "<html>new</html>\n");
+    writeFileSync(join(srcDir, "src", "schema.sql"), "-- new schema\n");
+    const server = createServer((_req, res) => {
+      res.writeHead(200);
+      res.end("ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const deps = makeDeps(home, appDir, {
+      verifyUrl: `http://127.0.0.1:${port}/`,
+      spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), deps);
+    expect(res.status).toBe(200);
+    const data = (await body(res)).data as Record<string, unknown>;
+    const backupDir = data.backupDir as string;
+    const pf = join(backupDir, "progress.json");
+    for (let i = 0; i < 100; i++) {
+      const cur = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+      if (cur.status === "done") break;
+      await sleep(100);
+    }
+    // 弹窗轮询的就是这个接口：成功后应返回 done（任务 3 的后端闭环）
+    const pr = await handleUpgradeProgress(new Request("http://x/api/upgrade/progress"), deps);
+    expect(((await body(pr)).data as Record<string, unknown>).status).toBe("done");
+    // 宽限期内不删
+    expect(cleanupSuccessfulUpgradeBackups(home)).toEqual([]);
+    expect(existsSync(backupDir)).toBe(true);
+    // 超过宽限期后删掉，站点新文件不受影响
+    const doneAt = (JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>).updatedAt as string;
+    expect(
+      cleanupSuccessfulUpgradeBackups(home, Date.parse(doneAt) + UPGRADE_BACKUP_CLEANUP_GRACE_MS + 1000),
+    ).toEqual([backupDir]);
+    expect(existsSync(backupDir)).toBe(false);
+    expect(readFileSync(join(appDir, "app.js"), "utf8")).toBe("// new app\n");
+    server.close();
+    await sleep(300);
+    rmSync(home, { recursive: true, force: true });
+  }, 15_000);
 });
 
 describe("升级进度（进度文件与接口）", () => {
@@ -729,6 +830,54 @@ describe("升级进度（进度文件与接口）", () => {
   });
 });
 
+describe("cleanupSuccessfulUpgradeBackups（升级成功自动删旧备份）", () => {
+  function seed(home: string, name: string, status: string, updatedAt: string | null, withProgress = true): string {
+    const dir = join(home, "cronhub-upgrade-backup", name);
+    mkdirSync(dir, { recursive: true });
+    if (withProgress) {
+      writeProgressFile(join(dir, "progress.json"), {
+        status: status as "done" | "failed" | "running",
+        stepIndex: 6,
+        totalSteps: 6,
+        step: "完成",
+        error: "",
+        startedAt: updatedAt,
+        updatedAt,
+        backupDir: dir,
+      });
+    }
+    return dir;
+  }
+
+  it("只删已完成超过宽限期的备份，失败/进行中/近期完成/无进度文件/损坏的保留", () => {
+    const home = tmpHome();
+    const old = new Date(Date.now() - UPGRADE_BACKUP_CLEANUP_GRACE_MS - 60_000).toISOString();
+    const recent = new Date().toISOString();
+    const doneOld = seed(home, "20261207-100000", "done", old);
+    const doneRecent = seed(home, "20261207-110000", "done", recent);
+    const failed = seed(home, "20261207-120000", "failed", old);
+    const running = seed(home, "20261207-130000", "running", recent);
+    const noProgress = seed(home, "20261207-140000", "done", old, false);
+    const broken = join(home, "cronhub-upgrade-backup", "20261207-150000");
+    mkdirSync(broken, { recursive: true });
+    writeFileSync(join(broken, "progress.json"), "{bad json");
+    expect(cleanupSuccessfulUpgradeBackups(home)).toEqual([doneOld]);
+    expect(existsSync(doneOld)).toBe(false);
+    for (const d of [doneRecent, failed, running, noProgress, broken]) expect(existsSync(d)).toBe(true);
+    // 宽限期内不删：刚完成的这次再扫一次也不删
+    expect(cleanupSuccessfulUpgradeBackups(home)).toEqual([]);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("没有备份目录 / 非目录项时返回空数组，不抛错", () => {
+    const home = tmpHome();
+    expect(cleanupSuccessfulUpgradeBackups(home)).toEqual([]);
+    writeFileSync(join(home, "cronhub-upgrade-backup"), "not a dir");
+    expect(cleanupSuccessfulUpgradeBackups(home)).toEqual([]);
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
 describe("buildUpgradeCommand（带进度上报）", () => {
   it("传 progressFile 时含进度函数、步骤打点、失败守卫与验证步骤", () => {
     const home = tmpHome();
@@ -739,7 +888,8 @@ describe("buildUpgradeCommand（带进度上报）", () => {
     expect(cmd).toContain(`PROGRESS_FILE="${progressFile}"`);
     expect(cmd).toContain(`VERIFY_URL="https://test.ct8.pl/"`);
     expect(cmd).toContain("progress() {");
-    expect(cmd).toContain('fail() { progress "$1" failed');
+    expect(cmd).toContain("rollback() {");
+    expect(cmd).toContain(`fail() { rollback "$1" "$2" "$3"; exit 1; }`);
     expect(cmd).toContain('progress 2 running "拉取代码"');
     expect(cmd).toContain('fail 2 "拉取代码" "拉取代码失败"');
     expect(cmd).toContain('progress 3 running "复制文件"');
@@ -761,6 +911,26 @@ describe("buildUpgradeCommand（带进度上报）", () => {
     expect(cmd).not.toContain("fail()");
     expect(cmd).not.toContain("curl");
     expect(cmd).toContain("git fetch --depth 1 origin serv00-ct8");
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("传 progressFile 时含自动回退：失败先拷回备份的程序文件再重启", () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
+    const progressFile = join(home, "cronhub-upgrade-backup", "20261207-100000", "progress.json");
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir), progressFile);
+    expect(cmd).toContain(`BACKUP_DIR="$(dirname "$PROGRESS_FILE")"`);
+    expect(cmd).toContain("rollback() {");
+    expect(cmd).toContain(`cp "$BACKUP_DIR/app.js" "$APP_DIR/app.js"`);
+    expect(cmd).toContain(`cp -r "$BACKUP_DIR/public" "$APP_DIR/public"`);
+    expect(cmd).toContain(`cp "$BACKUP_DIR/src/schema.sql" "$APP_DIR/src/schema.sql"`);
+    expect(cmd).toContain(`rm -f "$APP_DIR/cronhub.db-wal" "$APP_DIR/cronhub.db-shm"`);
+    expect(cmd).toContain("已自动回退到升级前版本");
+    expect(cmd).toContain("自动回退失败，请按备份手动恢复");
+    expect(cmd).toContain(`fail() { rollback "$1" "$2" "$3"; exit 1; }`);
+    // 数据库文件本身不覆盖（升级窗口内写入的数据不能丢），只删 -wal/-shm
+    expect(cmd).not.toContain(`cp "$BACKUP_DIR/cronhub.db"`);
     rmSync(home, { recursive: true, force: true });
   });
 

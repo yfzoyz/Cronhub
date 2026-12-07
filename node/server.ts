@@ -27,7 +27,7 @@ import { getAuthState, getSetting, KEY_PASSWORD_HASH, setSetting } from "../src/
 import { D1Shim } from "./d1shim";
 import { makeAssets } from "./assets";
 import { makeRateLimiter } from "./ratelimit";
-import { handleUpgradeApply, handleUpgradeCheck, handleUpgradeProgress, handleVersion, readVersion } from "./upgrade";
+import { handleUpgradeApply, handleUpgradeCheck, handleUpgradeProgress, handleVersion, readVersion, startUpgradeBackupCleanup } from "./upgrade";
 import {
   ensureCurrentBackupScript,
   handleBackupAdmin,
@@ -163,6 +163,10 @@ const upgradeDeps = {
   isAdmin,
   checkpoint: () => db.execSync("PRAGMA wal_checkpoint(TRUNCATE)"),
 };
+
+// 升级成功自动删旧备份：新进程每分钟清理已完成超过宽限期的升级备份
+// （失败的保留备查；手动备份目录不动）。由新进程负责删，升级脚本不管。
+startUpgradeBackupCleanup(homeDir);
 
 const backupDeps: BackupDeps = {
   home: homeDir,

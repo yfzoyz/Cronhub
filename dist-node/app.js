@@ -7130,6 +7130,45 @@ function readUpgradeProgress(home) {
     return { ...idle, status: "failed", error: "\u8FDB\u5EA6\u6587\u4EF6\u635F\u574F\uFF0C\u65E0\u6CD5\u8BFB\u53D6", backupDir };
   }
 }
+var UPGRADE_BACKUP_CLEANUP_GRACE_MS = 10 * 60 * 1e3;
+var UPGRADE_BACKUP_CLEANUP_INTERVAL_MS = 6e4;
+function cleanupSuccessfulUpgradeBackups(home, now = Date.now(), graceMs = UPGRADE_BACKUP_CLEANUP_GRACE_MS) {
+  const base = (0, import_node_path2.join)(home, "cronhub-upgrade-backup");
+  let names;
+  try {
+    names = (0, import_node_fs.readdirSync)(base);
+  } catch {
+    return [];
+  }
+  const deleted = [];
+  for (const name of names) {
+    const dir = (0, import_node_path2.join)(base, name);
+    try {
+      if (!(0, import_node_fs.statSync)(dir).isDirectory()) continue;
+      const file = (0, import_node_path2.join)(dir, "progress.json");
+      if (!(0, import_node_fs.existsSync)(file)) continue;
+      const raw2 = JSON.parse((0, import_node_fs.readFileSync)(file, "utf8"));
+      if (raw2.status !== "done") continue;
+      const updatedAt = typeof raw2.updatedAt === "string" ? Date.parse(raw2.updatedAt) : NaN;
+      if (Number.isNaN(updatedAt) || now - updatedAt < graceMs) continue;
+      (0, import_node_fs.rmSync)(dir, { recursive: true, force: true });
+      deleted.push(dir);
+    } catch {
+      continue;
+    }
+  }
+  return deleted;
+}
+function startUpgradeBackupCleanup(home) {
+  const run = () => {
+    try {
+      cleanupSuccessfulUpgradeBackups(home);
+    } catch {
+    }
+  };
+  run();
+  setInterval(run, UPGRADE_BACKUP_CLEANUP_INTERVAL_MS).unref();
+}
 function isValidSha(s) {
   return SHA_RE.test(s);
 }
@@ -7302,8 +7341,11 @@ function buildUpgradeCommand(deps, progressFile) {
     lines.push(
       `PROGRESS_FILE="${progressFile}"`,
       `VERIFY_URL="${verifyUrl}"`,
+      `APP_DIR="${deps.appDir}"`,
+      `BACKUP_DIR="$(dirname "$PROGRESS_FILE")"`,
       `progress() { local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{"status":"%s","stepIndex":%s,"totalSteps":6,"step":"%s","error":"%s","updatedAt":"%s"}\\n' "$2" "$1" "$3" "$4" "$now" > "$PROGRESS_FILE.tmp" && mv "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" || true; }`,
-      `fail() { progress "$1" failed "$2" "$3" || true; exit 1; }`
+      `rollback() { local ok=1; cp "$BACKUP_DIR/app.js" "$APP_DIR/app.js" 2>/dev/null || ok=0; cp "$BACKUP_DIR/version.json" "$APP_DIR/version.json" 2>/dev/null || true; rm -rf "$APP_DIR/public" 2>/dev/null || true; cp -r "$BACKUP_DIR/public" "$APP_DIR/public" 2>/dev/null || ok=0; cp "$BACKUP_DIR/src/schema.sql" "$APP_DIR/src/schema.sql" 2>/dev/null || true; chmod -R a+rX "$APP_DIR/public" 2>/dev/null || true; chmod 644 "$APP_DIR/app.js" "$APP_DIR/version.json" 2>/dev/null || true; rm -f "$APP_DIR/cronhub.db-wal" "$APP_DIR/cronhub.db-shm" 2>/dev/null || true; if [ "$ok" = "1" ] && devil www restart "${deps.domain}" 2>/dev/null; then progress "$1" failed "$2" "$3\uFF08\u5DF2\u81EA\u52A8\u56DE\u9000\u5230\u5347\u7EA7\u524D\u7248\u672C\uFF09" || true; else progress "$1" failed "$2" "$3\uFF08\u81EA\u52A8\u56DE\u9000\u5931\u8D25\uFF0C\u8BF7\u6309\u5907\u4EFD\u624B\u52A8\u6062\u590D\uFF09" || true; fi; }`,
+      `fail() { rollback "$1" "$2" "$3"; exit 1; }`
     );
   }
   const mark = (idx, status, step) => {
@@ -8365,6 +8407,7 @@ var upgradeDeps = {
   isAdmin,
   checkpoint: () => db.execSync("PRAGMA wal_checkpoint(TRUNCATE)")
 };
+startUpgradeBackupCleanup(homeDir);
 var backupDeps = {
   home: homeDir,
   appDir,
