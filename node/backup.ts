@@ -1,0 +1,758 @@
+// 备份与恢复（仅 Node 版）：定时备份、手动备份、备份仓库配置、恢复。
+// 不进 src/server——CF Workers 版没有本地文件与 git，备份只在 ct8/serv00 的
+// Node 版存在。定时备份是内置定时：node/server.ts 的 interval tick 每秒调
+// 一次 runBackupIfDue，到点直接在服务器上跑 ~/backup.sh（WAL checkpoint
+// 后推备份私库），每天最多一次；手动备份随时跑，不占每日一次的名额。
+// 恢复会覆盖 cronhub.db + config.json（配置与密码回到备份时的状态），
+// 恢复前先把当前数据打回滚包，恢复后 detached 重启站点。
+import { execFile, execFileSync, spawn } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { getChannels, sendNotify, type NotifyPayload } from "../src/server/notify";
+import type { Env } from "../src/server/types";
+
+// ---- settings 键（见 src/schema.sql 的 settings 表说明）----
+
+export const KEY_BACKUP_ENABLED = "backup_enabled";
+export const KEY_BACKUP_TIME = "backup_time";
+export const KEY_BACKUP_TIMEZONE = "backup_timezone";
+export const KEY_BACKUP_REPO = "backup_repo";
+export const KEY_BACKUP_LAST_AT = "backup_last_at";
+export const KEY_BACKUP_LAST_STATUS = "backup_last_status";
+export const KEY_BACKUP_LAST_ERROR = "backup_last_error";
+/** 当天已跑过的日期（备份时区下的 YYYY-MM-DD）：每天只备份一次的凭据 */
+export const KEY_BACKUP_LAST_DATE = "backup_last_date";
+
+export const DEFAULT_BACKUP_TIME = "02:30";
+export const DEFAULT_BACKUP_TIMEZONE = "Asia/Shanghai";
+/** 备份脚本执行超时：git 推私库通常几秒，180 秒是上限 */
+export const BACKUP_TIMEOUT_MS = 180_000;
+
+/** settings 表的最小读写口：node/server.ts 用 getSetting/setSetting 适配，
+ * 测试用内存 Map 适配，备份模块本身不直接碰 D1。 */
+export interface SettingsStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+}
+
+// ---- 进程内互斥：定时、手动、外部 token 触发共用一把锁 ----
+
+let backupRunning = false;
+export function isBackupRunning(): boolean {
+  return backupRunning;
+}
+export function tryAcquireBackupLock(): boolean {
+  if (backupRunning) return false;
+  backupRunning = true;
+  return true;
+}
+export function releaseBackupLock(): void {
+  backupRunning = false;
+}
+/** 测试隔离用 */
+export function _resetBackupLock(): void {
+  backupRunning = false;
+}
+
+// ---- 时间与时区（做法与 src/server/monitor.ts 的时区换算一致，用 Intl）----
+
+export function isValidBackupTime(v: string): boolean {
+  const m = /^(\d{2}):(\d{2})$/.exec(v);
+  if (!m) return false;
+  return Number(m[1]) <= 23 && Number(m[2]) <= 59;
+}
+
+export function isValidTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 指定时刻在 tz 下的 UTC 偏移（毫秒）：把 ts 当成本地时间读出来，与 ts 的差 */
+function tzOffsetMs(tz: string, ts: number): number {
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const parts = dtf.formatToParts(new Date(ts));
+  const get = (t: string): number => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  const asUTC = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second"));
+  return asUTC - ts;
+}
+
+/** tz 下某日某时对应的 UTC 时间戳（迭代修正偏移，夏令时切换日也可用） */
+export function zonedTimeToUtc(dateStr: string, timeStr: string, tz: string): number {
+  const target = Date.parse(`${dateStr}T${timeStr}:00Z`);
+  let utc = target - tzOffsetMs(tz, target);
+  for (let i = 0; i < 3; i++) {
+    const next = target - tzOffsetMs(tz, utc);
+    if (next === utc) break;
+    utc = next;
+  }
+  return utc;
+}
+
+/** now 在 tz 下的日历日期 YYYY-MM-DD */
+export function dateInTimezone(now: number, tz: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(now));
+}
+
+/** 下一次备份时刻：今天的定时已过就取明天同一时间 */
+export function nextBackupAt(now: number, time: string, tz: string): number {
+  const today = dateInTimezone(now, tz);
+  let cand = zonedTimeToUtc(today, time, tz);
+  if (cand <= now) {
+    const tomorrow = dateInTimezone(now + 24 * 3600 * 1000, tz);
+    cand = zonedTimeToUtc(tomorrow, time, tz);
+    if (cand <= now) cand = zonedTimeToUtc(dateInTimezone(cand + 24 * 3600 * 1000, tz), time, tz);
+  }
+  return cand;
+}
+
+// ---- 备份仓库地址与 deploy key ----
+
+export type ParsedRepo = { owner: string; name: string; sshUrl: string; httpsUrl: string };
+
+const SSH_RE = /^git@github\.com:([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
+const HTTPS_RE = /^https:\/\/github\.com\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
+
+/** 只允许 github.com 上的私库/公开库两种写法，其他一律拒绝（防 SSRF 与命令注入） */
+export function parseBackupRepo(repo: string): ParsedRepo | null {
+  const m = SSH_RE.exec(repo.trim()) ?? HTTPS_RE.exec(repo.trim());
+  if (!m) return null;
+  const [, owner, name] = m as unknown as [string, string, string];
+  return { owner, name, sshUrl: `git@github.com:${owner}/${name}.git`, httpsUrl: `https://github.com/${owner}/${name}.git` };
+}
+
+export type KeyRunner = (file: string, args: string[]) => { stdout: string };
+
+function defaultKeyRunner(file: string, args: string[]): { stdout: string } {
+  const out = execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return { stdout: typeof out === "string" ? out : "" };
+}
+
+/** deploy key：没有才生成；.pub 每次都用 ssh-keygen -y 从私钥重建，
+ * 保证与私钥一致（ssh 优先用同名 .pub 里的公钥）。 */
+export function ensureDeployKey(home: string, runner: KeyRunner = defaultKeyRunner): { publicKey: string; created: boolean } {
+  const sshDir = join(home, ".ssh");
+  mkdirSync(sshDir, { recursive: true });
+  try {
+    chmodSync(sshDir, 0o700);
+  } catch {
+    /* 已存在的目录改权限失败不阻断 */
+  }
+  const keyPath = join(sshDir, "cronhub_backup");
+  const pubPath = `${keyPath}.pub`;
+  let created = false;
+  if (!existsSync(keyPath)) {
+    runner("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "cronhub-backup@ct8", "-f", keyPath]);
+    created = true;
+  }
+  const pub = runner("ssh-keygen", ["-y", "-f", keyPath]).stdout.trim();
+  if (!pub) throw new Error("读取部署公钥失败");
+  writeFileSync(pubPath, `${pub}\n`, "utf8");
+  return { publicKey: pub, created };
+}
+
+/** git 走 deploy key 的 SSH 命令（clone/pull/push 都用它，默认 ssh 不会用这把 key） */
+export function gitSshEnv(home: string): NodeJS.ProcessEnv {
+  return {
+    GIT_SSH_COMMAND: `ssh -i ${join(home, ".ssh", "cronhub_backup")} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`,
+  };
+}
+
+// ---- config.json 的 live 读写（BACKUP_TOKEN 改后立即生效，不靠启动时快照）----
+
+export function readLiveConfig(configPath: string): Record<string, string> {
+  try {
+    const raw = JSON.parse(readFileSync(configPath, "utf8")) as unknown;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw as Record<string, string>;
+  } catch {
+    /* 无文件或损坏按空配置处理 */
+  }
+  return {};
+}
+
+export function writeLiveConfig(configPath: string, cfg: Record<string, string>): void {
+  writeFileSync(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+  chmodSync(configPath, 0o600);
+}
+
+// ---- ~/backup.sh 模板（与旧 oneclick.sh 生成的那份同行为：WAL checkpoint 后推私库）----
+
+export function buildBackupScriptContent(opts: { appDir: string; backupDir: string; backupRepo: string }): string {
+  return `#!/bin/bash
+set -e
+APPDIR=${opts.appDir}
+BK=${opts.backupDir}
+export GIT_SSH_COMMAND="ssh -i ~/.ssh/cronhub_backup -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+[ -d "$BK/.git" ] || git clone ${opts.backupRepo} "$BK"
+cd "$BK"
+git pull --ff-only
+NODE=""
+for v in 26 24 22 20 18; do
+  B=/usr/local/bin/node$v
+  [ -x "$B" ] || continue
+  if $B -e "require('node:sqlite')" 2>/dev/null; then NODE=$B; break; fi
+done
+[ -n "$NODE" ] || NODE=$(command -v node || echo node)
+$NODE -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close()" "$APPDIR/cronhub.db" || true
+cp "$APPDIR/cronhub.db" ./cronhub.db
+cp "$APPDIR/config.json" ./config.json
+git add -A
+git -c user.name="ct8-backup" -c user.email="backup@ct8.local" commit -m "backup $(date -u +%FT%TZ)" || exit 0
+git push
+`;
+}
+
+/** 配置备份仓库：校验地址 → 生成 deploy key → 写 ~/backup.sh → 补 BACKUP_TOKEN
+ * （config.json 没有才生成，保留其他键，600 权限）。仓库地址同时记到
+ * settings 与 config.json 的 BACKUP_REPO（恢复会换库，config 里的地址能跟着走）。 */
+export async function ensureBackupSetup(
+  repo: string,
+  store: SettingsStore,
+  deps: { home: string; appDir: string; configPath: string; keyRunner?: KeyRunner },
+): Promise<{ publicKey: string; created: boolean }> {
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) throw new Error("备份仓库地址格式不对");
+  const { publicKey, created } = ensureDeployKey(deps.home, deps.keyRunner);
+  const scriptPath = join(deps.home, "backup.sh");
+  writeFileSync(
+    scriptPath,
+    buildBackupScriptContent({
+      appDir: deps.appDir,
+      backupDir: join(deps.home, "cronhub-backup-repo"),
+      backupRepo: parsed.sshUrl,
+    }),
+    "utf8",
+  );
+  chmodSync(scriptPath, 0o755);
+  const cfg = readLiveConfig(deps.configPath);
+  if (!cfg.BACKUP_TOKEN) cfg.BACKUP_TOKEN = randomBytes(24).toString("hex");
+  cfg.BACKUP_REPO = parsed.sshUrl;
+  writeLiveConfig(deps.configPath, cfg);
+  await store.set(KEY_BACKUP_REPO, parsed.sshUrl);
+  return { publicKey, created };
+}
+
+// ---- 执行器（可注入桩，测试不跑真 git/真备份）----
+
+export type ExecResult = { ok: boolean; output: string };
+export type ExecFn = (
+  file: string,
+  args: string[],
+  opts?: { timeout?: number; env?: NodeJS.ProcessEnv },
+) => Promise<ExecResult>;
+
+function execFileAsync(
+  file: string,
+  args: string[],
+  opts: { timeout?: number; env?: NodeJS.ProcessEnv } = {},
+): Promise<ExecResult> {
+  return new Promise((resolve) => {
+    execFile(
+      file,
+      args,
+      { timeout: opts.timeout ?? BACKUP_TIMEOUT_MS, maxBuffer: 1 << 20, env: { ...process.env, ...opts.env } },
+      (err, stdout, stderr) => {
+        const output = `${stdout}\n${stderr}`.trim().slice(-20000);
+        if (err) resolve({ ok: false, output: output || String(err.message) });
+        else resolve({ ok: true, output });
+      },
+    );
+  });
+}
+
+/** shell 单引号转义（路径是服务端配置，仍做转义防意外字符） */
+export function shellQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+export type BackupDeps = {
+  home: string;
+  appDir: string;
+  domain: string;
+  configPath: string;
+  /** 默认 ~/backup.sh */
+  backupScript?: string;
+  /** 默认 ~/cronhub-backup-repo */
+  backupDir?: string;
+  /** 默认 node:sqlite checkpoint；失败不阻断（backup.sh 自己也会 checkpoint） */
+  checkpoint?: () => Promise<void>;
+  /** 定时备份失败时的通知（默认走已有通知渠道，只失败发） */
+  notifyFailure?: (error: string) => Promise<void>;
+  /** 默认 detached：sleep 2 后 devil www restart（让本次响应先发出去） */
+  restart?: (domain: string) => void;
+  exec?: ExecFn;
+  /** 默认 bash -c；恢复与回滚包走 shell（tar/git show 需重定向） */
+  shell?: (cmd: string, env?: NodeJS.ProcessEnv) => Promise<ExecResult>;
+};
+
+export function backupScriptPath(deps: BackupDeps): string {
+  return deps.backupScript ?? join(deps.home, "backup.sh");
+}
+
+export function backupRepoDir(deps: BackupDeps): string {
+  return deps.backupDir ?? join(deps.home, "cronhub-backup-repo");
+}
+
+async function defaultCheckpoint(dbPath: string): Promise<void> {
+  if (!existsSync(dbPath)) return;
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } finally {
+    db.close();
+  }
+}
+
+export function defaultRestart(domain: string): void {
+  const child = spawn("bash", ["-c", `sleep 2; devil www restart "${domain}"`], {
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
+}
+
+function defaultNotifyFailure(env: Env): (error: string) => Promise<void> {
+  return async (error: string) => {
+    try {
+      const channels = await getChannels(env);
+      if (channels.length === 0) return;
+      const payload: NotifyPayload = {
+        event: "job_failed",
+        title: `[定时备份] [❌ 备份失败] ${error}`.slice(0, 500),
+        body: "",
+      };
+      await Promise.allSettled(channels.map((ch) => sendNotify(ch, payload)));
+    } catch {
+      /* 告警失败不影响备份流程本身 */
+    }
+  };
+}
+
+export function makeNotifyFailure(env: Env): (error: string) => Promise<void> {
+  return defaultNotifyFailure(env);
+}
+
+// ---- 备份执行 ----
+
+export type BackupResult = { ok: boolean; error?: string };
+
+async function doBackup(deps: BackupDeps): Promise<BackupResult> {
+  try {
+    await (deps.checkpoint ?? (() => defaultCheckpoint(join(deps.appDir, "cronhub.db"))))();
+  } catch {
+    /* checkpoint 失败不阻断，backup.sh 里还会再做一次 */
+  }
+  const exec = deps.exec ?? execFileAsync;
+  const r = await exec("bash", [backupScriptPath(deps)], { timeout: BACKUP_TIMEOUT_MS });
+  return r.ok ? { ok: true } : { ok: false, error: (r.output || "备份脚本执行失败").slice(0, 500) };
+}
+
+/**
+ * 跑一次备份并记 last_*。daily=true 时先把当天的日期占下来（即使失败也不在
+ * 当天重试——每天只备份一次）；daily=false 是手动触发，不写 last_date，
+ * 不占每日一次的名额。
+ */
+export async function startBackup(
+  store: SettingsStore,
+  deps: BackupDeps,
+  opts: { daily: boolean; now?: number },
+): Promise<BackupResult> {
+  if (!tryAcquireBackupLock()) return { ok: false, error: "备份正在进行中" };
+  try {
+    const now = opts.now ?? Date.now();
+    if (opts.daily) {
+      const tz = (await store.get(KEY_BACKUP_TIMEZONE)) || DEFAULT_BACKUP_TIMEZONE;
+      await store.set(KEY_BACKUP_LAST_DATE, dateInTimezone(now, tz));
+    }
+    await store.set(KEY_BACKUP_LAST_AT, String(now));
+    await store.set(KEY_BACKUP_LAST_STATUS, "running");
+    await store.set(KEY_BACKUP_LAST_ERROR, "");
+    let result: BackupResult;
+    try {
+      result = await doBackup(deps);
+    } catch (e) {
+      result = { ok: false, error: `备份执行异常：${e instanceof Error ? e.message : "未知错误"}`.slice(0, 500) };
+    }
+    await store.set(KEY_BACKUP_LAST_AT, String(Date.now()));
+    await store.set(KEY_BACKUP_LAST_STATUS, result.ok ? "success" : "failed");
+    await store.set(KEY_BACKUP_LAST_ERROR, result.ok ? "" : (result.error ?? "备份失败"));
+    if (!result.ok && deps.notifyFailure) {
+      try {
+        await deps.notifyFailure(result.error ?? "备份失败");
+      } catch {
+        /* 通知失败不影响结果记录 */
+      }
+    }
+    return result;
+  } finally {
+    releaseBackupLock();
+  }
+}
+
+// 同一轮 tick 内重复检查的互斥：检查本身很快，但 startBackup 是异步长任务，
+// 占位写 last_date 之前不能让下一秒的 tick 再认领一次。
+let dueCheckRunning = false;
+
+/**
+ * 定时检查（interval tick 每秒调一次，不阻塞 tick）：启用、已配置、到了
+ * 当天定时时刻、今天还没跑过，才跑。返回 ran=false 时 reason 说明原因。
+ */
+export async function runBackupIfDue(
+  store: SettingsStore,
+  deps: BackupDeps,
+  now: number = Date.now(),
+): Promise<{ ran: boolean; reason?: string; ok?: boolean }> {
+  if (dueCheckRunning) return { ran: false, reason: "checking" };
+  dueCheckRunning = true;
+  try {
+    const enabled = await store.get(KEY_BACKUP_ENABLED);
+    if (enabled !== "1") return { ran: false, reason: "disabled" };
+    if (!existsSync(backupScriptPath(deps))) return { ran: false, reason: "not-configured" };
+    const time = (await store.get(KEY_BACKUP_TIME)) || DEFAULT_BACKUP_TIME;
+    const tz = (await store.get(KEY_BACKUP_TIMEZONE)) || DEFAULT_BACKUP_TIMEZONE;
+    const today = dateInTimezone(now, tz);
+    if ((await store.get(KEY_BACKUP_LAST_DATE)) === today) return { ran: false, reason: "already-done" };
+    if (now < zonedTimeToUtc(today, time, tz)) return { ran: false, reason: "not-due" };
+    if (isBackupRunning()) return { ran: false, reason: "running" };
+    // 先占位写当天日期，再后台启动（startBackup 里还会再写一次，无妨）
+    await store.set(KEY_BACKUP_LAST_DATE, today);
+    void startBackup(store, deps, { daily: true, now }).catch((e) =>
+      console.error("backup error:", e instanceof Error ? e.message : e),
+    );
+    return { ran: true };
+  } finally {
+    dueCheckRunning = false;
+  }
+}
+
+export type BackupStatus = {
+  configured: boolean;
+  enabled: boolean;
+  time: string;
+  timezone: string;
+  repo: string | null;
+  nextRunAt: number | null;
+  lastAt: number | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  running: boolean;
+};
+
+export async function readBackupStatus(store: SettingsStore, deps: BackupDeps): Promise<BackupStatus> {
+  const [enabled, time, tz, repoSetting, lastAt, lastStatus, lastError, lastDate] = await Promise.all([
+    store.get(KEY_BACKUP_ENABLED),
+    store.get(KEY_BACKUP_TIME),
+    store.get(KEY_BACKUP_TIMEZONE),
+    store.get(KEY_BACKUP_REPO),
+    store.get(KEY_BACKUP_LAST_AT),
+    store.get(KEY_BACKUP_LAST_STATUS),
+    store.get(KEY_BACKUP_LAST_ERROR),
+    store.get(KEY_BACKUP_LAST_DATE),
+  ]);
+  const cfg = readLiveConfig(deps.configPath);
+  const repo = repoSetting ?? cfg.BACKUP_REPO ?? null;
+  const t = time && isValidBackupTime(time) ? time : DEFAULT_BACKUP_TIME;
+  const zone = tz && isValidTimezone(tz) ? tz : DEFAULT_BACKUP_TIMEZONE;
+  const isEnabled = enabled === "1";
+  const configured = existsSync(backupScriptPath(deps));
+  const now = Date.now();
+  let nextRunAt: number | null = null;
+  if (isEnabled && configured) {
+    const today = dateInTimezone(now, zone);
+    // 今天已跑过（定时或占位）→ 下一次是明天同一时间；否则按今天/明天算
+    nextRunAt =
+      lastDate === today
+        ? zonedTimeToUtc(dateInTimezone(now + 24 * 3600 * 1000, zone), t, zone)
+        : nextBackupAt(now, t, zone);
+  }
+  const lastAtNum = lastAt ? Number(lastAt) : NaN;
+  return {
+    configured,
+    enabled: isEnabled,
+    time: t,
+    timezone: zone,
+    repo,
+    nextRunAt,
+    lastAt: Number.isFinite(lastAtNum) && lastAtNum > 0 ? lastAtNum : null,
+    lastStatus: lastStatus || null,
+    lastError: lastError || null,
+    running: isBackupRunning(),
+  };
+}
+
+// ---- 备份列表与恢复 ----
+
+export type BackupEntry = { commit: string; short: string; date: string; subject: string };
+export type TarEntry = { name: string; mtime: number; size: number };
+
+export async function listBackups(deps: BackupDeps): Promise<{ commits: BackupEntry[]; tars: TarEntry[] }> {
+  const dir = backupRepoDir(deps);
+  const exec = deps.exec ?? execFileAsync;
+  let commits: BackupEntry[] = [];
+  if (existsSync(join(dir, ".git"))) {
+    const r = await exec("git", ["-C", dir, "log", "--format=%H%x00%ad%x00%s", "--date=iso", "-n", "10"], {
+      env: gitSshEnv(deps.home),
+    });
+    if (r.ok) {
+      for (const line of r.output.split("\n")) {
+        const parts = line.split("\0");
+        if (parts.length >= 3 && /^[0-9a-f]{40}$/.test(parts[0] ?? "")) {
+          commits.push({ commit: parts[0], short: parts[0].slice(0, 7), date: parts[1], subject: parts[2] });
+        }
+      }
+    }
+  }
+  const tars: TarEntry[] = [];
+  try {
+    for (const name of readdirSync(deps.home)) {
+      if (!/^[^\n/]+-backup-\d{8}-\d{6}\.tar\.gz$/.test(name)) continue;
+      try {
+        const st = statSync(join(deps.home, name));
+        if (st.isFile()) tars.push({ name, mtime: st.mtimeMs, size: st.size });
+      } catch {
+        /* 单个文件读失败跳过 */
+      }
+    }
+  } catch {
+    /* 家目录读失败时只返回 commits */
+  }
+  tars.sort((a, b) => b.mtime - a.mtime);
+  return { commits, tars };
+}
+
+export function validateRestoreTarget(sel: { commit?: string; tar?: string }): { commit?: string; tar?: string } {
+  const { commit, tar } = sel;
+  if ((commit && tar) || (!commit && !tar)) throw new Error("请选择一个备份");
+  if (commit && !/^[0-9a-f]{7,40}$/.test(commit)) throw new Error("备份版本格式不对");
+  if (tar) {
+    if (tar.includes("/") || tar.includes("..") || !/^[^\n/]+-backup-\d{8}-\d{6}\.tar\.gz$/.test(tar)) {
+      throw new Error("备份包路径不合法");
+    }
+  }
+  return { commit, tar };
+}
+
+/** 备份仓库同步：没有就 clone（走 deploy key），有就 pull。 */
+export async function syncBackupRepo(
+  repo: string,
+  deps: { home: string; backupDir?: string; exec?: ExecFn },
+): Promise<void> {
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) throw new Error("备份仓库地址格式不对");
+  const dir = deps.backupDir ?? join(deps.home, "cronhub-backup-repo");
+  const exec = deps.exec ?? execFileAsync;
+  const env = gitSshEnv(deps.home);
+  if (!existsSync(join(dir, ".git"))) {
+    const r = await exec("git", ["clone", parsed.sshUrl, dir], { env });
+    if (!r.ok) throw new Error("拉取备份仓库失败，请先把部署公钥加到备份仓库的 Deploy keys（勾选写权限）再试");
+  } else {
+    const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env });
+    if (!r.ok) throw new Error("备份仓库更新失败");
+  }
+}
+
+export async function latestBackupCommit(deps: BackupDeps): Promise<string> {
+  const exec = deps.exec ?? execFileAsync;
+  const r = await exec("git", ["-C", backupRepoDir(deps), "rev-parse", "HEAD"], { env: gitSshEnv(deps.home) });
+  const sha = r.output.trim();
+  if (!r.ok || !/^[0-9a-f]{40}$/.test(sha)) throw new Error("读取备份最新版本失败");
+  return sha;
+}
+
+/**
+ * 恢复：先把当前 db+config 打回滚包 → checkpoint → 覆盖 db/config（config 600）
+ * → 删 -wal/-shm → onRestored（首次设置恢复时用来补写 backup.sh）→ detached 重启。
+ * commit 限 hex、tar 限家目录直属的 *-backup-*.tar.gz，拒绝任何含路径的输入。
+ */
+export async function restoreBackup(
+  _store: SettingsStore,
+  deps: BackupDeps,
+  sel: { commit?: string; tar?: string },
+  opts: { onRestored?: () => Promise<void> } = {},
+): Promise<{ restoring: true; preRestore: string }> {
+  const target = validateRestoreTarget(sel);
+  const shell = deps.shell ?? ((cmd: string, env?: NodeJS.ProcessEnv) => execFileAsync("bash", ["-c", cmd], { env }));
+  const ts = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").split(".")[0];
+  const preRestore = join(deps.home, `cronhub-pre-restore-${ts}.tar.gz`);
+  const dbPath = join(deps.appDir, "cronhub.db");
+  const cfgPath = join(deps.appDir, "config.json");
+
+  // 回滚包：只含现有的 db/config
+  const files: string[] = [];
+  if (existsSync(dbPath)) files.push("cronhub.db");
+  if (existsSync(cfgPath)) files.push("config.json");
+  if (files.length > 0) {
+    const r = await shell(
+      `cd ${shellQuote(deps.appDir)} && tar -czf ${shellQuote(preRestore)} ${files.map(shellQuote).join(" ")}`,
+    );
+    if (!r.ok) throw new Error("当前数据打包失败，已停止恢复");
+  }
+
+  try {
+    await (deps.checkpoint ?? (() => defaultCheckpoint(dbPath)))();
+  } catch {
+    /* checkpoint 失败不阻断，继续覆盖 */
+  }
+
+  if (target.commit) {
+    const dir = backupRepoDir(deps);
+    const r = await shell(
+      `git -C ${shellQuote(dir)} show ${target.commit}:cronhub.db > ${shellQuote(dbPath)} && git -C ${shellQuote(dir)} show ${target.commit}:config.json > ${shellQuote(cfgPath)}`,
+      gitSshEnv(deps.home),
+    );
+    if (!r.ok) throw new Error("从备份仓库取文件失败");
+  } else {
+    const tarPath = join(deps.home, target.tar as string);
+    if (!existsSync(tarPath)) throw new Error("备份包不存在");
+    const list = await shell(`tar -tzf ${shellQuote(tarPath)}`);
+    if (!list.ok) throw new Error("备份包无法读取");
+    const entries = list.output.split("\n").map((s) => s.trim()).filter(Boolean);
+    // tar 结构可能是 <域名>/public_nodejs/cronhub.db，按后缀定位
+    const dbEntry = entries.find((e) => e.endsWith("/cronhub.db"));
+    const cfgEntry = entries.find((e) => e.endsWith("/config.json"));
+    if (!dbEntry || !cfgEntry) throw new Error("备份包里没有 cronhub.db 或 config.json");
+    const tmp = mkdtempSync(join(tmpdir(), "cronhub-restore-"));
+    try {
+      const r = await shell(
+        `tar -xzf ${shellQuote(tarPath)} -C ${shellQuote(tmp)} ${shellQuote(dbEntry)} ${shellQuote(cfgEntry)}`,
+      );
+      if (!r.ok) throw new Error("备份包解包失败");
+      cpSync(join(tmp, dbEntry), dbPath);
+      cpSync(join(tmp, cfgEntry), cfgPath);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  chmodSync(cfgPath, 0o600);
+  rmSync(join(deps.appDir, "cronhub.db-wal"), { force: true });
+  rmSync(join(deps.appDir, "cronhub.db-shm"), { force: true });
+
+  await opts.onRestored?.();
+  (deps.restart ?? defaultRestart)(deps.domain);
+  return { restoring: true as const, preRestore };
+}
+
+// ---- 管理员接口（挂 node/server.ts，管理员会话鉴权；GET/POST /api/backup 的
+// token 版触发保留在 server.ts 不动，供外部触发兼容）----
+
+export type BackupAdminDeps = {
+  isAdmin: (req: Request) => Promise<boolean>;
+  store: SettingsStore;
+  deps: BackupDeps;
+};
+
+const jsonOk = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
+const jsonErr = (error: string, status: number) => Response.json({ ok: false, error }, { status });
+
+async function readJsonBody(req: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const b = (await req.json()) as unknown;
+    return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** /api/backup/status|config|key|run|list|restore 的分发（不含 token 版 /api/backup） */
+export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): Promise<Response> {
+  if (!(await admin.isAdmin(req))) return jsonErr("未登录", 401);
+  const { store, deps } = admin;
+  const p = new URL(req.url).pathname;
+  const method = req.method;
+
+  if (p === "/api/backup/status" && method === "GET") {
+    return jsonOk(await readBackupStatus(store, deps));
+  }
+
+  if (p === "/api/backup/config" && method === "POST") {
+    const body = await readJsonBody(req);
+    if (!body) return jsonErr("请求体必须是 JSON 对象", 400);
+    const enabled = body.enabled === true || body.enabled === 1 || body.enabled === "1";
+    const time = typeof body.time === "string" ? body.time : "";
+    const timezone = typeof body.timezone === "string" ? body.timezone : "";
+    const repo = typeof body.repo === "string" ? body.repo.trim() : "";
+    if (!isValidBackupTime(time)) return jsonErr("备份时间格式不对，用 HH:MM（如 02:30）", 400);
+    if (timezone && !isValidTimezone(timezone)) return jsonErr("时区名称无效", 400);
+    if (repo && !parseBackupRepo(repo)) return jsonErr("备份仓库地址格式不对", 400);
+    try {
+      if (repo) await ensureBackupSetup(repo, store, { home: deps.home, appDir: deps.appDir, configPath: deps.configPath });
+      if (enabled && !existsSync(backupScriptPath(deps))) {
+        return jsonErr("还没有配置备份仓库，请先填仓库地址保存", 400);
+      }
+      await store.set(KEY_BACKUP_ENABLED, enabled ? "1" : "0");
+      await store.set(KEY_BACKUP_TIME, time);
+      if (timezone) await store.set(KEY_BACKUP_TIMEZONE, timezone);
+      return jsonOk(await readBackupStatus(store, deps));
+    } catch (e) {
+      return jsonErr(`保存失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
+    }
+  }
+
+  if (p === "/api/backup/key" && method === "GET") {
+    try {
+      const { publicKey } = ensureDeployKey(deps.home);
+      return jsonOk({ publicKey });
+    } catch (e) {
+      return jsonErr(`生成部署公钥失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
+    }
+  }
+
+  if (p === "/api/backup/run" && method === "POST") {
+    if (isBackupRunning()) return jsonErr("备份正在进行中", 409);
+    void startBackup(store, deps, { daily: false }).catch((e) =>
+      console.error("manual backup error:", e instanceof Error ? e.message : e),
+    );
+    return jsonOk({ started: true });
+  }
+
+  if (p === "/api/backup/list" && method === "GET") {
+    return jsonOk(await listBackups(deps));
+  }
+
+  if (p === "/api/backup/restore" && method === "POST") {
+    const body = await readJsonBody(req);
+    if (!body) return jsonErr("请求体必须是 JSON 对象", 400);
+    const commit = typeof body.commit === "string" ? body.commit : undefined;
+    const tar = typeof body.tar === "string" ? body.tar : undefined;
+    try {
+      const r = await restoreBackup(store, deps, { commit, tar });
+      return jsonOk(r);
+    } catch (e) {
+      return jsonErr(`恢复失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
+    }
+  }
+
+  return jsonErr("Not Found", 404);
+}

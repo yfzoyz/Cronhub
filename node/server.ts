@@ -6,20 +6,39 @@
 //  - SCHEDULER_MODE=cron：不自驱，靠外部 crontab 每分钟 POST /api/trigger
 // Passenger 托管时进程可能被空闲回收，interval 模式建议配一个低频保活 ping
 // （只保活进程，不参与调度，见 oneclick.sh）
+//
+// 仅 Node 版的附加接口（不进 src/server，CF 版没有）：
+//  - 首次访问设置 /api/setup/*（见 node/setup.ts）：全新安装后没有管理员密码，
+//    首次访问必须先设置密码或从备份恢复；设置完成前登录一律 401
+//  - 备份与恢复 /api/backup/status|config|key|run|list|restore（见 node/backup.ts），
+//    定时备份是内置定时（interval tick 里检查，每天最多一次）；
+//    token 版 GET/POST /api/backup 保留，供外部触发兼容
+//  - 热升级 /api/version、/api/upgrade/*（见 node/upgrade.ts）
 import { readFileSync, existsSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
-import { basename, dirname } from "node:path";
 import { serve } from "@hono/node-server";
 import worker from "../src/worker";
 import { verifySessionToken } from "../src/server/crypto";
-import { getAuthState } from "../src/server/settings";
+import { getAuthState, getSetting, KEY_PASSWORD_HASH, setSetting } from "../src/server/settings";
 import { D1Shim } from "./d1shim";
 import { makeAssets } from "./assets";
 import { makeRateLimiter } from "./ratelimit";
 import { handleUpgradeApply, handleUpgradeCheck, handleVersion, readVersion } from "./upgrade";
+import {
+  handleBackupAdmin,
+  isBackupRunning,
+  makeNotifyFailure,
+  readLiveConfig,
+  releaseBackupLock,
+  runBackupIfDue,
+  tryAcquireBackupLock,
+  type BackupDeps,
+  type SettingsStore,
+} from "./backup";
+import { handleSetupBackupKey, handleSetupPassword, handleSetupRestore, handleSetupStatus, needsSetup, type SetupDeps } from "./setup";
 
 const here =
   typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
@@ -33,6 +52,7 @@ try {
   fileCfg = JSON.parse(readFileSync(join(root, "config.json"), "utf8"));
 } catch { /* 无配置文件时只用环境变量 */ }
 const cfg = (k: string) => process.env[k] ?? fileCfg[k] ?? "";
+const configPath = join(root, "config.json");
 
 const dbPath = cfg("DB_PATH") || join(root, "cronhub.db");
 const db = new D1Shim(dbPath);
@@ -45,9 +65,10 @@ const env = {
   ADMIN_PASSWORD: cfg("ADMIN_PASSWORD"),
   TOKEN_ENC_KEY: cfg("TOKEN_ENC_KEY"),
 };
+// 全新安装没有管理员密码与密钥时不再拒绝启动：正常启动，等首次访问 /setup
+// 设置密码或从备份恢复。未设置完成前登录一律 401（下面 /api/auth/login 拦截）。
 if (!env.ADMIN_PASSWORD || !env.TOKEN_ENC_KEY) {
-  console.error("缺少 ADMIN_PASSWORD / TOKEN_ENC_KEY 环境变量，拒绝启动");
-  process.exit(1);
+  console.error("尚未配置管理员密码/密钥：首次访问请打开 /setup 设置密码或从备份恢复");
 }
 
 const ctx = {
@@ -57,14 +78,19 @@ const ctx = {
   passThroughOnException() {},
 };
 
+// settings 表读写（备份模块与设置模块共用；getSetting/setSetting 直接读库，无缓存）
+const store: SettingsStore = {
+  get: (k) => getSetting(env as never, k),
+  set: (k, v) => setSetting(env as never, k, v),
+};
+
 // 外部触发备份：POST/GET /api/backup（Bearer BACKUP_TOKEN 或 ?token=），
-// 执行 ~/backup.sh（WAL checkpoint 后推 GitHub 私库）。供 GitHub Actions
-// 定时 workflow 或外部 cron 服务调用，替代主机 crontab（可能被管理员清理）。
-// 未配置 BACKUP_TOKEN 时该端点不存在（404）。
-const backupToken = cfg("BACKUP_TOKEN");
+// 执行 ~/backup.sh（WAL checkpoint 后推 GitHub 私库）。供外部定时任务触发，
+// 令牌每次请求从 config.json live 读（setup/轮换后立即生效，不靠启动时快照）。
+// 未配置 BACKUP_TOKEN 时该端点不存在（404）。与手动/定时备份共用进程内互斥锁。
 const backupScript = cfg("BACKUP_SCRIPT") || join(process.env.HOME || root, "backup.sh");
-let backupRunning = false;
 const tokenOk = (req: Request): boolean => {
+  const backupToken = readLiveConfig(configPath).BACKUP_TOKEN ?? "";
   if (!backupToken) return false;
   const url = new URL(req.url);
   const given =
@@ -76,15 +102,16 @@ const tokenOk = (req: Request): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 const handleBackup = (req: Request): Promise<Response> => {
-  if (!backupToken) return Promise.resolve(new Response("not found", { status: 404 }));
+  if (!readLiveConfig(configPath).BACKUP_TOKEN) return Promise.resolve(new Response("not found", { status: 404 }));
   if (!tokenOk(req))
     return Promise.resolve(Response.json({ ok: false, error: "unauthorized" }, { status: 401 }));
-  if (backupRunning)
+  if (isBackupRunning())
     return Promise.resolve(Response.json({ ok: false, error: "backup already running" }, { status: 409 }));
-  backupRunning = true;
+  if (!tryAcquireBackupLock())
+    return Promise.resolve(Response.json({ ok: false, error: "backup already running" }, { status: 409 }));
   return new Promise((resolve) => {
     execFile("bash", [backupScript], { timeout: 180_000, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
-      backupRunning = false;
+      releaseBackupLock();
       const out = `${stdout}\n${stderr}`.trim().slice(-2000);
       if (err) resolve(Response.json({ ok: false, error: String(err.message), output: out }, { status: 500 }));
       else resolve(Response.json({ ok: true, output: out }));
@@ -94,15 +121,15 @@ const handleBackup = (req: Request): Promise<Response> => {
 
 const port = Number(process.env.PORT ?? 3000);
 
-// ---- 热升级（仅 Node 版，见 node/upgrade.ts）----
+// ---- 热升级与备份恢复（仅 Node 版）----
 // 站点目录：生产上 app.js 与 version.json 同在站点根；源码直跑时用 dist-node/
 const appDir = existsSync(join(here, "version.json"))
   ? here
   : existsSync(join(root, "dist-node", "version.json"))
     ? join(root, "dist-node")
     : here;
-// 域名从站点路径 ~/domains/<域名>/public_nodejs 推导，传给 oneclick.sh
-//（不能靠 oneclick 默认的 $USER.ct8.pl，新站域名是 ct8.cronjob.loc.cc）
+// 域名从站点路径 ~/domains/<域名>/public_nodejs 推导（不能靠 oneclick 默认的
+// $USER.ct8.pl，新站域名是 ct8.cronjob.loc.cc）
 const upgradeDomain = process.env.DOMAIN || basename(dirname(appDir));
 const homeDir = process.env.HOME || root;
 
@@ -126,11 +153,60 @@ const upgradeDeps = {
   checkpoint: () => db.execSync("PRAGMA wal_checkpoint(TRUNCATE)"),
 };
 
+const backupDeps: BackupDeps = {
+  home: homeDir,
+  appDir,
+  domain: upgradeDomain,
+  configPath,
+  checkpoint: async () => {
+    db.execSync("PRAGMA wal_checkpoint(TRUNCATE)");
+  },
+  notifyFailure: makeNotifyFailure(env as never),
+};
+const backupAdminDeps = { isAdmin, store, deps: backupDeps };
+
+const setupDeps: SetupDeps = {
+  env: env as never,
+  store,
+  configPath,
+  backupDeps,
+  adminPassword: () => cfg("ADMIN_PASSWORD"),
+  setTokenEncKey: (key: string) => {
+    env.TOKEN_ENC_KEY = key;
+    fileCfg.TOKEN_ENC_KEY = key;
+  },
+};
+
 serve(
   {
-    fetch: (req: Request) => {
+    fetch: async (req: Request) => {
       const p = new URL(req.url).pathname;
       if (p === "/api/backup") return handleBackup(req);
+      if (p === "/api/setup/status") return handleSetupStatus(req, setupDeps);
+      if (p === "/api/setup/password") return handleSetupPassword(req, setupDeps);
+      if (p === "/api/setup/backup-key") return handleSetupBackupKey(req, setupDeps);
+      if (p === "/api/setup/restore") return handleSetupRestore(req, setupDeps);
+      // 未完成首次设置时登录一律拒绝（空密码也拒绝；verifyPassword("", "")
+      // 本就会相等，auth.ts 虽有 !!password 守卫，这里再拦一道并给明确提示）
+      if (p === "/api/auth/login") {
+        try {
+          if (await needsSetup(setupDeps)) {
+            return Response.json({ ok: false, error: "请先完成首次设置" }, { status: 401 });
+          }
+        } catch {
+          /* 设置状态读失败时不阻断登录，走 worker 的正常校验 */
+        }
+      }
+      if (
+        p === "/api/backup/status" ||
+        p === "/api/backup/config" ||
+        p === "/api/backup/key" ||
+        p === "/api/backup/run" ||
+        p === "/api/backup/list" ||
+        p === "/api/backup/restore"
+      ) {
+        return handleBackupAdmin(req, backupAdminDeps);
+      }
       if (p === "/api/version") return handleVersion(req, upgradeDeps);
       if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
       if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
@@ -138,7 +214,19 @@ serve(
     },
     port,
   },
-  (info) => console.log(`cronhub-node listening on :${info.port} (db=${dbPath}) version=${readVersion(appDir).commit}`),
+  (info) => {
+    console.log(`cronhub-node listening on :${info.port} (db=${dbPath}) version=${readVersion(appDir).commit}`);
+    void (async () => {
+      try {
+        const hash = await getSetting(env as never, KEY_PASSWORD_HASH);
+        if (!hash && !cfg("ADMIN_PASSWORD")) {
+          console.log("尚未设置管理员密码：首次访问请打开 /setup 设置密码或从备份恢复");
+        }
+      } catch {
+        /* 读不到就跳过提示 */
+      }
+    })();
+  },
 );
 
 if ((cfg("SCHEDULER_MODE") || "interval") === "interval") {
@@ -164,6 +252,11 @@ if ((cfg("SCHEDULER_MODE") || "interval") === "interval") {
       await worker
         .scheduled({} as never, env as never, ctx as never)
         .catch((e) => console.error("scheduled error:", e));
+      // 定时备份（内置定时，每天最多一次）：不阻塞 tick；SCHEDULER_MODE=cron
+      // 时 tick 不跑，定时备份也就不会触发——定时备份需要默认的 interval 模式
+      void runBackupIfDue(store, backupDeps).catch((e) =>
+        console.error("backup due check error:", e),
+      );
     }
     setTimeout(tick, 1_000);
   };

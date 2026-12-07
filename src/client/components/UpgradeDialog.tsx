@@ -33,8 +33,9 @@ const POLL_MAX = 40;
 /**
  * 检查更新（仅 Node 版有入口，CF 版没有 /api/version，菜单里不显示）。
  * 打开即自动检查（这是用户手动点的，不算自动触发）；只按 GitHub 发行版
- * 检查，小修小改不触发更新。有新版本时一键升级，后台跑 oneclick.sh upgrade，
- * 轮询 /api/upgrade/check 直到显示无更新（按发行版 tag 的 dist-node 目录内容哈希判断）。
+ * 检查，小修小改不触发更新。有新版本时一键升级，后台跑内置升级步骤
+ * （git 拉取分支 + 拷程序文件 + 重启），轮询 /api/upgrade/check 直到显示无更新
+ *（按发行版 tag 的 dist-node 目录内容哈希判断）。
  */
 export default function UpgradeDialog({ open, onClose }: Props) {
   const [status, setStatus] = useState<Status>("checking");

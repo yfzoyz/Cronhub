@@ -1,17 +1,19 @@
 #!/bin/bash
 # ============================================================
-# Cronhub (Node 版) ct8/serv00 一键部署脚本
+# Cronhub (Node 版) ct8/serv00 一键安装脚本
 # 直接从 GitHub 分支拉取预构建文件部署，无需本地打包上传。
+# 只做全新安装，不做升级、不做备份配置：
+#   - 升级走站内「检查更新」一键升级（内置升级步骤，不调本脚本）
+#   - 备份与恢复走站内「备份与恢复」面板
+#   - 卸载用 uninstall.sh
 # 用法（在 ct8/serv00 SSH 终端）:
-#   bash oneclick.sh            # 无参数 = 旧行为：站点不存在则安装，已存在则升级
-#   bash oneclick.sh install    # 全新安装；站点已存在时拒绝，提示改用 upgrade
-#   bash oneclick.sh upgrade    # 升级已有安装；站点不存在时拒绝，提示改用 install
+#   bash oneclick.sh            # 全新安装；站点已存在时拒绝
 # 可选环境变量:
 #   DOMAIN=xxx.ct8.pl            站点域名（默认 $USER.ct8.pl）
 #   REPO=https://github.com/yfzoyz/Cronhub.git   源码仓库
 #   BRANCH=serv00-ct8            分支
-#   BACKUP_REPO=git@github.com:OWNER/REPO.git   启用每日备份到该私库
-# 幂等：可重复运行（更新部署）；已有 config.json / crontab 触发行不会被覆盖
+# 安装后：首次访问 https://<域名>/setup 设置管理员密码，或从备份恢复。
+# 脚本不生成管理员密码、不写 ~/cronhub_admin_password.txt。
 # ============================================================
 set -u
 # 自更新防护：本脚本在 ~/cronhub-src 内运行时，下面的 git reset 会改写正在
@@ -23,23 +25,21 @@ if [ -z "${ONECLICK_REEXEC:-}" ]; then
       cp "$0" /tmp/oneclick-run.sh && ONECLICK_REEXEC=1 exec bash /tmp/oneclick-run.sh "$@" ;;
   esac
 fi
-DOMAIN="${DOMAIN:-$USER.ct8.pl}"
+DOMAIN="${DOMAIN:-${USER:-$(id -un 2>/dev/null || echo user)}.ct8.pl}"
 REPO="${REPO:-https://github.com/yfzoyz/Cronhub.git}"
 BRANCH="${BRANCH:-serv00-ct8}"
-BACKUP_REPO="${BACKUP_REPO:-}"
-# 原始参数（下面的模式解析会 shift，二次重执行时用这份原样传递）
+# 原始参数（下面的用法检查之后不再用；二次重执行时用这份原样传递）
 ARGS=("$@")
-# 安装/升级模式（无参数 = auto，旧行为：有则升级、无则安装）
-MODE="${1:-auto}"
-case "$MODE" in
-  install|upgrade) shift ;;
-  auto) ;;
-  *) echo "用法: bash oneclick.sh [install|upgrade]"; exit 1 ;;
-esac
+# 只留全新安装：无参数即安装；任何参数都报用法退出（没有 upgrade/auto）
+if [ "$#" -gt 0 ]; then
+  echo "用法: bash oneclick.sh"
+  echo "  只做全新安装（站点已存在时拒绝）。升级走站内「检查更新」，卸载用 uninstall.sh。"
+  exit 1
+fi
 SRC=~/cronhub-src
 APPDIR=~/domains/$DOMAIN/public_nodejs
 
-echo "== Cronhub ct8 一键部署: $DOMAIN (branch $BRANCH, mode $MODE) =="
+echo "== Cronhub ct8 一键安装: $DOMAIN (branch $BRANCH) =="
 
 # --- 0. 拉取分支文件 ---
 if [ -d "$SRC/.git" ]; then
@@ -71,31 +71,17 @@ if [ -z "$NODE" ]; then
 fi
 echo "NODE=$NODE ($($NODE --version))"
 
-# --- 2. 建/改 nodejs 站点 ---
-# 模式守卫（精确匹配域名，避免子串误判）：install 要求站点不存在，
-# upgrade 要求站点已存在；auto 不限制
+# --- 2. 建 nodejs 站点（全新安装：站点已存在直接拒绝，不覆盖、不升级） ---
 _site_exists() {
   devil www list 2>/dev/null | awk -v d="$DOMAIN" '{ for (i = 1; i <= NF; i++) if ($i == d) { found = 1 } } END { exit !found }'
 }
-if [ "$MODE" = "install" ] && _site_exists; then
-  echo "错误: 站点 $DOMAIN 已存在，install 模式拒绝覆盖；请用 bash oneclick.sh upgrade"
+if _site_exists; then
+  echo "错误: 站点 $DOMAIN 已存在，全新安装拒绝覆盖。"
+  echo "  已有站点要更新：打开站内管理员菜单「检查更新」一键升级。"
+  echo "  要重装：先跑 uninstall.sh 卸载（删前会自动打包备份），再跑本脚本安装。"
   exit 1
 fi
-if [ "$MODE" = "upgrade" ] && ! _site_exists; then
-  echo "错误: 站点 $DOMAIN 不存在，upgrade 模式无可升级；请用 bash oneclick.sh install"
-  exit 1
-fi
-if devil www list | grep -q "$DOMAIN"; then
-  if devil www list | grep "$DOMAIN" | grep -qi "nodejs"; then
-    echo "站点已是 nodejs 类型"
-  else
-    echo "站点类型转换 -> nodejs"
-    devil www del "$DOMAIN"
-    devil www add "$DOMAIN" nodejs "$NODE" production
-  fi
-else
-  devil www add "$DOMAIN" nodejs "$NODE" production
-fi
+devil www add "$DOMAIN" nodejs "$NODE" production
 
 # --- 3. 部署文件 + 配置 ---
 mkdir -p "$APPDIR/src"
@@ -108,13 +94,10 @@ cp "$SRC/src/schema.sql" "$APPDIR/src/schema.sql"
 # "type":"module"，直接拷贝会让 app.js 以 ESM 加载而崩溃）
 printf '{\n  "name": "cronhub",\n  "private": true,\n  "main": "app.js",\n  "type": "commonjs"\n}\n' > "$APPDIR/package.json"
 cd "$APPDIR" || exit 1
+# 只写调度模式，不生成管理员密码：首次访问 /setup 设置密码或从备份恢复
 if [ ! -f config.json ]; then
-  ADMIN_PW=$(openssl rand -base64 24 | tr -d '/+=' | head -c 20)
-  ENC_KEY=$(openssl rand -hex 32)
-  printf '{\n  "ADMIN_PASSWORD": "%s",\n  "TOKEN_ENC_KEY": "%s",\n  "SCHEDULER_MODE": "interval"\n}\n' "$ADMIN_PW" "$ENC_KEY" > config.json
-  echo "$ADMIN_PW" > ~/cronhub_admin_password.txt
-  chmod 600 ~/cronhub_admin_password.txt
-  echo "已生成 config.json，管理员密码在 ~/cronhub_admin_password.txt"
+  printf '{\n  "SCHEDULER_MODE": "interval"\n}\n' > config.json
+  echo "已生成 config.json（SCHEDULER_MODE=interval）；管理员密码请首次访问站点设置"
 elif grep -q '"SCHEDULER_MODE": *"cron"' config.json; then
   # FreeBSD sed 的 -i 需带参数，用临时文件重写以兼容 BSD/GNU
   sed 's/"SCHEDULER_MODE": *"cron"/"SCHEDULER_MODE": "interval"/' config.json > config.json.tmp && mv config.json.tmp config.json
@@ -143,51 +126,6 @@ if crontab -l 2>/dev/null | grep -q "api/auth/me"; then
 fi
 echo "保活提示: 请用外部监控每分钟访问 https://$DOMAIN/api/auth/me（期望状态码 401）"
 
-# --- 5. 可选：每日备份到 GitHub 私库 ---
-if [ -n "$BACKUP_REPO" ]; then
-  mkdir -p ~/.ssh && chmod 700 ~/.ssh
-  if [ ! -f ~/.ssh/cronhub_backup ]; then
-    ssh-keygen -t ed25519 -N "" -C "cronhub-backup@ct8" -f ~/.ssh/cronhub_backup >/dev/null
-  fi
-  # ssh 会优先用同名 .pub 文件，必须与私钥一致
-  ssh-keygen -y -f ~/.ssh/cronhub_backup > ~/.ssh/cronhub_backup.pub
-  cat > ~/backup.sh <<EOS
-#!/bin/bash
-set -e
-APPDIR=~/domains/$DOMAIN/public_nodejs
-BK=~/cronhub-backup-repo
-export GIT_SSH_COMMAND="ssh -i ~/.ssh/cronhub_backup -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-[ -d "\$BK/.git" ] || git clone $BACKUP_REPO "\$BK"
-cd "\$BK"
-git pull --ff-only
-$NODE -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close()" "\$APPDIR/cronhub.db" || true
-cp "\$APPDIR/cronhub.db" ./cronhub.db
-cp "\$APPDIR/config.json" ./config.json
-git add -A
-git -c user.name="ct8-backup" -c user.email="backup@ct8.local" commit -m "backup \$(date -u +%FT%TZ)" || exit 0
-git push
-EOS
-  chmod +x ~/backup.sh
-  # 备份改外部触发（主机 crontab 可能被管理员清理）：生成 BACKUP_TOKEN 写入
-  # config.json，外部定时任务访问 /api/backup 触发
-  BACKUP_TOKEN=$($NODE -e "
-const fs=require('fs');const p='$APPDIR/config.json';
-const c=JSON.parse(fs.readFileSync(p,'utf8'));
-if(!c.BACKUP_TOKEN){c.BACKUP_TOKEN=require('crypto').randomBytes(24).toString('hex');fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');}
-console.log(c.BACKUP_TOKEN);")
-  chmod 600 "$APPDIR/config.json"
-  if crontab -l 2>/dev/null | grep -q "backup.sh"; then
-    crontab -l 2>/dev/null | grep -v "backup.sh" | crontab -
-    echo "已移除旧的每日备份 crontab（改外部触发）"
-  fi
-  echo ">>> 把下面公钥加到备份仓库 Settings -> Deploy keys（勾选 Allow write access）:"
-  cat ~/.ssh/cronhub_backup.pub
-  echo ">>> 备份触发令牌 BACKUP_TOKEN=$BACKUP_TOKEN"
-  echo ">>> 在备份仓库加 Actions secret BACKUP_TOKEN（同上值）并建定时 workflow 每日 curl -X POST -H \"Authorization: Bearer \$BACKUP_TOKEN\" https://$DOMAIN/api/backup"
-  echo ">>> 加好后手动验证: curl -X POST -H \"Authorization: Bearer $BACKUP_TOKEN\" https://$DOMAIN/api/backup"
-fi
-
 echo "== 完成 =="
-echo "访问: https://$DOMAIN"
-echo "管理员密码: ~/cronhub_admin_password.txt（登录后请改）"
-crontab -l | sed 's/Bearer [^"]*/Bearer ***/'
+echo "访问: https://$DOMAIN/setup（首次访问：设置管理员密码，或从备份恢复）"
+echo "备份配置：登录后在管理员菜单「备份与恢复」里填备份仓库地址，定时备份每天一次"

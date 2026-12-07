@@ -1,0 +1,232 @@
+// 首次访问设置（仅 Node 版）：全新安装后第一次打开站点，没有管理员密码，
+// 必须先设置密码，或从备份恢复。公开路由，不套 RequireAuth/Layout。
+// 两种方式二选一，文案给小白看，不用术语。
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { errText, get, post } from "../api";
+import { Logo } from "../components/Logo";
+import SiteFooter from "../components/SiteFooter";
+import ThemeToggle from "../components/ThemeToggle";
+import { Button, Field, Input, Segmented, Textarea } from "../ui";
+
+type Mode = "password" | "restore";
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export default function Setup() {
+  const nav = useNavigate();
+  const [mode, setMode] = useState<Mode>("password");
+  const [checking, setChecking] = useState(true);
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [repo, setRepo] = useState("");
+  const [pubKey, setPubKey] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const alive = useRef(true);
+
+  // 已设置过就直接去登录（CF 版没有这个接口，404 也去登录）
+  useEffect(() => {
+    alive.current = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/setup/status", { signal: AbortSignal.timeout(5_000) });
+        if (!res.ok) {
+          nav("/login", { replace: true });
+          return;
+        }
+        const j = (await res.json()) as { ok?: boolean; data?: { needsSetup?: boolean } };
+        if (alive.current && j.data?.needsSetup === false) nav("/login", { replace: true });
+      } catch {
+        nav("/login", { replace: true });
+      } finally {
+        if (alive.current) setChecking(false);
+      }
+    })();
+    return () => {
+      alive.current = false;
+    };
+  }, [nav]);
+
+  async function submitPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (password.length < 8) {
+      setError("密码至少 8 位");
+      return;
+    }
+    if (password !== confirm) {
+      setError("两次输入的密码不一样");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await post("/api/setup/password", { password });
+      nav("/login", { replace: true });
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function fetchKey() {
+    setBusy(true);
+    setError("");
+    try {
+      const r = await get<{ publicKey: string }>("/api/setup/backup-key");
+      setPubKey(r.publicKey);
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyKey() {
+    if (!pubKey) return;
+    try {
+      await navigator.clipboard.writeText(pubKey);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError("复制失败，请手动选中公钥复制");
+    }
+  }
+
+  async function submitRestore(e: React.FormEvent) {
+    e.preventDefault();
+    if (!repo.trim()) {
+      setError("请先填备份仓库地址");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setInfo("正在拉取备份并恢复，服务器会重启一次，请稍候…");
+    try {
+      const r = await post<{ restoring: boolean }>("/api/setup/restore", { repo: repo.trim() });
+      if (!r.restoring) throw new Error("恢复没有启动");
+      // 恢复后站点会重启：轮询设置状态，直到不再需要首次设置（说明备份里的
+      // 密码已生效），再去登录页。超时也不报错，给出下一步。
+      for (let i = 0; i < 40; i++) {
+        await sleep(3_000);
+        if (!alive.current) return;
+        try {
+          const s = await get<{ needsSetup: boolean }>("/api/setup/status");
+          if (!s.needsSetup) {
+            nav("/login", { replace: true });
+            return;
+          }
+        } catch {
+          /* 重启中请求会失败，等下一轮 */
+        }
+      }
+      setInfo("恢复已提交，但还没确认完成。请直接打开登录页，用备份时的密码登录试试。");
+    } catch (err) {
+      setError(errText(err));
+      setInfo("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (checking) {
+    return (
+      <div className="flex min-h-screen flex-col bg-surface text-fg">
+        <div className="flex flex-1 items-center justify-center px-4">
+          <p className="text-sm text-fg-muted">正在检查…</p>
+        </div>
+        <SiteFooter />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col bg-surface text-fg">
+      <div className="flex justify-end p-4">
+        <ThemeToggle />
+      </div>
+
+      <div className="flex flex-1 items-start justify-center px-4 pb-24 sm:items-center sm:pb-32">
+        <div className="w-full max-w-md rounded-2xl border border-border bg-panel p-7 shadow-sm">
+          <div className="mb-6 flex flex-col items-center gap-3">
+            <Logo className="size-10" />
+            <div className="text-center">
+              <h1 className="text-base font-semibold">第一次使用，先设置一下</h1>
+              <p className="mt-0.5 text-xs text-fg-muted">刚装好，还没有管理员密码。选一种方式继续。</p>
+            </div>
+          </div>
+
+          <div className="mb-5 flex justify-center">
+            <Segmented<Mode>
+              label="设置方式"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "password", label: "设置新密码" },
+                { value: "restore", label: "从备份恢复" },
+              ]}
+            />
+          </div>
+
+          {mode === "password" ? (
+            <form onSubmit={submitPassword} className="space-y-4">
+              <Field label="管理密码" hint="至少 8 位，以后登录就用它" error={error || null}>
+                {({ id, describedBy }) => (
+                  <Input id={id} type="password" autoFocus autoComplete="new-password"
+                    aria-describedby={describedBy} invalid={!!error}
+                    value={password} onChange={e => setPassword(e.target.value)} />
+                )}
+              </Field>
+              <Field label="再输一次确认">
+                {({ id, describedBy }) => (
+                  <Input id={id} type="password" autoComplete="new-password"
+                    aria-describedby={describedBy}
+                    value={confirm} onChange={e => setConfirm(e.target.value)} />
+                )}
+              </Field>
+              <Button type="submit" variant="primary" className="w-full" loading={busy}
+                disabled={password.length === 0 || confirm.length === 0}>保存密码并去登录</Button>
+            </form>
+          ) : (
+            <form onSubmit={submitRestore} className="space-y-4">
+              <Field label="备份仓库地址" hint="就是以前备份用的那个私库，如 git@github.com:账号/仓库.git" error={error || null}>
+                {({ id, describedBy }) => (
+                  <Input id={id} autoFocus autoComplete="off" placeholder="git@github.com:账号/仓库.git"
+                    aria-describedby={describedBy} invalid={!!error}
+                    value={repo} onChange={e => setRepo(e.target.value)} />
+                )}
+              </Field>
+              <div className="space-y-2">
+                <Button type="button" variant="secondary" loading={busy} onClick={() => void fetchKey()}>
+                  获取部署公钥
+                </Button>
+                {pubKey && (
+                  <>
+                    <Textarea readOnly rows={3} value={pubKey} className="font-mono text-xs" aria-label="部署公钥" />
+                    <p className="text-xs text-fg-muted">
+                      先把上面这段公钥加到备份仓库的 Settings → Deploy keys（勾选 Allow write access），再点下面的恢复。
+                    </p>
+                    <Button type="button" variant="secondary" onClick={() => void copyKey()}>
+                      {copied ? "已复制" : "复制公钥"}
+                    </Button>
+                  </>
+                )}
+              </div>
+              {info && <p className="text-sm text-fg-muted">{info}</p>}
+              <Button type="submit" variant="primary" className="w-full" loading={busy}
+                disabled={repo.trim().length === 0}>拉取并恢复</Button>
+              <p className="text-xs text-fg-muted">
+                恢复后，任务、监控和密码都会回到备份那天的样子；恢复前现在的数据会自动留一份回滚包。
+              </p>
+            </form>
+          )}
+        </div>
+      </div>
+
+      <SiteFooter />
+    </div>
+  );
+}

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { errText, post } from "../api";
 import { Logo } from "../components/Logo";
 import SiteFooter from "../components/SiteFooter";
@@ -6,10 +7,29 @@ import ThemeToggle from "../components/ThemeToggle";
 import { Button, Field, Input } from "../ui";
 
 export default function Login() {
+  const nav = useNavigate();
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [shaking, setShaking] = useState(false);
+
+  // 全新安装还没设置密码时去 /setup（CF 版没有这个接口，404 就留在登录页）
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/setup/status", { signal: AbortSignal.timeout(5_000) });
+        if (!res.ok) return;
+        const j = (await res.json().catch(() => null)) as { ok?: boolean; data?: { needsSetup?: boolean } } | null;
+        if (alive && j?.data?.needsSetup) nav("/setup", { replace: true });
+      } catch {
+        /* 无此接口或网络异常：留在登录页 */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [nav]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();

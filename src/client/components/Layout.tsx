@@ -4,7 +4,7 @@ import { get, post } from "../api";
 import type { Stats } from "../types";
 import { Menu } from "../ui";
 import {
-  BellRing, ChevronDown, HeartPulse, KeyRound, LayoutDashboard, LogOut, Menu as MenuIcon, RefreshCw, ScrollText, Timer, UserRound, Users, Webhook, X,
+  BellRing, ChevronDown, Database, HeartPulse, KeyRound, LayoutDashboard, LogOut, Menu as MenuIcon, RefreshCw, ScrollText, Timer, UserRound, Users, Webhook, X,
   type LucideIcon,
 } from "../ui/icons";
 import { cx, focusRing } from "../ui/styles";
@@ -13,11 +13,12 @@ import SiteFooter from "./SiteFooter";
 import ErrorBoundary from "./ErrorBoundary";
 import ThemeToggle from "./ThemeToggle";
 
-// 三个设置弹窗只在打开时挂载，拆独立 chunk 按需加载，不进首屏包。
+// 各设置弹窗只在打开时挂载，拆独立 chunk 按需加载，不进首屏包。
 const NotifyDialog = lazy(() => import("./NotifyDialog"));
 const PasswordDialog = lazy(() => import("./PasswordDialog"));
 const TokensDialog = lazy(() => import("./TokensDialog"));
 const UpgradeDialog = lazy(() => import("./UpgradeDialog"));
+const BackupDialog = lazy(() => import("./BackupDialog"));
 
 type Link = {
   to: string; label: string; end: boolean; Icon: LucideIcon;
@@ -74,10 +75,13 @@ export default function Layout() {
   const [notifyOpen, setNotifyOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
   // 热升级入口只在 Node 版显示：CF 版没有 /api/version（404）。
   // 这里只调本地接口探测，不连 GitHub——只有用户点开「检查更新」
   // 弹窗时才真正去查 GitHub 发行版；不用 api.ts 的 get，404/401 时它会抛错或跳登录页。
   const [upgradeSupported, setUpgradeSupported] = useState(false);
+  // 备份与恢复入口同样只在 Node 版显示：CF 版没有 /api/backup/status。
+  const [backupSupported, setBackupSupported] = useState(false);
   const drawerRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -88,6 +92,23 @@ export default function Layout() {
         if (!res.ok) return;
         const j = (await res.json().catch(() => null)) as { ok?: boolean } | null;
         if (alive && j?.ok) setUpgradeSupported(true);
+      } catch {
+        /* 无此接口或网络异常：不显示入口 */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/backup/status", { signal: AbortSignal.timeout(5_000) });
+        if (!res.ok) return;
+        const j = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+        if (alive && j?.ok) setBackupSupported(true);
       } catch {
         /* 无此接口或网络异常：不显示入口 */
       }
@@ -169,6 +190,9 @@ export default function Layout() {
           ...(upgradeSupported
             ? [{ label: "检查更新", icon: <RefreshCw className="size-3.5" />, onSelect: () => setUpgradeOpen(true) }]
             : []),
+          ...(backupSupported
+            ? [{ label: "备份与恢复", icon: <Database className="size-3.5" />, onSelect: () => setBackupOpen(true) }]
+            : []),
           { label: "退出登录", icon: <LogOut className="size-3.5" />, onSelect: () => void logout(), tone: "danger", separator: true },
         ]}
       />
@@ -227,7 +251,7 @@ export default function Layout() {
         <div className="mt-auto"><SiteFooter /></div>
       </div>
 
-      {/* 三个弹窗各包一层边界：某个 chunk 加载失败只锁死它自己，不连坐另外两个 */}
+      {/* 各弹窗各包一层边界：某个 chunk 加载失败只锁死它自己，不连坐另外几个 */}
       <ErrorBoundary fallback={null}>
         <Suspense fallback={null}>
           {pwOpen && <PasswordDialog open onClose={() => setPwOpen(false)} />}
@@ -246,6 +270,11 @@ export default function Layout() {
       <ErrorBoundary fallback={null}>
         <Suspense fallback={null}>
           {upgradeOpen && <UpgradeDialog open onClose={() => setUpgradeOpen(false)} />}
+        </Suspense>
+      </ErrorBoundary>
+      <ErrorBoundary fallback={null}>
+        <Suspense fallback={null}>
+          {backupOpen && <BackupDialog open onClose={() => setBackupOpen(false)} />}
         </Suspense>
       </ErrorBoundary>
     </div>

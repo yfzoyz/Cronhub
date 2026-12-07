@@ -1,0 +1,131 @@
+// 首次访问设置（仅 Node 版）：全新安装后第一次打开站点，没有管理员密码，
+// 必须先设置密码，或从备份仓库拉取还原。挂 node/server.ts，不进 src/server
+// （CF 版有自己的部署变量，不走这套）。
+// 安全要点：未设置完成前，登录一律拒绝（node/server.ts 在 /api/auth/login
+// 前拦截）；设置接口只在 needsSetup 时可用，成功一次后永久关闭；
+// TOKEN_ENC_KEY 生成后立即写 config.json 并更新内存，不用重启。
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { hashPassword } from "../src/server/crypto";
+import { invalidateAuthState, KEY_PASSWORD_HASH } from "../src/server/settings";
+import type { Env } from "../src/server/types";
+import {
+  backupRepoDir,
+  ensureBackupSetup,
+  ensureDeployKey,
+  latestBackupCommit,
+  parseBackupRepo,
+  readLiveConfig,
+  restoreBackup,
+  syncBackupRepo,
+  writeLiveConfig,
+  type BackupDeps,
+  type ExecFn,
+  type KeyRunner,
+  type SettingsStore,
+} from "./backup";
+
+export type SetupDeps = {
+  env: Env;
+  store: SettingsStore;
+  configPath: string;
+  backupDeps: BackupDeps;
+  /** 部署变量/配置里的 ADMIN_PASSWORD（live 读）：有它就不算未设置 */
+  adminPassword: () => string;
+  /** 更新内存里的 env.TOKEN_ENC_KEY 与 fileCfg（免重启生效） */
+  setTokenEncKey: (key: string) => void;
+  keyRunner?: KeyRunner;
+  exec?: ExecFn;
+  shell?: (cmd: string, env?: NodeJS.ProcessEnv) => Promise<{ ok: boolean; output: string }>;
+};
+
+/** 还需要首次设置 = settings 里没有密码哈希，且部署变量/配置里也没有管理员密码 */
+export async function needsSetup(deps: SetupDeps): Promise<boolean> {
+  const hash = await deps.store.get(KEY_PASSWORD_HASH);
+  if (hash) return false;
+  return !deps.adminPassword();
+}
+
+const jsonOk = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
+const jsonErr = (error: string, status: number) => Response.json({ ok: false, error }, { status });
+
+async function readJsonBody(req: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const b = (await req.json()) as unknown;
+    return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function handleSetupStatus(_req: Request, deps: SetupDeps): Promise<Response> {
+  return jsonOk({ needsSetup: await needsSetup(deps) });
+}
+
+export async function handleSetupPassword(req: Request, deps: SetupDeps): Promise<Response> {
+  if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
+  if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
+  const body = await readJsonBody(req);
+  const pw = body && typeof body.password === "string" ? body.password : "";
+  if (pw.length < 8 || pw.length > 100) return jsonErr("密码至少 8 位，最多 100 位", 400);
+  await deps.store.set(KEY_PASSWORD_HASH, await hashPassword(pw));
+  invalidateAuthState();
+  // TOKEN_ENC_KEY：已有就保留（恢复过的配置里可能已有），没有才生成
+  const cfg = readLiveConfig(deps.configPath);
+  let key = cfg.TOKEN_ENC_KEY ?? "";
+  if (!key) {
+    key = randomBytes(32).toString("hex");
+    cfg.TOKEN_ENC_KEY = key;
+    if (!cfg.SCHEDULER_MODE) cfg.SCHEDULER_MODE = "interval";
+    writeLiveConfig(deps.configPath, cfg);
+  }
+  deps.setTokenEncKey(key);
+  return jsonOk({ done: true });
+}
+
+export async function handleSetupBackupKey(_req: Request, deps: SetupDeps): Promise<Response> {
+  if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
+  try {
+    const { publicKey } = ensureDeployKey(deps.backupDeps.home, deps.keyRunner);
+    return jsonOk({ publicKey });
+  } catch (e) {
+    return jsonErr(`生成部署公钥失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
+  }
+}
+
+export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise<Response> {
+  if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
+  if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
+  const body = await readJsonBody(req);
+  const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) {
+    return jsonErr("仓库地址格式不对，只支持 git@github.com:账号/仓库.git 或 https://github.com/账号/仓库.git", 400);
+  }
+  const backupDeps: BackupDeps = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
+  try {
+    ensureDeployKey(backupDeps.home, deps.keyRunner);
+    await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec });
+    const dir = backupRepoDir(backupDeps);
+    if (!existsSync(join(dir, "cronhub.db")) || !existsSync(join(dir, "config.json"))) {
+      return jsonErr("备份仓库里没有 cronhub.db 或 config.json", 400);
+    }
+    const commit = await latestBackupCommit(backupDeps);
+    await restoreBackup(deps.store, backupDeps, { commit }, {
+      // 恢复后、重启前补写 backup.sh 与 BACKUP_TOKEN（写进恢复后的 config.json，
+      // 这样重启后定时备份立即可用；settings 的写入走旧库、重启后丢弃，无妨）
+      onRestored: async () => {
+        await ensureBackupSetup(parsed.sshUrl, deps.store, {
+          home: backupDeps.home,
+          appDir: backupDeps.appDir,
+          configPath: backupDeps.configPath,
+          keyRunner: deps.keyRunner,
+        });
+      },
+    });
+    return jsonOk({ restoring: true });
+  } catch (e) {
+    return jsonErr(`恢复失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
+  }
+}

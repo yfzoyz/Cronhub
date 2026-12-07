@@ -8,8 +8,11 @@
 // 检查只在用户点开「检查更新」弹窗时触发；菜单入口是否显示靠本地的
 // GET /api/version 探测，不连 GitHub。
 // 接口只挂在 node/server.ts，不进 src/server——CF Workers 版无法自我
-// 升级；升级不碰用户数据与配置：oneclick.sh upgrade 只换 app.js/public/
-// version.json，不覆盖 config.json 与 cronhub.db。
+// 升级；升级不碰用户数据与配置：内置升级步骤只换 app.js/public/
+// version.json/schema.sql，不覆盖 config.json 与 cronhub.db。
+// 注意：升级不再调 oneclick.sh（oneclick 只做全新安装）；升级步骤
+// 由 buildUpgradeCommand 拼装（git 拉取分支 + 拷文件 + devil 重启），
+// 测试覆盖命令内容。
 import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -165,8 +168,10 @@ export type UpgradeDeps = {
   checkpoint?: () => void;
   /** 测试注入：fetch 实现 */
   fetchFn?: typeof fetch;
-  /** 测试注入：oneclick.sh 路径；默认 ~/cronhub-src/oneclick.sh */
-  oneclickPath?: string;
+  /** 测试注入：spawn 实现（默认 node:child_process 的 spawn） */
+  spawnImpl?: typeof spawn;
+  /** 测试注入：附加到升级子进程的环境变量（如 fake git/devil 的 PATH） */
+  spawnEnv?: NodeJS.ProcessEnv;
 };
 
 const jsonOk = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
@@ -210,8 +215,41 @@ export async function handleUpgradeCheck(req: Request, deps: UpgradeDeps): Promi
 
 let upgradeRunning = false;
 
-/** 一键升级：先备份当前站点目录，再 detached 后台跑 oneclick.sh upgrade，
- * 立即返回 {upgrading:true}。oneclick 末尾会 devil www restart，旧进程被
+/**
+ * 内置升级命令（oneclick.sh 只做全新安装，升级不再经过它）：
+ * 拉取 ~/cronhub-src 到 serv00-ct8（没有就 clone）→ 拷 dist-node 的
+ * app.js、version.json、public/、src/schema.sql 到站点目录 → 权限
+ * → devil www restart。只换程序文件，不碰 config.json 与 cronhub.db。
+ */
+export function buildUpgradeCommand(deps: UpgradeDeps): string {
+  const srcDir = join(deps.home, "cronhub-src");
+  const lines: string[] = ["set -e"];
+  if (!existsSync(join(srcDir, ".git"))) {
+    lines.push(
+      `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}"`,
+    );
+  } else {
+    lines.push(
+      `cd "${srcDir}" && git fetch --depth 1 origin ${GITHUB_BRANCH} && git reset --hard origin/${GITHUB_BRANCH}`,
+    );
+  }
+  lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "分支里没有 dist-node/app.js"; exit 1; }`);
+  lines.push(`mkdir -p "${deps.appDir}/src"`);
+  lines.push(`cp "${srcDir}/dist-node/app.js" "${deps.appDir}/app.js"`);
+  lines.push(
+    `cp "${srcDir}/dist-node/version.json" "${deps.appDir}/version.json" 2>/dev/null || echo "警告: 分支里没有 version.json（旧构建）"`,
+  );
+  lines.push(`rm -rf "${deps.appDir}/public"`);
+  lines.push(`cp -r "${srcDir}/dist-node/public" "${deps.appDir}/public"`);
+  lines.push(`cp "${srcDir}/src/schema.sql" "${deps.appDir}/src/schema.sql"`);
+  lines.push(`chmod -R a+rX "${deps.appDir}/public"`);
+  lines.push(`chmod 644 "${deps.appDir}/app.js" "${deps.appDir}/version.json"`);
+  lines.push(`devil www restart "${deps.domain}"`);
+  return lines.join("\n");
+}
+
+/** 一键升级：先备份当前站点目录，再 detached 后台跑内置升级命令，
+ * 立即返回 {upgrading:true}。命令末尾会 devil www restart，旧进程被
  * 新进程取代；前端轮询 /api/upgrade/check 直到 updateAvailable 变成 false。 */
 export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promise<Response> {
   if (upgradeRunning) return jsonErr("升级已在进行中", 409);
@@ -228,17 +266,13 @@ export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promi
     mkdirSync(backupDir, { recursive: true });
     cpSync(deps.appDir, backupDir, { recursive: true });
     const logPath = join(backupDir, "upgrade.log");
-    const script = deps.oneclickPath ?? join(deps.home, "cronhub-src", "oneclick.sh");
-    const srcDir = join(deps.home, "cronhub-src");
-    // oneclick 不存在时先 clone 分支；存在时它自己 git pull 更新
-    const cmd = existsSync(script)
-      ? `bash "${script}" upgrade`
-      : `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}" && bash "${srcDir}/oneclick.sh" upgrade`;
+    const cmd = buildUpgradeCommand(deps);
     const logFd = openSync(logPath, "a");
-    const child = spawn("bash", ["-c", cmd], {
+    const spawnFn = deps.spawnImpl ?? spawn;
+    const child = spawnFn("bash", ["-c", cmd], {
       detached: true,
       stdio: ["ignore", logFd, logFd],
-      env: { ...process.env, DOMAIN: deps.domain, HOME: deps.home },
+      env: { ...process.env, DOMAIN: deps.domain, HOME: deps.home, ...(deps.spawnEnv ?? {}) },
     });
     child.on("exit", () => {
       upgradeRunning = false;

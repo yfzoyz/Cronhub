@@ -10,6 +10,6 @@ export {
   CircleCheck, CircleX, CircleAlert, LoaderCircle,
   // 领域
   GitBranch, Timer, ArrowRight, Inbox, KeyRound, LogOut, UserRound,
-  Activity, BellRing, HeartPulse, Globe, Webhook,
+  Activity, BellRing, HeartPulse, Globe, Webhook, Database,
 } from "lucide-react";
 export type { LucideIcon } from "lucide-react";

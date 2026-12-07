@@ -1,12 +1,33 @@
 "use strict";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
 
 // node/server.ts
-var import_node_fs2 = require("node:fs");
-var import_node_path3 = require("node:path");
+var import_node_fs4 = require("node:fs");
+var import_node_path5 = require("node:path");
 var import_node_url = require("node:url");
-var import_node_child_process2 = require("node:child_process");
-var import_node_crypto2 = require("node:crypto");
-var import_node_path4 = require("node:path");
+var import_node_child_process3 = require("node:child_process");
+var import_node_crypto4 = require("node:crypto");
 
 // node_modules/@hono/node-server/dist/constants-BLSFu_RU.mjs
 var X_ALREADY_SENT = "x-hono-already-sent";
@@ -7139,6 +7160,32 @@ async function handleUpgradeCheck(req, deps) {
   }
 }
 var upgradeRunning = false;
+function buildUpgradeCommand(deps) {
+  const srcDir = (0, import_node_path2.join)(deps.home, "cronhub-src");
+  const lines = ["set -e"];
+  if (!(0, import_node_fs.existsSync)((0, import_node_path2.join)(srcDir, ".git"))) {
+    lines.push(
+      `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}"`
+    );
+  } else {
+    lines.push(
+      `cd "${srcDir}" && git fetch --depth 1 origin ${GITHUB_BRANCH} && git reset --hard origin/${GITHUB_BRANCH}`
+    );
+  }
+  lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "\u5206\u652F\u91CC\u6CA1\u6709 dist-node/app.js"; exit 1; }`);
+  lines.push(`mkdir -p "${deps.appDir}/src"`);
+  lines.push(`cp "${srcDir}/dist-node/app.js" "${deps.appDir}/app.js"`);
+  lines.push(
+    `cp "${srcDir}/dist-node/version.json" "${deps.appDir}/version.json" 2>/dev/null || echo "\u8B66\u544A: \u5206\u652F\u91CC\u6CA1\u6709 version.json\uFF08\u65E7\u6784\u5EFA\uFF09"`
+  );
+  lines.push(`rm -rf "${deps.appDir}/public"`);
+  lines.push(`cp -r "${srcDir}/dist-node/public" "${deps.appDir}/public"`);
+  lines.push(`cp "${srcDir}/src/schema.sql" "${deps.appDir}/src/schema.sql"`);
+  lines.push(`chmod -R a+rX "${deps.appDir}/public"`);
+  lines.push(`chmod 644 "${deps.appDir}/app.js" "${deps.appDir}/version.json"`);
+  lines.push(`devil www restart "${deps.domain}"`);
+  return lines.join("\n");
+}
 async function handleUpgradeApply(req, deps) {
   if (upgradeRunning) return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
   if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
@@ -7154,14 +7201,13 @@ async function handleUpgradeApply(req, deps) {
     (0, import_node_fs.mkdirSync)(backupDir, { recursive: true });
     (0, import_node_fs.cpSync)(deps.appDir, backupDir, { recursive: true });
     const logPath = (0, import_node_path2.join)(backupDir, "upgrade.log");
-    const script = deps.oneclickPath ?? (0, import_node_path2.join)(deps.home, "cronhub-src", "oneclick.sh");
-    const srcDir = (0, import_node_path2.join)(deps.home, "cronhub-src");
-    const cmd = (0, import_node_fs.existsSync)(script) ? `bash "${script}" upgrade` : `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}" && bash "${srcDir}/oneclick.sh" upgrade`;
+    const cmd = buildUpgradeCommand(deps);
     const logFd = (0, import_node_fs.openSync)(logPath, "a");
-    const child = (0, import_node_child_process.spawn)("bash", ["-c", cmd], {
+    const spawnFn = deps.spawnImpl ?? import_node_child_process.spawn;
+    const child = spawnFn("bash", ["-c", cmd], {
       detached: true,
       stdio: ["ignore", logFd, logFd],
-      env: { ...process.env, DOMAIN: deps.domain, HOME: deps.home }
+      env: { ...process.env, DOMAIN: deps.domain, HOME: deps.home, ...deps.spawnEnv ?? {} }
     });
     child.on("exit", () => {
       upgradeRunning = false;
@@ -7177,29 +7223,649 @@ async function handleUpgradeApply(req, deps) {
   }
 }
 
+// node/backup.ts
+var import_node_child_process2 = require("node:child_process");
+var import_node_fs2 = require("node:fs");
+var import_node_crypto2 = require("node:crypto");
+var import_node_path3 = require("node:path");
+var import_node_os = require("node:os");
+var KEY_BACKUP_ENABLED = "backup_enabled";
+var KEY_BACKUP_TIME = "backup_time";
+var KEY_BACKUP_TIMEZONE = "backup_timezone";
+var KEY_BACKUP_REPO = "backup_repo";
+var KEY_BACKUP_LAST_AT = "backup_last_at";
+var KEY_BACKUP_LAST_STATUS = "backup_last_status";
+var KEY_BACKUP_LAST_ERROR = "backup_last_error";
+var KEY_BACKUP_LAST_DATE = "backup_last_date";
+var DEFAULT_BACKUP_TIME = "02:30";
+var DEFAULT_BACKUP_TIMEZONE = "Asia/Shanghai";
+var BACKUP_TIMEOUT_MS = 18e4;
+var backupRunning = false;
+function isBackupRunning() {
+  return backupRunning;
+}
+function tryAcquireBackupLock() {
+  if (backupRunning) return false;
+  backupRunning = true;
+  return true;
+}
+function releaseBackupLock() {
+  backupRunning = false;
+}
+function isValidBackupTime(v) {
+  const m = /^(\d{2}):(\d{2})$/.exec(v);
+  if (!m) return false;
+  return Number(m[1]) <= 23 && Number(m[2]) <= 59;
+}
+function isValidTimezone2(tz) {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function tzOffsetMs(tz, ts) {
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  });
+  const parts = dtf.formatToParts(new Date(ts));
+  const get = (t) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  const asUTC = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second"));
+  return asUTC - ts;
+}
+function zonedTimeToUtc(dateStr, timeStr, tz) {
+  const target = Date.parse(`${dateStr}T${timeStr}:00Z`);
+  let utc = target - tzOffsetMs(tz, target);
+  for (let i = 0; i < 3; i++) {
+    const next = target - tzOffsetMs(tz, utc);
+    if (next === utc) break;
+    utc = next;
+  }
+  return utc;
+}
+function dateInTimezone(now, tz) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(new Date(now));
+}
+function nextBackupAt(now, time, tz) {
+  const today = dateInTimezone(now, tz);
+  let cand = zonedTimeToUtc(today, time, tz);
+  if (cand <= now) {
+    const tomorrow = dateInTimezone(now + 24 * 3600 * 1e3, tz);
+    cand = zonedTimeToUtc(tomorrow, time, tz);
+    if (cand <= now) cand = zonedTimeToUtc(dateInTimezone(cand + 24 * 3600 * 1e3, tz), time, tz);
+  }
+  return cand;
+}
+var SSH_RE = /^git@github\.com:([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
+var HTTPS_RE = /^https:\/\/github\.com\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
+function parseBackupRepo(repo) {
+  const m = SSH_RE.exec(repo.trim()) ?? HTTPS_RE.exec(repo.trim());
+  if (!m) return null;
+  const [, owner, name] = m;
+  return { owner, name, sshUrl: `git@github.com:${owner}/${name}.git`, httpsUrl: `https://github.com/${owner}/${name}.git` };
+}
+function defaultKeyRunner(file, args) {
+  const out = (0, import_node_child_process2.execFileSync)(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return { stdout: typeof out === "string" ? out : "" };
+}
+function ensureDeployKey(home, runner = defaultKeyRunner) {
+  const sshDir = (0, import_node_path3.join)(home, ".ssh");
+  (0, import_node_fs2.mkdirSync)(sshDir, { recursive: true });
+  try {
+    (0, import_node_fs2.chmodSync)(sshDir, 448);
+  } catch {
+  }
+  const keyPath = (0, import_node_path3.join)(sshDir, "cronhub_backup");
+  const pubPath = `${keyPath}.pub`;
+  let created = false;
+  if (!(0, import_node_fs2.existsSync)(keyPath)) {
+    runner("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "cronhub-backup@ct8", "-f", keyPath]);
+    created = true;
+  }
+  const pub = runner("ssh-keygen", ["-y", "-f", keyPath]).stdout.trim();
+  if (!pub) throw new Error("\u8BFB\u53D6\u90E8\u7F72\u516C\u94A5\u5931\u8D25");
+  (0, import_node_fs2.writeFileSync)(pubPath, `${pub}
+`, "utf8");
+  return { publicKey: pub, created };
+}
+function gitSshEnv(home) {
+  return {
+    GIT_SSH_COMMAND: `ssh -i ${(0, import_node_path3.join)(home, ".ssh", "cronhub_backup")} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`
+  };
+}
+function readLiveConfig(configPath2) {
+  try {
+    const raw2 = JSON.parse((0, import_node_fs2.readFileSync)(configPath2, "utf8"));
+    if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) return raw2;
+  } catch {
+  }
+  return {};
+}
+function writeLiveConfig(configPath2, cfg2) {
+  (0, import_node_fs2.writeFileSync)(configPath2, `${JSON.stringify(cfg2, null, 2)}
+`, "utf8");
+  (0, import_node_fs2.chmodSync)(configPath2, 384);
+}
+function buildBackupScriptContent(opts) {
+  return `#!/bin/bash
+set -e
+APPDIR=${opts.appDir}
+BK=${opts.backupDir}
+export GIT_SSH_COMMAND="ssh -i ~/.ssh/cronhub_backup -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+[ -d "$BK/.git" ] || git clone ${opts.backupRepo} "$BK"
+cd "$BK"
+git pull --ff-only
+NODE=""
+for v in 26 24 22 20 18; do
+  B=/usr/local/bin/node$v
+  [ -x "$B" ] || continue
+  if $B -e "require('node:sqlite')" 2>/dev/null; then NODE=$B; break; fi
+done
+[ -n "$NODE" ] || NODE=$(command -v node || echo node)
+$NODE -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close()" "$APPDIR/cronhub.db" || true
+cp "$APPDIR/cronhub.db" ./cronhub.db
+cp "$APPDIR/config.json" ./config.json
+git add -A
+git -c user.name="ct8-backup" -c user.email="backup@ct8.local" commit -m "backup $(date -u +%FT%TZ)" || exit 0
+git push
+`;
+}
+async function ensureBackupSetup(repo, store2, deps) {
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9");
+  const { publicKey, created } = ensureDeployKey(deps.home, deps.keyRunner);
+  const scriptPath = (0, import_node_path3.join)(deps.home, "backup.sh");
+  (0, import_node_fs2.writeFileSync)(
+    scriptPath,
+    buildBackupScriptContent({
+      appDir: deps.appDir,
+      backupDir: (0, import_node_path3.join)(deps.home, "cronhub-backup-repo"),
+      backupRepo: parsed.sshUrl
+    }),
+    "utf8"
+  );
+  (0, import_node_fs2.chmodSync)(scriptPath, 493);
+  const cfg2 = readLiveConfig(deps.configPath);
+  if (!cfg2.BACKUP_TOKEN) cfg2.BACKUP_TOKEN = (0, import_node_crypto2.randomBytes)(24).toString("hex");
+  cfg2.BACKUP_REPO = parsed.sshUrl;
+  writeLiveConfig(deps.configPath, cfg2);
+  await store2.set(KEY_BACKUP_REPO, parsed.sshUrl);
+  return { publicKey, created };
+}
+function execFileAsync(file, args, opts = {}) {
+  return new Promise((resolve) => {
+    (0, import_node_child_process2.execFile)(
+      file,
+      args,
+      { timeout: opts.timeout ?? BACKUP_TIMEOUT_MS, maxBuffer: 1 << 20, env: { ...process.env, ...opts.env } },
+      (err, stdout, stderr) => {
+        const output = `${stdout}
+${stderr}`.trim().slice(-2e4);
+        if (err) resolve({ ok: false, output: output || String(err.message) });
+        else resolve({ ok: true, output });
+      }
+    );
+  });
+}
+function shellQuote(s) {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+function backupScriptPath(deps) {
+  return deps.backupScript ?? (0, import_node_path3.join)(deps.home, "backup.sh");
+}
+function backupRepoDir(deps) {
+  return deps.backupDir ?? (0, import_node_path3.join)(deps.home, "cronhub-backup-repo");
+}
+async function defaultCheckpoint(dbPath2) {
+  if (!(0, import_node_fs2.existsSync)(dbPath2)) return;
+  const { DatabaseSync: DatabaseSync2 } = await import("node:sqlite");
+  const db2 = new DatabaseSync2(dbPath2);
+  try {
+    db2.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } finally {
+    db2.close();
+  }
+}
+function defaultRestart(domain) {
+  const child = (0, import_node_child_process2.spawn)("bash", ["-c", `sleep 2; devil www restart "${domain}"`], {
+    detached: true,
+    stdio: "ignore"
+  });
+  child.unref();
+}
+function defaultNotifyFailure(env2) {
+  return async (error) => {
+    try {
+      const channels = await getChannels(env2);
+      if (channels.length === 0) return;
+      const payload = {
+        event: "job_failed",
+        title: `[\u5B9A\u65F6\u5907\u4EFD] [\u274C \u5907\u4EFD\u5931\u8D25] ${error}`.slice(0, 500),
+        body: ""
+      };
+      await Promise.allSettled(channels.map((ch) => sendNotify(ch, payload)));
+    } catch {
+    }
+  };
+}
+function makeNotifyFailure(env2) {
+  return defaultNotifyFailure(env2);
+}
+async function doBackup(deps) {
+  try {
+    await (deps.checkpoint ?? (() => defaultCheckpoint((0, import_node_path3.join)(deps.appDir, "cronhub.db"))))();
+  } catch {
+  }
+  const exec = deps.exec ?? execFileAsync;
+  const r = await exec("bash", [backupScriptPath(deps)], { timeout: BACKUP_TIMEOUT_MS });
+  return r.ok ? { ok: true } : { ok: false, error: (r.output || "\u5907\u4EFD\u811A\u672C\u6267\u884C\u5931\u8D25").slice(0, 500) };
+}
+async function startBackup(store2, deps, opts) {
+  if (!tryAcquireBackupLock()) return { ok: false, error: "\u5907\u4EFD\u6B63\u5728\u8FDB\u884C\u4E2D" };
+  try {
+    const now = opts.now ?? Date.now();
+    if (opts.daily) {
+      const tz = await store2.get(KEY_BACKUP_TIMEZONE) || DEFAULT_BACKUP_TIMEZONE;
+      await store2.set(KEY_BACKUP_LAST_DATE, dateInTimezone(now, tz));
+    }
+    await store2.set(KEY_BACKUP_LAST_AT, String(now));
+    await store2.set(KEY_BACKUP_LAST_STATUS, "running");
+    await store2.set(KEY_BACKUP_LAST_ERROR, "");
+    let result;
+    try {
+      result = await doBackup(deps);
+    } catch (e) {
+      result = { ok: false, error: `\u5907\u4EFD\u6267\u884C\u5F02\u5E38\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`.slice(0, 500) };
+    }
+    await store2.set(KEY_BACKUP_LAST_AT, String(Date.now()));
+    await store2.set(KEY_BACKUP_LAST_STATUS, result.ok ? "success" : "failed");
+    await store2.set(KEY_BACKUP_LAST_ERROR, result.ok ? "" : result.error ?? "\u5907\u4EFD\u5931\u8D25");
+    if (!result.ok && deps.notifyFailure) {
+      try {
+        await deps.notifyFailure(result.error ?? "\u5907\u4EFD\u5931\u8D25");
+      } catch {
+      }
+    }
+    return result;
+  } finally {
+    releaseBackupLock();
+  }
+}
+var dueCheckRunning = false;
+async function runBackupIfDue(store2, deps, now = Date.now()) {
+  if (dueCheckRunning) return { ran: false, reason: "checking" };
+  dueCheckRunning = true;
+  try {
+    const enabled = await store2.get(KEY_BACKUP_ENABLED);
+    if (enabled !== "1") return { ran: false, reason: "disabled" };
+    if (!(0, import_node_fs2.existsSync)(backupScriptPath(deps))) return { ran: false, reason: "not-configured" };
+    const time = await store2.get(KEY_BACKUP_TIME) || DEFAULT_BACKUP_TIME;
+    const tz = await store2.get(KEY_BACKUP_TIMEZONE) || DEFAULT_BACKUP_TIMEZONE;
+    const today = dateInTimezone(now, tz);
+    if (await store2.get(KEY_BACKUP_LAST_DATE) === today) return { ran: false, reason: "already-done" };
+    if (now < zonedTimeToUtc(today, time, tz)) return { ran: false, reason: "not-due" };
+    if (isBackupRunning()) return { ran: false, reason: "running" };
+    await store2.set(KEY_BACKUP_LAST_DATE, today);
+    void startBackup(store2, deps, { daily: true, now }).catch(
+      (e) => console.error("backup error:", e instanceof Error ? e.message : e)
+    );
+    return { ran: true };
+  } finally {
+    dueCheckRunning = false;
+  }
+}
+async function readBackupStatus(store2, deps) {
+  const [enabled, time, tz, repoSetting, lastAt, lastStatus, lastError, lastDate] = await Promise.all([
+    store2.get(KEY_BACKUP_ENABLED),
+    store2.get(KEY_BACKUP_TIME),
+    store2.get(KEY_BACKUP_TIMEZONE),
+    store2.get(KEY_BACKUP_REPO),
+    store2.get(KEY_BACKUP_LAST_AT),
+    store2.get(KEY_BACKUP_LAST_STATUS),
+    store2.get(KEY_BACKUP_LAST_ERROR),
+    store2.get(KEY_BACKUP_LAST_DATE)
+  ]);
+  const cfg2 = readLiveConfig(deps.configPath);
+  const repo = repoSetting ?? cfg2.BACKUP_REPO ?? null;
+  const t = time && isValidBackupTime(time) ? time : DEFAULT_BACKUP_TIME;
+  const zone = tz && isValidTimezone2(tz) ? tz : DEFAULT_BACKUP_TIMEZONE;
+  const isEnabled = enabled === "1";
+  const configured = (0, import_node_fs2.existsSync)(backupScriptPath(deps));
+  const now = Date.now();
+  let nextRunAt = null;
+  if (isEnabled && configured) {
+    const today = dateInTimezone(now, zone);
+    nextRunAt = lastDate === today ? zonedTimeToUtc(dateInTimezone(now + 24 * 3600 * 1e3, zone), t, zone) : nextBackupAt(now, t, zone);
+  }
+  const lastAtNum = lastAt ? Number(lastAt) : NaN;
+  return {
+    configured,
+    enabled: isEnabled,
+    time: t,
+    timezone: zone,
+    repo,
+    nextRunAt,
+    lastAt: Number.isFinite(lastAtNum) && lastAtNum > 0 ? lastAtNum : null,
+    lastStatus: lastStatus || null,
+    lastError: lastError || null,
+    running: isBackupRunning()
+  };
+}
+async function listBackups(deps) {
+  const dir = backupRepoDir(deps);
+  const exec = deps.exec ?? execFileAsync;
+  let commits = [];
+  if ((0, import_node_fs2.existsSync)((0, import_node_path3.join)(dir, ".git"))) {
+    const r = await exec("git", ["-C", dir, "log", "--format=%H%x00%ad%x00%s", "--date=iso", "-n", "10"], {
+      env: gitSshEnv(deps.home)
+    });
+    if (r.ok) {
+      for (const line of r.output.split("\n")) {
+        const parts = line.split("\0");
+        if (parts.length >= 3 && /^[0-9a-f]{40}$/.test(parts[0] ?? "")) {
+          commits.push({ commit: parts[0], short: parts[0].slice(0, 7), date: parts[1], subject: parts[2] });
+        }
+      }
+    }
+  }
+  const tars = [];
+  try {
+    for (const name of (0, import_node_fs2.readdirSync)(deps.home)) {
+      if (!/^[^\n/]+-backup-\d{8}-\d{6}\.tar\.gz$/.test(name)) continue;
+      try {
+        const st = (0, import_node_fs2.statSync)((0, import_node_path3.join)(deps.home, name));
+        if (st.isFile()) tars.push({ name, mtime: st.mtimeMs, size: st.size });
+      } catch {
+      }
+    }
+  } catch {
+  }
+  tars.sort((a, b) => b.mtime - a.mtime);
+  return { commits, tars };
+}
+function validateRestoreTarget(sel) {
+  const { commit, tar } = sel;
+  if (commit && tar || !commit && !tar) throw new Error("\u8BF7\u9009\u62E9\u4E00\u4E2A\u5907\u4EFD");
+  if (commit && !/^[0-9a-f]{7,40}$/.test(commit)) throw new Error("\u5907\u4EFD\u7248\u672C\u683C\u5F0F\u4E0D\u5BF9");
+  if (tar) {
+    if (tar.includes("/") || tar.includes("..") || !/^[^\n/]+-backup-\d{8}-\d{6}\.tar\.gz$/.test(tar)) {
+      throw new Error("\u5907\u4EFD\u5305\u8DEF\u5F84\u4E0D\u5408\u6CD5");
+    }
+  }
+  return { commit, tar };
+}
+async function syncBackupRepo(repo, deps) {
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9");
+  const dir = deps.backupDir ?? (0, import_node_path3.join)(deps.home, "cronhub-backup-repo");
+  const exec = deps.exec ?? execFileAsync;
+  const env2 = gitSshEnv(deps.home);
+  if (!(0, import_node_fs2.existsSync)((0, import_node_path3.join)(dir, ".git"))) {
+    const r = await exec("git", ["clone", parsed.sshUrl, dir], { env: env2 });
+    if (!r.ok) throw new Error("\u62C9\u53D6\u5907\u4EFD\u4ED3\u5E93\u5931\u8D25\uFF0C\u8BF7\u5148\u628A\u90E8\u7F72\u516C\u94A5\u52A0\u5230\u5907\u4EFD\u4ED3\u5E93\u7684 Deploy keys\uFF08\u52FE\u9009\u5199\u6743\u9650\uFF09\u518D\u8BD5");
+  } else {
+    const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env: env2 });
+    if (!r.ok) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u66F4\u65B0\u5931\u8D25");
+  }
+}
+async function latestBackupCommit(deps) {
+  const exec = deps.exec ?? execFileAsync;
+  const r = await exec("git", ["-C", backupRepoDir(deps), "rev-parse", "HEAD"], { env: gitSshEnv(deps.home) });
+  const sha = r.output.trim();
+  if (!r.ok || !/^[0-9a-f]{40}$/.test(sha)) throw new Error("\u8BFB\u53D6\u5907\u4EFD\u6700\u65B0\u7248\u672C\u5931\u8D25");
+  return sha;
+}
+async function restoreBackup(_store, deps, sel, opts = {}) {
+  const target = validateRestoreTarget(sel);
+  const shell = deps.shell ?? ((cmd, env2) => execFileAsync("bash", ["-c", cmd], { env: env2 }));
+  const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:]/g, "").replace("T", "-").split(".")[0];
+  const preRestore = (0, import_node_path3.join)(deps.home, `cronhub-pre-restore-${ts}.tar.gz`);
+  const dbPath2 = (0, import_node_path3.join)(deps.appDir, "cronhub.db");
+  const cfgPath = (0, import_node_path3.join)(deps.appDir, "config.json");
+  const files = [];
+  if ((0, import_node_fs2.existsSync)(dbPath2)) files.push("cronhub.db");
+  if ((0, import_node_fs2.existsSync)(cfgPath)) files.push("config.json");
+  if (files.length > 0) {
+    const r = await shell(
+      `cd ${shellQuote(deps.appDir)} && tar -czf ${shellQuote(preRestore)} ${files.map(shellQuote).join(" ")}`
+    );
+    if (!r.ok) throw new Error("\u5F53\u524D\u6570\u636E\u6253\u5305\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u6062\u590D");
+  }
+  try {
+    await (deps.checkpoint ?? (() => defaultCheckpoint(dbPath2)))();
+  } catch {
+  }
+  if (target.commit) {
+    const dir = backupRepoDir(deps);
+    const r = await shell(
+      `git -C ${shellQuote(dir)} show ${target.commit}:cronhub.db > ${shellQuote(dbPath2)} && git -C ${shellQuote(dir)} show ${target.commit}:config.json > ${shellQuote(cfgPath)}`,
+      gitSshEnv(deps.home)
+    );
+    if (!r.ok) throw new Error("\u4ECE\u5907\u4EFD\u4ED3\u5E93\u53D6\u6587\u4EF6\u5931\u8D25");
+  } else {
+    const tarPath = (0, import_node_path3.join)(deps.home, target.tar);
+    if (!(0, import_node_fs2.existsSync)(tarPath)) throw new Error("\u5907\u4EFD\u5305\u4E0D\u5B58\u5728");
+    const list = await shell(`tar -tzf ${shellQuote(tarPath)}`);
+    if (!list.ok) throw new Error("\u5907\u4EFD\u5305\u65E0\u6CD5\u8BFB\u53D6");
+    const entries = list.output.split("\n").map((s) => s.trim()).filter(Boolean);
+    const dbEntry = entries.find((e) => e.endsWith("/cronhub.db"));
+    const cfgEntry = entries.find((e) => e.endsWith("/config.json"));
+    if (!dbEntry || !cfgEntry) throw new Error("\u5907\u4EFD\u5305\u91CC\u6CA1\u6709 cronhub.db \u6216 config.json");
+    const tmp = (0, import_node_fs2.mkdtempSync)((0, import_node_path3.join)((0, import_node_os.tmpdir)(), "cronhub-restore-"));
+    try {
+      const r = await shell(
+        `tar -xzf ${shellQuote(tarPath)} -C ${shellQuote(tmp)} ${shellQuote(dbEntry)} ${shellQuote(cfgEntry)}`
+      );
+      if (!r.ok) throw new Error("\u5907\u4EFD\u5305\u89E3\u5305\u5931\u8D25");
+      (0, import_node_fs2.cpSync)((0, import_node_path3.join)(tmp, dbEntry), dbPath2);
+      (0, import_node_fs2.cpSync)((0, import_node_path3.join)(tmp, cfgEntry), cfgPath);
+    } finally {
+      (0, import_node_fs2.rmSync)(tmp, { recursive: true, force: true });
+    }
+  }
+  (0, import_node_fs2.chmodSync)(cfgPath, 384);
+  (0, import_node_fs2.rmSync)((0, import_node_path3.join)(deps.appDir, "cronhub.db-wal"), { force: true });
+  (0, import_node_fs2.rmSync)((0, import_node_path3.join)(deps.appDir, "cronhub.db-shm"), { force: true });
+  await opts.onRestored?.();
+  (deps.restart ?? defaultRestart)(deps.domain);
+  return { restoring: true, preRestore };
+}
+var jsonOk2 = (data, status = 200) => Response.json({ ok: true, data }, { status });
+var jsonErr2 = (error, status) => Response.json({ ok: false, error }, { status });
+async function readJsonBody(req) {
+  try {
+    const b = await req.json();
+    return b && typeof b === "object" && !Array.isArray(b) ? b : null;
+  } catch {
+    return null;
+  }
+}
+async function handleBackupAdmin(req, admin) {
+  if (!await admin.isAdmin(req)) return jsonErr2("\u672A\u767B\u5F55", 401);
+  const { store: store2, deps } = admin;
+  const p = new URL(req.url).pathname;
+  const method = req.method;
+  if (p === "/api/backup/status" && method === "GET") {
+    return jsonOk2(await readBackupStatus(store2, deps));
+  }
+  if (p === "/api/backup/config" && method === "POST") {
+    const body = await readJsonBody(req);
+    if (!body) return jsonErr2("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61", 400);
+    const enabled = body.enabled === true || body.enabled === 1 || body.enabled === "1";
+    const time = typeof body.time === "string" ? body.time : "";
+    const timezone = typeof body.timezone === "string" ? body.timezone : "";
+    const repo = typeof body.repo === "string" ? body.repo.trim() : "";
+    if (!isValidBackupTime(time)) return jsonErr2("\u5907\u4EFD\u65F6\u95F4\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u7528 HH:MM\uFF08\u5982 02:30\uFF09", 400);
+    if (timezone && !isValidTimezone2(timezone)) return jsonErr2("\u65F6\u533A\u540D\u79F0\u65E0\u6548", 400);
+    if (repo && !parseBackupRepo(repo)) return jsonErr2("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9", 400);
+    try {
+      if (repo) await ensureBackupSetup(repo, store2, { home: deps.home, appDir: deps.appDir, configPath: deps.configPath });
+      if (enabled && !(0, import_node_fs2.existsSync)(backupScriptPath(deps))) {
+        return jsonErr2("\u8FD8\u6CA1\u6709\u914D\u7F6E\u5907\u4EFD\u4ED3\u5E93\uFF0C\u8BF7\u5148\u586B\u4ED3\u5E93\u5730\u5740\u4FDD\u5B58", 400);
+      }
+      await store2.set(KEY_BACKUP_ENABLED, enabled ? "1" : "0");
+      await store2.set(KEY_BACKUP_TIME, time);
+      if (timezone) await store2.set(KEY_BACKUP_TIMEZONE, timezone);
+      return jsonOk2(await readBackupStatus(store2, deps));
+    } catch (e) {
+      return jsonErr2(`\u4FDD\u5B58\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+    }
+  }
+  if (p === "/api/backup/key" && method === "GET") {
+    try {
+      const { publicKey } = ensureDeployKey(deps.home);
+      return jsonOk2({ publicKey });
+    } catch (e) {
+      return jsonErr2(`\u751F\u6210\u90E8\u7F72\u516C\u94A5\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+    }
+  }
+  if (p === "/api/backup/run" && method === "POST") {
+    if (isBackupRunning()) return jsonErr2("\u5907\u4EFD\u6B63\u5728\u8FDB\u884C\u4E2D", 409);
+    void startBackup(store2, deps, { daily: false }).catch(
+      (e) => console.error("manual backup error:", e instanceof Error ? e.message : e)
+    );
+    return jsonOk2({ started: true });
+  }
+  if (p === "/api/backup/list" && method === "GET") {
+    return jsonOk2(await listBackups(deps));
+  }
+  if (p === "/api/backup/restore" && method === "POST") {
+    const body = await readJsonBody(req);
+    if (!body) return jsonErr2("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61", 400);
+    const commit = typeof body.commit === "string" ? body.commit : void 0;
+    const tar = typeof body.tar === "string" ? body.tar : void 0;
+    try {
+      const r = await restoreBackup(store2, deps, { commit, tar });
+      return jsonOk2(r);
+    } catch (e) {
+      return jsonErr2(`\u6062\u590D\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+    }
+  }
+  return jsonErr2("Not Found", 404);
+}
+
+// node/setup.ts
+var import_node_crypto3 = require("node:crypto");
+var import_node_fs3 = require("node:fs");
+var import_node_path4 = require("node:path");
+async function needsSetup(deps) {
+  const hash = await deps.store.get(KEY_PASSWORD_HASH);
+  if (hash) return false;
+  return !deps.adminPassword();
+}
+var jsonOk3 = (data, status = 200) => Response.json({ ok: true, data }, { status });
+var jsonErr3 = (error, status) => Response.json({ ok: false, error }, { status });
+async function readJsonBody2(req) {
+  try {
+    const b = await req.json();
+    return b && typeof b === "object" && !Array.isArray(b) ? b : null;
+  } catch {
+    return null;
+  }
+}
+async function handleSetupStatus(_req, deps) {
+  return jsonOk3({ needsSetup: await needsSetup(deps) });
+}
+async function handleSetupPassword(req, deps) {
+  if (req.method !== "POST") return jsonErr3("Method Not Allowed", 405);
+  if (!await needsSetup(deps)) return jsonErr3("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
+  const body = await readJsonBody2(req);
+  const pw = body && typeof body.password === "string" ? body.password : "";
+  if (pw.length < 8 || pw.length > 100) return jsonErr3("\u5BC6\u7801\u81F3\u5C11 8 \u4F4D\uFF0C\u6700\u591A 100 \u4F4D", 400);
+  await deps.store.set(KEY_PASSWORD_HASH, await hashPassword(pw));
+  invalidateAuthState();
+  const cfg2 = readLiveConfig(deps.configPath);
+  let key = cfg2.TOKEN_ENC_KEY ?? "";
+  if (!key) {
+    key = (0, import_node_crypto3.randomBytes)(32).toString("hex");
+    cfg2.TOKEN_ENC_KEY = key;
+    if (!cfg2.SCHEDULER_MODE) cfg2.SCHEDULER_MODE = "interval";
+    writeLiveConfig(deps.configPath, cfg2);
+  }
+  deps.setTokenEncKey(key);
+  return jsonOk3({ done: true });
+}
+async function handleSetupBackupKey(_req, deps) {
+  if (!await needsSetup(deps)) return jsonErr3("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
+  try {
+    const { publicKey } = ensureDeployKey(deps.backupDeps.home, deps.keyRunner);
+    return jsonOk3({ publicKey });
+  } catch (e) {
+    return jsonErr3(`\u751F\u6210\u90E8\u7F72\u516C\u94A5\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+  }
+}
+async function handleSetupRestore(req, deps) {
+  if (req.method !== "POST") return jsonErr3("Method Not Allowed", 405);
+  if (!await needsSetup(deps)) return jsonErr3("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
+  const body = await readJsonBody2(req);
+  const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) {
+    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u53EA\u652F\u6301 git@github.com:\u8D26\u53F7/\u4ED3\u5E93.git \u6216 https://github.com/\u8D26\u53F7/\u4ED3\u5E93.git", 400);
+  }
+  const backupDeps2 = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
+  try {
+    ensureDeployKey(backupDeps2.home, deps.keyRunner);
+    await syncBackupRepo(parsed.sshUrl, { home: backupDeps2.home, backupDir: backupRepoDir(backupDeps2), exec: deps.exec });
+    const dir = backupRepoDir(backupDeps2);
+    if (!(0, import_node_fs3.existsSync)((0, import_node_path4.join)(dir, "cronhub.db")) || !(0, import_node_fs3.existsSync)((0, import_node_path4.join)(dir, "config.json"))) {
+      return jsonErr3("\u5907\u4EFD\u4ED3\u5E93\u91CC\u6CA1\u6709 cronhub.db \u6216 config.json", 400);
+    }
+    const commit = await latestBackupCommit(backupDeps2);
+    await restoreBackup(deps.store, backupDeps2, { commit }, {
+      // 恢复后、重启前补写 backup.sh 与 BACKUP_TOKEN（写进恢复后的 config.json，
+      // 这样重启后定时备份立即可用；settings 的写入走旧库、重启后丢弃，无妨）
+      onRestored: async () => {
+        await ensureBackupSetup(parsed.sshUrl, deps.store, {
+          home: backupDeps2.home,
+          appDir: backupDeps2.appDir,
+          configPath: backupDeps2.configPath,
+          keyRunner: deps.keyRunner
+        });
+      }
+    });
+    return jsonOk3({ restoring: true });
+  } catch (e) {
+    return jsonErr3(`\u6062\u590D\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+  }
+}
+
 // node/server.ts
 var import_meta = {};
-var here = typeof __dirname !== "undefined" ? __dirname : (0, import_node_path4.dirname)((0, import_node_url.fileURLToPath)(import_meta.url));
-var root = (0, import_node_fs2.existsSync)((0, import_node_path3.join)(here, "public")) ? here : (0, import_node_path3.join)(here, "..");
+var here = typeof __dirname !== "undefined" ? __dirname : (0, import_node_path5.dirname)((0, import_node_url.fileURLToPath)(import_meta.url));
+var root = (0, import_node_fs4.existsSync)((0, import_node_path5.join)(here, "public")) ? here : (0, import_node_path5.join)(here, "..");
 var fileCfg = {};
 try {
-  fileCfg = JSON.parse((0, import_node_fs2.readFileSync)((0, import_node_path3.join)(root, "config.json"), "utf8"));
+  fileCfg = JSON.parse((0, import_node_fs4.readFileSync)((0, import_node_path5.join)(root, "config.json"), "utf8"));
 } catch {
 }
 var cfg = (k) => process.env[k] ?? fileCfg[k] ?? "";
-var dbPath = cfg("DB_PATH") || (0, import_node_path3.join)(root, "cronhub.db");
+var configPath = (0, import_node_path5.join)(root, "config.json");
+var dbPath = cfg("DB_PATH") || (0, import_node_path5.join)(root, "cronhub.db");
 var db = new D1Shim(dbPath);
-db.execSync((0, import_node_fs2.readFileSync)((0, import_node_path3.join)(root, "src/schema.sql"), "utf8"));
+db.execSync((0, import_node_fs4.readFileSync)((0, import_node_path5.join)(root, "src/schema.sql"), "utf8"));
 var env = {
   DB: db,
-  ASSETS: makeAssets((0, import_node_path3.join)(root, "public")),
+  ASSETS: makeAssets((0, import_node_path5.join)(root, "public")),
   RATE_LIMITER: makeRateLimiter(),
   ADMIN_PASSWORD: cfg("ADMIN_PASSWORD"),
   TOKEN_ENC_KEY: cfg("TOKEN_ENC_KEY")
 };
 if (!env.ADMIN_PASSWORD || !env.TOKEN_ENC_KEY) {
-  console.error("\u7F3A\u5C11 ADMIN_PASSWORD / TOKEN_ENC_KEY \u73AF\u5883\u53D8\u91CF\uFF0C\u62D2\u7EDD\u542F\u52A8");
-  process.exit(1);
+  console.error("\u5C1A\u672A\u914D\u7F6E\u7BA1\u7406\u5458\u5BC6\u7801/\u5BC6\u94A5\uFF1A\u9996\u6B21\u8BBF\u95EE\u8BF7\u6253\u5F00 /setup \u8BBE\u7F6E\u5BC6\u7801\u6216\u4ECE\u5907\u4EFD\u6062\u590D");
 }
 var ctx = {
   waitUntil(p) {
@@ -7208,27 +7874,31 @@ var ctx = {
   passThroughOnException() {
   }
 };
-var backupToken = cfg("BACKUP_TOKEN");
-var backupScript = cfg("BACKUP_SCRIPT") || (0, import_node_path3.join)(process.env.HOME || root, "backup.sh");
-var backupRunning = false;
+var store = {
+  get: (k) => getSetting(env, k),
+  set: (k, v) => setSetting(env, k, v)
+};
+var backupScript = cfg("BACKUP_SCRIPT") || (0, import_node_path5.join)(process.env.HOME || root, "backup.sh");
 var tokenOk = (req) => {
+  const backupToken = readLiveConfig(configPath).BACKUP_TOKEN ?? "";
   if (!backupToken) return false;
   const url = new URL(req.url);
   const given = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token") || "";
   const a = Buffer.from(given);
   const b = Buffer.from(backupToken);
-  return a.length === b.length && (0, import_node_crypto2.timingSafeEqual)(a, b);
+  return a.length === b.length && (0, import_node_crypto4.timingSafeEqual)(a, b);
 };
 var handleBackup = (req) => {
-  if (!backupToken) return Promise.resolve(new Response("not found", { status: 404 }));
+  if (!readLiveConfig(configPath).BACKUP_TOKEN) return Promise.resolve(new Response("not found", { status: 404 }));
   if (!tokenOk(req))
     return Promise.resolve(Response.json({ ok: false, error: "unauthorized" }, { status: 401 }));
-  if (backupRunning)
+  if (isBackupRunning())
     return Promise.resolve(Response.json({ ok: false, error: "backup already running" }, { status: 409 }));
-  backupRunning = true;
+  if (!tryAcquireBackupLock())
+    return Promise.resolve(Response.json({ ok: false, error: "backup already running" }, { status: 409 }));
   return new Promise((resolve) => {
-    (0, import_node_child_process2.execFile)("bash", [backupScript], { timeout: 18e4, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
-      backupRunning = false;
+    (0, import_node_child_process3.execFile)("bash", [backupScript], { timeout: 18e4, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+      releaseBackupLock();
       const out = `${stdout}
 ${stderr}`.trim().slice(-2e3);
       if (err) resolve(Response.json({ ok: false, error: String(err.message), output: out }, { status: 500 }));
@@ -7237,8 +7907,8 @@ ${stderr}`.trim().slice(-2e3);
   });
 };
 var port = Number(process.env.PORT ?? 3e3);
-var appDir = (0, import_node_fs2.existsSync)((0, import_node_path3.join)(here, "version.json")) ? here : (0, import_node_fs2.existsSync)((0, import_node_path3.join)(root, "dist-node", "version.json")) ? (0, import_node_path3.join)(root, "dist-node") : here;
-var upgradeDomain = process.env.DOMAIN || (0, import_node_path4.basename)((0, import_node_path4.dirname)(appDir));
+var appDir = (0, import_node_fs4.existsSync)((0, import_node_path5.join)(here, "version.json")) ? here : (0, import_node_fs4.existsSync)((0, import_node_path5.join)(root, "dist-node", "version.json")) ? (0, import_node_path5.join)(root, "dist-node") : here;
+var upgradeDomain = process.env.DOMAIN || (0, import_node_path5.basename)((0, import_node_path5.dirname)(appDir));
 var homeDir = process.env.HOME || root;
 var isAdmin = async (req) => {
   const cookie = req.headers.get("cookie") || "";
@@ -7258,11 +7928,48 @@ var upgradeDeps = {
   isAdmin,
   checkpoint: () => db.execSync("PRAGMA wal_checkpoint(TRUNCATE)")
 };
+var backupDeps = {
+  home: homeDir,
+  appDir,
+  domain: upgradeDomain,
+  configPath,
+  checkpoint: async () => {
+    db.execSync("PRAGMA wal_checkpoint(TRUNCATE)");
+  },
+  notifyFailure: makeNotifyFailure(env)
+};
+var backupAdminDeps = { isAdmin, store, deps: backupDeps };
+var setupDeps = {
+  env,
+  store,
+  configPath,
+  backupDeps,
+  adminPassword: () => cfg("ADMIN_PASSWORD"),
+  setTokenEncKey: (key) => {
+    env.TOKEN_ENC_KEY = key;
+    fileCfg.TOKEN_ENC_KEY = key;
+  }
+};
 serve(
   {
-    fetch: (req) => {
+    fetch: async (req) => {
       const p = new URL(req.url).pathname;
       if (p === "/api/backup") return handleBackup(req);
+      if (p === "/api/setup/status") return handleSetupStatus(req, setupDeps);
+      if (p === "/api/setup/password") return handleSetupPassword(req, setupDeps);
+      if (p === "/api/setup/backup-key") return handleSetupBackupKey(req, setupDeps);
+      if (p === "/api/setup/restore") return handleSetupRestore(req, setupDeps);
+      if (p === "/api/auth/login") {
+        try {
+          if (await needsSetup(setupDeps)) {
+            return Response.json({ ok: false, error: "\u8BF7\u5148\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E" }, { status: 401 });
+          }
+        } catch {
+        }
+      }
+      if (p === "/api/backup/status" || p === "/api/backup/config" || p === "/api/backup/key" || p === "/api/backup/run" || p === "/api/backup/list" || p === "/api/backup/restore") {
+        return handleBackupAdmin(req, backupAdminDeps);
+      }
       if (p === "/api/version") return handleVersion(req, upgradeDeps);
       if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
       if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
@@ -7270,7 +7977,18 @@ serve(
     },
     port
   },
-  (info) => console.log(`cronhub-node listening on :${info.port} (db=${dbPath}) version=${readVersion(appDir).commit}`)
+  (info) => {
+    console.log(`cronhub-node listening on :${info.port} (db=${dbPath}) version=${readVersion(appDir).commit}`);
+    void (async () => {
+      try {
+        const hash = await getSetting(env, KEY_PASSWORD_HASH);
+        if (!hash && !cfg("ADMIN_PASSWORD")) {
+          console.log("\u5C1A\u672A\u8BBE\u7F6E\u7BA1\u7406\u5458\u5BC6\u7801\uFF1A\u9996\u6B21\u8BBF\u95EE\u8BF7\u6253\u5F00 /setup \u8BBE\u7F6E\u5BC6\u7801\u6216\u4ECE\u5907\u4EFD\u6062\u590D");
+        }
+      } catch {
+      }
+    })();
+  }
 );
 if ((cfg("SCHEDULER_MODE") || "interval") === "interval") {
   const nextDue = async () => {
@@ -7290,6 +8008,9 @@ if ((cfg("SCHEDULER_MODE") || "interval") === "interval") {
     if (due > 0 && due <= now || now - lastFull >= 6e4) {
       lastFull = now;
       await worker_default.scheduled({}, env, ctx).catch((e) => console.error("scheduled error:", e));
+      void runBackupIfDue(store, backupDeps).catch(
+        (e) => console.error("backup due check error:", e)
+      );
     }
     setTimeout(tick, 1e3);
   };

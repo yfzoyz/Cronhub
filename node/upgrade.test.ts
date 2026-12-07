@@ -1,11 +1,12 @@
 // 热升级版本比较与接口逻辑（只测 node/upgrade.ts 的纯逻辑与 handler，
 // 不连真实 GitHub、不碰真实主机；fetch 与 oneclick 均可注入桩）。
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildUpgradeCommand,
   combineDirHash,
   fetchLatestRelease,
   fetchRemoteDirHash,
@@ -322,14 +323,59 @@ describe("handleVersion / handleUpgradeCheck", () => {
   });
 });
 
-describe("handleUpgradeApply", () => {
-  it("备份当前目录并后台执行 oneclick（桩脚本）", async () => {
+describe("buildUpgradeCommand", () => {
+  it("含 git 拉取、拷程序文件、devil 重启，且不含 oneclick", () => {
     const home = tmpHome();
     const appDir = makeAppDir(home);
-    const marker = join(home, "upgraded.txt");
-    const stub = join(home, "oneclick-stub.sh");
-    writeFileSync(stub, `#!/bin/bash\necho "upgraded $DOMAIN" > "${marker}"\n`);
-    const deps = makeDeps(home, appDir, { oneclickPath: stub });
+    mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir));
+    expect(cmd).toContain("git fetch --depth 1 origin serv00-ct8");
+    expect(cmd).toContain("git reset --hard origin/serv00-ct8");
+    expect(cmd).toContain(`cp "${join(home, "cronhub-src", "dist-node", "app.js")}"`);
+    expect(cmd).toContain(`cp -r "${join(home, "cronhub-src", "dist-node", "public")}"`);
+    expect(cmd).toContain(`cp "${join(home, "cronhub-src", "src", "schema.sql")}"`);
+    expect(cmd).toContain('devil www restart "test.ct8.pl"');
+    expect(cmd).not.toContain("oneclick");
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("没有 ~/cronhub-src/.git 时先 clone 分支", () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir));
+    expect(cmd).toContain("git clone --depth 1 --branch serv00-ct8");
+    expect(cmd).not.toContain("git fetch");
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("handleUpgradeApply", () => {
+  // fake git/devil：放进 PATH，升级子进程实际跑内置命令（不连网）
+  function fakeBin(home: string, devilBody: string): string {
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), "#!/bin/bash\nexit 0\n");
+    writeFileSync(join(bin, "devil"), `#!/bin/bash\n${devilBody}\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    chmodSync(join(bin, "devil"), 0o755);
+    return bin;
+  }
+
+  it("备份当前目录并后台跑内置升级命令（fake git/devil）", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const marker = join(home, "restarted.txt");
+    const bin = fakeBin(home, `echo "restarted $*" > "${marker}"`);
+    // 模拟拉取后的 ~/cronhub-src（fake git 是 no-op，文件需事先放好）
+    const srcDir = join(home, "cronhub-src");
+    mkdirSync(join(srcDir, ".git"), { recursive: true });
+    mkdirSync(join(srcDir, "dist-node", "public"), { recursive: true });
+    mkdirSync(join(srcDir, "src"), { recursive: true });
+    writeFileSync(join(srcDir, "dist-node", "app.js"), "// new app\n");
+    writeFileSync(join(srcDir, "dist-node", "version.json"), JSON.stringify({ commit: "b".repeat(40), builtAt: "2026-12-08T00:00:00Z" }));
+    writeFileSync(join(srcDir, "dist-node", "public", "index.html"), "<html>new</html>\n");
+    writeFileSync(join(srcDir, "src", "schema.sql"), "-- new schema\n");
+    const deps = makeDeps(home, appDir, { spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` } });
     const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), deps);
     expect(res.status).toBe(200);
     const data = (await body(res)).data as Record<string, unknown>;
@@ -339,10 +385,13 @@ describe("handleUpgradeApply", () => {
     // 备份里有升级前的 app.js 与 version.json
     expect(existsSync(join(backupDir, "app.js"))).toBe(true);
     expect(JSON.parse(readFileSync(join(backupDir, "version.json"), "utf8")).commit).toBe("a".repeat(40));
-    // 后台桩脚本确实跑了（带 DOMAIN）
+    // 后台升级确实跑了：新文件已拷入、devil 重启被调用（带域名）
     for (let i = 0; i < 50 && !existsSync(marker); i++) await sleep(100);
     expect(existsSync(marker)).toBe(true);
     expect(readFileSync(marker, "utf8")).toContain("test.ct8.pl");
+    expect(readFileSync(join(appDir, "app.js"), "utf8")).toBe("// new app\n");
+    expect(readFileSync(join(appDir, "public", "index.html"), "utf8")).toBe("<html>new</html>\n");
+    expect(readFileSync(join(appDir, "src", "schema.sql"), "utf8")).toBe("-- new schema\n");
     await sleep(300); // 等子进程退出，upgradeRunning 复位
     rmSync(home, { recursive: true, force: true });
   }, 15_000);
@@ -350,9 +399,9 @@ describe("handleUpgradeApply", () => {
   it("升级进行中时第二次 apply 返回 409", async () => {
     const home = tmpHome();
     const appDir = makeAppDir(home);
-    const stub = join(home, "oneclick-slow.sh");
-    writeFileSync(stub, "#!/bin/bash\nsleep 2\n");
-    const deps = makeDeps(home, appDir, { oneclickPath: stub });
+    mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
+    const bin = fakeBin(home, "sleep 2");
+    const deps = makeDeps(home, appDir, { spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` } });
     const req = () => new Request("http://x/api/upgrade/apply", { method: "POST" });
     const [r1, r2] = await Promise.all([handleUpgradeApply(req(), deps), handleUpgradeApply(req(), deps)]);
     expect([r1.status, r2.status].sort()).toEqual([200, 409]);

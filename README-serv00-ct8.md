@@ -28,19 +28,19 @@ npm run build:node   # 产出 dist-node/app.js + dist-node/public/，提交到 s
 curl -O https://raw.githubusercontent.com/yfzoyz/Cronhub/serv00-ct8/oneclick.sh
 bash oneclick.sh
 # 可选：DOMAIN=xxx.ct8.pl 指定域名（默认 $USER.ct8.pl）
-# 可选：BACKUP_REPO=git@github.com:OWNER/REPO.git 启用每日备份（deploy key 认证）
 ```
 
-脚本会：选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）→ 建/改 Node.js 类型站点（Passenger）→ 拉分支预构建文件部署 → 生成 `config.json`（`SCHEDULER_MODE=interval`）与管理员密码（`~/cronhub_admin_password.txt`）→ 静态文件 a+rX → 重启冒烟 → 清理旧 trigger/保活 crontab（保活改外部监控，旧 cron 模式 config 会自动迁移）。幂等可重跑。
+脚本只做全新安装：选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）→ 建 Node.js 类型站点（Passenger，站点已存在时拒绝）→ 拉分支预构建文件部署 → 生成 `config.json`（只写 `SCHEDULER_MODE=interval`）→ 静态文件 a+rX → 重启冒烟 → 清理旧 trigger/保活 crontab（保活改外部监控，旧 cron 模式 config 会自动迁移）。
 
-## 安装 / 升级 / 卸载 / 恢复
+安装后尽快首次访问 `https://<域名>/setup` 设置管理员密码，或从备份恢复（见下节）。脚本不生成管理员密码，也不写 `~/cronhub_admin_password.txt`；升级走站内「检查更新」，备份与恢复走站内「备份与恢复」面板，卸载用 `uninstall.sh`。
 
-安装与升级都用 `oneclick.sh`（不覆盖已有 `config.json`）：
+## 安装 / 卸载
+
+安装只用 `oneclick.sh`（无参数即安装；任何参数都报用法退出，没有 `upgrade`）：
 
 ```bash
-bash oneclick.sh install    # 全新安装；站点已存在时拒绝，提示改用 upgrade
-bash oneclick.sh upgrade    # 升级已有安装；站点不存在时拒绝，提示改用 install
-bash oneclick.sh            # 不带参数 = 旧行为：有则升级、无则安装
+bash oneclick.sh                 # 全新安装；站点已存在时拒绝
+DOMAIN=xxx.ct8.pl bash oneclick.sh
 ```
 
 卸载用 `uninstall.sh`（默认域名 `ct8.cronjob.loc.cc`，可用 `DOMAIN=` 指定；只删该域名站点）：
@@ -55,61 +55,42 @@ bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clon
 
 卸载流程：核对 `devil www list` 确有该站点（精确匹配，域名不存在时直接退出、什么也不删）→ 打包 `~/domains/<域名>`（含 `cronhub.db`、`config.json`）为 `~/<域名>-backup-<时间戳>.tar.gz` 并校验包内容 → `devil www del <域名>` → 再核对站点已不在列表中。默认保留 `~/backup.sh`、备份仓库 clone、deploy key 与 `~/cronhub_admin_password.txt`，只在 `--remove-backup` 时删除；`~/cronhub-src`（分支源码）不受影响，可手动删除。
 
-恢复用 `restore.sh`（默认域名 `ct8.cronjob.loc.cc`，可用 `DOMAIN=` 指定；只恢复到已存在的站点）：
-
-```bash
-bash restore.sh                    # 从备份仓库 clone（~/cronhub-backup-repo）恢复最新备份
-bash restore.sh --from-tar ~/ct8.cronjob.loc.cc-backup-20261207-120000.tar.gz
-                                   # 从 uninstall 打的本地 tar 包恢复
-DOMAIN=xxx.ct8.pl bash restore.sh  # 恢复到指定域名站点
-bash restore.sh --yes              # 跳过交互确认
-```
-
-恢复流程：展示备份来源（仓库最新提交或包内文件清单）→ 交互确认（输入域名确认）→ 把当前站点的 `cronhub.db` + `config.json` 打包为 `~/cronhub-pre-restore-<时间戳>.tar.gz`（可回滚）→ 对当前库 WAL checkpoint → 覆盖 db 与 config（`config.json` 权限 600）→ 删 `-wal`/`-shm` → `devil www restart` → 验证（jobs/monitors 计数 + `GET /api/auth/me` 期望 401）。
-
 注意事项：
-- 卸载前确认 `DOMAIN=` 与实际安装域名一致；卸载后如需恢复，新建同名站点后用 `restore.sh --from-tar` 恢复，或用备份私库恢复
-- `install` / `upgrade` 参数可与 `DOMAIN=`、`BACKUP_REPO=` 环境变量组合使用
+- 卸载前确认 `DOMAIN=` 与实际安装域名一致；卸载后如需恢复，全新安装后首次访问 `/setup` 选从备份恢复，或登录后在站内「备份与恢复」面板恢复
 - 卸载只删 DevilWEB 站点，不动 Cloudflare DNS 记录与小黄云设置；如不再使用，DNS 记录需另行删除
-- 恢复会覆盖当前 `config.json`：备份里的 `BACKUP_TOKEN` 与密钥会还原为备份时的值（备份后轮换过令牌时注意）；管理员密码以恢复后的数据库为准（备份时的密码）
-- 恢复目标站点必须已存在（先用 `oneclick.sh install` 建好同名站点）；恢复前当前数据会自动打回滚包，确认无误后再删
+
+## 首次访问设置（仅 Node 版）
+
+全新安装后没有管理员密码，第一次打开站点会进设置页（`/setup`，登录页也会自动跳过去）：
+
+- **设置新密码**：输两次密码（8–100 位），保存后去登录。密码存 PBKDF2 哈希；同时生成 `TOKEN_ENC_KEY` 写进 `config.json`，不用重启。
+- **从备份恢复**：填备份仓库地址 → 点「获取部署公钥」，把公钥加到备份仓库 Settings → Deploy keys（勾选 Allow write access）→ 点「拉取并恢复」。恢复后任务、监控、配置和密码都回到备份那天的样子，恢复前现在的数据会自动留一份回滚包；恢复后还会自动配好 `~/backup.sh`，定时备份立即可用。
+
+设置完成前登录一律拒绝（包括空密码）；设置接口成功一次后永久关闭。已设置过的站（包括从旧版升上来的）不受影响，直接登录。
 
 ### 网站内热升级（仅 Node 版）
 
 右上角管理员菜单 → 「退出登录」上面有一项「检查更新」（CF 版没有这个接口，菜单里不显示）。点开即自动检查：
 
-- 有新版本 → 点「立即升级」，服务端先把当前站点目录备份到 `~/cronhub-upgrade-backup/<时间戳>/`，再后台跑 `oneclick.sh upgrade` 并重启站点；页面每 3 秒轮询版本，最多等 120 秒，成功后显示新版本号。
+- 有新版本 → 点「立即升级」，服务端先把当前站点目录备份到 `~/cronhub-upgrade-backup/<时间戳>/`，再后台跑内置升级步骤（git 拉取分支 + 拷程序文件 + `devil www restart`）并重启站点；页面每 3 秒轮询版本，最多等 120 秒，成功后显示新版本号。
 - 已是最新 → 直接显示当前版本。
 - 升级超时或失败 → 弹窗给出回滚方法：把备份目录里的 `app.js`、`public`、`version.json` 拷回站点目录，删 `cronhub.db-wal` / `cronhub.db-shm` 后 `devil www restart <域名>`。
 
-热升级不碰 `config.json` 与 `cronhub.db`（oneclick 只换程序文件），也不需要进 SSH；接口只允许已登录管理员调用。是否更新按整个 `dist-node/` 目录的内容哈希判断（远端用 GitHub 树 API 取整棵树、本地遍历站点目录，都按 `path blob-sha` 清单算组合哈希，`version.json` 每次构建都变、排除在外）；commit 只做展示，不参与判断。
+热升级不碰 `config.json` 与 `cronhub.db`（内置升级步骤只换程序文件），也不需要进 SSH；接口只允许已登录管理员调用。是否更新按整个 `dist-node/` 目录的内容哈希判断（远端用 GitHub 树 API 取整棵树、本地遍历站点目录，都按 `path blob-sha` 清单算组合哈希，`version.json` 每次构建都变、排除在外）；commit 只做展示，不参与判断。
 
-## 数据备份（外部触发，不用主机 crontab）
+## 备份与恢复（UI 面板，仅 Node 版）
 
-`BACKUP_REPO=git@github.com:OWNER/REPO.git bash oneclick.sh` 会生成 deploy key（公钥打印出来，加到备份私库 Settings → Deploy keys 并勾选 Allow write access）、`~/backup.sh` 与 `BACKUP_TOKEN`（写入 `config.json` 并打印）。备份触发：在备份仓库建 GitHub Actions 定时 workflow（或任何外部 cron 服务）每日执行：
+右上角管理员菜单 → 「退出登录」上面有一项「备份与恢复」（CF 版没有这个接口，菜单里不显示）。
 
-```bash
-curl -fsS -X POST -H "Authorization: Bearer $BACKUP_TOKEN" https://<域名>/api/backup
-```
+**配置备份仓库**：在面板里填备份仓库地址（如 `git@github.com:账号/仓库.git`），点「保存设置」。服务端自动生成 deploy key 与 `~/backup.sh`，并给 `config.json` 补 `BACKUP_TOKEN`；点「查看部署公钥」复制公钥，加到备份仓库 Settings → Deploy keys（勾选 Allow write access）。已配置过的旧站（`~/backup.sh` 已存在）直接能用，仓库地址可以在面板里补填。
 
-`BACKUP_TOKEN` 存为仓库 Actions secret。手动验证同上；无令牌/错令牌返回 401，未配置令牌时端点 404。恢复：用 `restore.sh`（从备份仓库或本地 tar 包恢复，自动打回滚包并验证），见上节。
+**定时备份**：开关 + 每天几点（默认 02:30，时区默认 Asia/Shanghai）。定时是内置的：调度器每秒那轮里检查，到点直接在服务器上跑 `~/backup.sh`（WAL checkpoint 后推私库），**每天只备份一次**。失败时只发一条失败通知（走已有的通知渠道），成功不发。到点时进程如果被回收，下次请求拉起后会立即补跑一次（当天只补一次）。定时备份需要默认的 `interval` 调度模式；`SCHEDULER_MODE=cron` 时 tick 不跑，定时备份不会触发。
 
-备份仓库的 workflow 示例（`.github/workflows/backup.yml`，每日 02:30 UTC ≈ 03:30 CET 触发）：
+**手动备份**：点「立即备份」随时跑，跑完显示结果；**手动备份不占每天一次的名额**。
 
-```yaml
-name: daily-backup-trigger
-on:
-  schedule:
-    - cron: "30 2 * * *"
-  workflow_dispatch:
-jobs:
-  trigger:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger ct8 backup
-        run: |
-          curl -fsS -X POST -H "Authorization: Bearer ${{ secrets.BACKUP_TOKEN }}" https://<域名>/api/backup
-```
+**恢复**：面板列出备份仓库最近 10 次备份和服务器上的卸载备份包，点一条的「恢复」确认后执行：恢复前把当前 `cronhub.db` + `config.json` 打包为 `~/cronhub-pre-restore-<时间戳>.tar.gz`（可回滚）→ 覆盖 db 与 config（`config.json` 权限 600）→ 删 `-wal`/`-shm` → 重启站点 → 刷新后重新登录。注意：恢复会把配置与管理员密码都还原成备份那天的样子（备份后轮换过 `BACKUP_TOKEN` 时也会被还原）。
+
+**旧的「本机备份」任务**：以前靠 Cronhub 任务派发 GitHub workflow 再调 `/api/backup` 触发备份。改版后请在验证新定时备份跑通后，自行停用/删除那条旧任务（以及备份仓库里不再需要的定时 workflow）；token 版 `GET/POST /api/backup` 端点保留，供外部触发兼容（无令牌/错令牌返回 401，未配置令牌时 404）。
 
 注意事项：
 - 静态文件必须可被 nginx 读取（a+rX），否则 403
@@ -122,6 +103,7 @@ jobs:
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
+- 2026-12-07 20:28 — 安装脚本只留全新安装与卸载，备份/升级/恢复移出脚本：`oneclick.sh` 删 `install`/`upgrade`/`auto` 模式与 `BACKUP_REPO` 配置（无参数即安装，站点已存在拒绝；不再生成管理员密码与 `~/cronhub_admin_password.txt`），`restore.sh` 删除；站内热升级改内置步骤（git 拉取分支 + 拷程序文件 + 重启，不再调 `oneclick.sh upgrade`）。新增首次访问设置（`/setup`：设置新密码，或填仓库拉取备份恢复；未设置前登录一律拒绝）与站内「备份与恢复」面板（定时备份改内置定时、每天只一次、手动不占名额；恢复列出仓库最近 10 次与本地 tar 包，恢复前打回滚包）。测试 103/103、类型检查通过；本地冒烟验证了设置→登录→备份状态全流程，桩模拟验证了安装/拒绝覆盖/卸载。旧「本机备份」任务（派发 GitHub workflow 那条）请在验证新定时备份跑通后自行停用/删除。
 - 2026-12-07 19:50 `7bf9b38` — 升级弹窗已是最新时直接显示发行版号（如 v1.0.0）而不是构建 commit；有更新时最新版本显示发行版 tag。
 - 2026-12-07 19:40 `417e945` — 热升级改按发行版检查：检查接口先取 GitHub 最新发行版 tag，再按该 tag 的整棵树算 `dist-node/` 组合哈希；没有发行版时不报更新（显示“暂无发行版”）；入口探测改走本地 `/api/version`，只有用户点开「检查更新」才真正查 GitHub——小改动不再频繁报更新，发行版只能手动发。
 - 2026-12-07 19:40 `417e945` — oneclick 自更新二次重执行修复：开头防护拷到 /tmp 的是拉取前的旧脚本，git pull 后部署仍按旧步骤走，导致 `80a9152` 新增的 version.json 拷贝没执行；现 git pull 后比较 `$SRC/oneclick.sh` 与执行中的副本，内容不同则以第二标记位重执行一次，确保部署步骤永远是拉取后的最新版（桩模拟验证：修复组拷上 version.json，对照组漏拷；注意该修复从下下次升级起对新增步骤生效，因为当次运行的脚本必须已含修复）。

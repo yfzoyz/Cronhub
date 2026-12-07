@@ -9,6 +9,7 @@ import { Skeleton } from "./ui/Skeleton";
 
 // 路由级懒加载：各页面拆独立 chunk，首屏只下当前路由代码。
 const Login = lazy(() => import("./pages/Login"));
+const Setup = lazy(() => import("./pages/Setup"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Jobs = lazy(() => import("./pages/Jobs"));
 const Monitors = lazy(() => import("./pages/Monitors"));
@@ -35,6 +36,8 @@ export default function App() {
         <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route path="/login" element={<Login />} />
+            {/* 首次访问设置：仅 Node 版有 /api/setup，CF 版打开会跳回登录 */}
+            <Route path="/setup" element={<Setup />} />
             {/* 公开状态页：免登录，独立渲染（不套 Layout/RequireAuth） */}
             <Route path="/status/:slug" element={<StatusPage />} />
             <Route element={<RequireAuth><Layout /></RequireAuth>}>
