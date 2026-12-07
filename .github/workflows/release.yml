@@ -1,0 +1,51 @@
+# 手动发版：只允许手动触发，创建一个 GitHub Release（供站内热升级检查）。
+# 不响应 push / pull_request / schedule。
+# 注意：Actions 网页只列出默认分支（main）上的工作流；本文件在 serv00-ct8
+# 分支上，网页上看不到它。触发用 API（见 README-serv00-ct8.md「手动发版」一节）。
+name: Release（手动）
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发行版号，如 v1.0.2"
+        required: true
+        type: string
+      notes:
+        description: "发行说明（留空则自动生成）"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 校验版本号与 tag 不存在
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag 必须是 vX.Y.Z 格式，如 v1.0.2" >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "发行版 $RELEASE_TAG 已存在，换一个版本号" >&2
+            exit 1
+          fi
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          if [ -n "$RELEASE_NOTES" ]; then
+            gh release create "$RELEASE_TAG" --repo "${{ github.repository }}" \
+              --target serv00-ct8 --title "$RELEASE_TAG" --notes "$RELEASE_NOTES"
+          else
+            gh release create "$RELEASE_TAG" --repo "${{ github.repository }}" \
+              --target serv00-ct8 --title "$RELEASE_TAG" --generate-notes
+          fi
