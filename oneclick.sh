@@ -3,7 +3,9 @@
 # Cronhub (Node 版) ct8/serv00 一键部署脚本
 # 直接从 GitHub 分支拉取预构建文件部署，无需本地打包上传。
 # 用法（在 ct8/serv00 SSH 终端）:
-#   bash oneclick.sh
+#   bash oneclick.sh            # 无参数 = 旧行为：站点不存在则安装，已存在则升级
+#   bash oneclick.sh install    # 全新安装；站点已存在时拒绝，提示改用 upgrade
+#   bash oneclick.sh upgrade    # 升级已有安装；站点不存在时拒绝，提示改用 install
 # 可选环境变量:
 #   DOMAIN=xxx.ct8.pl            站点域名（默认 $USER.ct8.pl）
 #   REPO=https://github.com/yfzoyz/Cronhub.git   源码仓库
@@ -24,10 +26,17 @@ DOMAIN="${DOMAIN:-$USER.ct8.pl}"
 REPO="${REPO:-https://github.com/yfzoyz/Cronhub.git}"
 BRANCH="${BRANCH:-serv00-ct8}"
 BACKUP_REPO="${BACKUP_REPO:-}"
+# 安装/升级模式（无参数 = auto，旧行为：有则升级、无则安装）
+MODE="${1:-auto}"
+case "$MODE" in
+  install|upgrade) shift ;;
+  auto) ;;
+  *) echo "用法: bash oneclick.sh [install|upgrade]"; exit 1 ;;
+esac
 SRC=~/cronhub-src
 APPDIR=~/domains/$DOMAIN/public_nodejs
 
-echo "== Cronhub ct8 一键部署: $DOMAIN (branch $BRANCH) =="
+echo "== Cronhub ct8 一键部署: $DOMAIN (branch $BRANCH, mode $MODE) =="
 
 # --- 0. 拉取分支文件 ---
 if [ -d "$SRC/.git" ]; then
@@ -53,6 +62,19 @@ fi
 echo "NODE=$NODE ($($NODE --version))"
 
 # --- 2. 建/改 nodejs 站点 ---
+# 模式守卫（精确匹配域名，避免子串误判）：install 要求站点不存在，
+# upgrade 要求站点已存在；auto 不限制
+_site_exists() {
+  devil www list 2>/dev/null | awk -v d="$DOMAIN" '{ for (i = 1; i <= NF; i++) if ($i == d) { found = 1 } } END { exit !found }'
+}
+if [ "$MODE" = "install" ] && _site_exists; then
+  echo "错误: 站点 $DOMAIN 已存在，install 模式拒绝覆盖；请用 bash oneclick.sh upgrade"
+  exit 1
+fi
+if [ "$MODE" = "upgrade" ] && ! _site_exists; then
+  echo "错误: 站点 $DOMAIN 不存在，upgrade 模式无可升级；请用 bash oneclick.sh install"
+  exit 1
+fi
 if devil www list | grep -q "$DOMAIN"; then
   if devil www list | grep "$DOMAIN" | grep -qi "nodejs"; then
     echo "站点已是 nodejs 类型"
