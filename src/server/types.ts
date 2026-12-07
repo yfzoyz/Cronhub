@@ -93,16 +93,6 @@ export type MonitorRow = {
   updated_at: number;
 };
 
-export type HeartbeatRow = {
-  id: number;
-  monitor_id: number;
-  created_at: number;
-  status: "up" | "down";
-  http_status: number | null;
-  latency_ms: number | null;
-  error_message: string | null;
-};
-
 export type ApiTokenRow = {
   id: number;
   name: string;

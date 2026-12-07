@@ -41,11 +41,6 @@ const iconActionBase = cx(
   focusRing,
 );
 
-export const iconAction = cx(
-  iconActionBase,
-  "text-fg-muted hover:bg-panel-hover hover:text-fg",
-);
-
 export const iconActionSuccess = cx(
   iconActionBase,
   "text-fg-muted hover:bg-success/15 hover:text-success",

@@ -2,27 +2,19 @@ import { Hono } from "hono";
 import { computeNextRun, isValidTimezone, validateSchedule, type ScheduleRule } from "../schedule";
 import { triggerJobOnce } from "../scheduler";
 import { parseIdParam, parseJsonObject } from "../body";
+import { isValidRef, isValidRepo, isValidWorkflow } from "../repo";
 import type { Env, JobRow } from "../types";
 
 const jobRoutes = new Hono<{ Bindings: Env }>();
 
-const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
-// workflow 文件名（可含子目录，如 build/test.yml，也接受数字 ID）与分支/标签 ref
-// （feature/x、release/v1.0、refs/heads/main、40 位 SHA）的公共字符集：\w . / -。
-// 旧版用 [\w.-]+ 把斜杠挡在了外面，feature/x 这类最常见的分支名直接 400。
-const SLUG_RE = /^(?!-)[\w.\-/]+(?<![\/.])$/;
-
-/** 路径段不得为 `.`/`..`（防拼进 GitHub API URL 时路径穿越）。 */
-function hasDotSegment(s: string): boolean {
-  return s.split("/").some((p) => p === "." || p === "..");
-}
-function isValidRepo(repo: string): boolean {
-  return REPO_RE.test(repo) && !hasDotSegment(repo);
-}
-
-/** git check-ref-format 的关键规则子集：不以 - 或 . 开头、不含 ..、不以 .lock 结尾。 */
-function isValidRef(ref: string): boolean {
-  return SLUG_RE.test(ref) && !ref.startsWith(".") && !ref.includes("..") && !ref.endsWith(".lock");
+/** 查一组 id 在指定表中缺失的那些（联动任务/通知渠道可能被并发删除）。
+ * 调用方自行拼错误文案（去重与否各处口径不同，见 assertChannelsExist / assertLinkJobsExist）。 */
+export async function findMissingIds(env: Env, table: "jobs" | "notify_channels", ids: Array<number | null>): Promise<number[]> {
+  const real = ids.filter((x): x is number => typeof x === "number");
+  if (real.length === 0) return [];
+  const rows = await env.DB.prepare(`SELECT id FROM ${table}`).all<{ id: number }>();
+  const known = new Set((rows.results ?? []).map((r) => r.id));
+  return real.filter((id) => !known.has(id));
 }
 
 /** 校验所选通知渠道都存在（渠道可能被并发删除）；返回错误文案或 null。
@@ -30,9 +22,7 @@ function isValidRef(ref: string): boolean {
 export async function assertChannelsExist(env: Env, idsJson: string | null): Promise<string | null> {
   if (!idsJson) return null;
   const ids = JSON.parse(idsJson) as number[];
-  const rows = await env.DB.prepare("SELECT id FROM notify_channels").all<{ id: number }>();
-  const known = new Set((rows.results ?? []).map((r) => r.id));
-  const missing = ids.filter((id) => !known.has(id));
+  const missing = await findMissingIds(env, "notify_channels", ids);
   return missing.length ? `通知渠道不存在（id: ${missing.join(", ")}），请重新选择` : null;
 }
 
@@ -66,7 +56,7 @@ function validateJobBody(body: Record<string, unknown>): { ok: true; data: JobIn
   let ref: string | null = null;
   if (trigger_type === "workflow_dispatch") {
     workflow_id = typeof body.workflow_id === "string" ? body.workflow_id.trim() : "";
-    if (!SLUG_RE.test(workflow_id) || hasDotSegment(workflow_id) || workflow_id.includes(".."))
+    if (!isValidWorkflow(workflow_id))
       return { ok: false, error: "请填写 workflow 文件名（如 run.yml）或 workflow ID" };
     ref = typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "main";
     if (!isValidRef(ref)) return { ok: false, error: "分支 / 标签名非法（如 main、feature/x、v1.0）" };

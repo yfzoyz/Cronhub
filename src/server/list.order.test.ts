@@ -1,39 +1,13 @@
 // 列表顺序：启用在前、停用沉底，组内 id 倒序（任务 / 监控两个列表接口）。
 // 直接调用路由实例（jobRoutes / monitorRoutes）的 .request()，不走鉴权中间件；
 // D1 用 node:sqlite 内存库 + 轻量适配器（与 monitor.schedule.test.ts 同款）。
-// node:sqlite 类型见同目录 node-sqlite.d.ts；schema.sql 用 ?raw 内联。
+// 测试库：node:sqlite 内存库 + test-db.ts 的轻量适配器；schema.sql 用 ?raw 内联。
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import schemaSql from "../schema.sql?raw";
 import jobRoutes from "./routes/jobs";
 import monitorRoutes from "./routes/monitors";
+import { freshDb, makeEnv } from "./test-db";
 import type { Env } from "./types";
-
-/** D1 最小适配：prepare/bind/first/all/run；其余 D1 方法本测试不涉及 */
-class Stmt {
-  constructor(private db: DatabaseSync, private sql: string, private params: unknown[] = []) {}
-  bind(...params: unknown[]) { return new Stmt(this.db, this.sql, params); }
-  first<T>(): T | null {
-    return (this.db.prepare(this.sql).get(...this.params) as T | undefined) ?? null;
-  }
-  all<T>(): { results: T[] } {
-    return { results: this.db.prepare(this.sql).all(...this.params) as T[] };
-  }
-  run(): { meta: { changes: number } } {
-    return { meta: { changes: this.db.prepare(this.sql).run(...this.params).changes } };
-  }
-}
-
-function makeEnv(db: DatabaseSync): Env {
-  const fake = { prepare: (sql: string) => new Stmt(db, sql) };
-  return { DB: fake } as unknown as Env;
-}
-
-function freshDb(): DatabaseSync {
-  const db = new DatabaseSync(":memory:");
-  db.exec(schemaSql);
-  return db;
-}
 
 function insertJob(db: DatabaseSync, enabled: number): number {
   const info = db.prepare(

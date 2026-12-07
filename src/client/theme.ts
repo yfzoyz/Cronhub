@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 export type ThemePref = "system" | "light" | "dark";
 
-/** localStorage 的 key。与 index.html 的内联防闪脚本保持同步（key、"dark" 类名、解析规则三处都写了一遍，改这里必须同时改那边）。 */
+/** localStorage 的 key。与 public/theme-init.js 的外置防闪脚本保持同步（key、"dark" 类名、解析规则三处都写了一遍，改这里必须同时改那边）。 */
 const KEY = "theme";
 const MQ = "(prefers-color-scheme: dark)";
 

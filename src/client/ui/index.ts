@@ -3,7 +3,6 @@ export {
   controlBase,
   controlError,
   focusRing,
-  iconAction,
   iconActionSuccess,
   iconActionInfo,
   iconActionDanger,
@@ -19,8 +18,8 @@ export { Switch } from "./Switch";
 export { Checkbox } from "./Checkbox";
 export { Segmented } from "./Segmented";
 export { Dialog } from "./Dialog";
-export { ConfirmProvider, useConfirm, type ConfirmOptions } from "./ConfirmDialog";
+export { ConfirmProvider, useConfirm } from "./ConfirmDialog";
 export { Drawer, useDrawerClose } from "./Drawer";
-export { Menu, type MenuItem } from "./Menu";
-export { Skeleton, SkeletonText, SkeletonCard } from "./Skeleton";
+export { Menu } from "./Menu";
+export { Skeleton, SkeletonCard } from "./Skeleton";
 export { EmptyState } from "./EmptyState";

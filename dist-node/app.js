@@ -3693,7 +3693,7 @@ async function createSessionToken(secret, epoch = 0, now = Date.now()) {
   const exp = now + SESSION_TTL_MS;
   const key = await hmacKey(secret, "session");
   const sig = await crypto.subtle.sign("HMAC", key, te.encode(`${epoch}.${exp}`));
-  return `${epoch}.${exp}.${b64encode(sig).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+  return `${epoch}.${exp}.${b64urlEncode(sig)}`;
 }
 async function verifySessionToken(token, secret, currentEpoch = 0, now = Date.now()) {
   if (!secret) return false;
@@ -3707,7 +3707,7 @@ async function verifySessionToken(token, secret, currentEpoch = 0, now = Date.no
   const key = await hmacKey(secret, "session");
   let sig;
   try {
-    sig = b64decode(sigPart.replace(/-/g, "+").replace(/_/g, "/"));
+    sig = b64urlDecode(sigPart);
   } catch {
     return false;
   }
@@ -3787,13 +3787,13 @@ async function getAuthState(env2) {
   if (cache && Date.now() - cache.at < CACHE_TTL) {
     return { hash: cache.hash, epoch: cache.epoch };
   }
-  const [hashRow, epochRow] = await Promise.all([
-    env2.DB.prepare("SELECT value FROM settings WHERE key=?").bind(KEY_PASSWORD_HASH).first(),
-    env2.DB.prepare("SELECT value FROM settings WHERE key=?").bind(KEY_SESSION_EPOCH).first()
+  const [hash, epochStr] = await Promise.all([
+    getSetting(env2, KEY_PASSWORD_HASH),
+    getSetting(env2, KEY_SESSION_EPOCH)
   ]);
   const state = {
-    hash: hashRow?.value ?? null,
-    epoch: Number(epochRow?.value ?? 0) || 0
+    hash: hash ?? null,
+    epoch: Number(epochStr ?? 0) || 0
   };
   cache = { ...state, at: Date.now() };
   return state;
@@ -3808,6 +3808,23 @@ async function getAutoPauseThreshold(env2) {
   } catch {
     return 0;
   }
+}
+async function getRetentionDays(env2, key, defaultDays) {
+  const days = Number(await getSetting(env2, key));
+  return Number.isFinite(days) && days > 0 ? days : defaultDays;
+}
+function parseRetentionDays(body) {
+  if (!body) return { ok: false, error: "\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61" };
+  const days = body.days;
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    return { ok: false, error: "\u4FDD\u7559\u671F\u5FC5\u987B\u662F 1-3650 \u7684\u6574\u6570\uFF08\u5929\uFF09" };
+  }
+  return { ok: true, days };
+}
+async function cleanupOldRows(env2, table, key, defaultDays, now) {
+  const retentionDays = await getRetentionDays(env2, key, defaultDays);
+  const col = table === "runs" ? "triggered_at" : "created_at";
+  await env2.DB.prepare(`DELETE FROM ${table} WHERE ${col} < ?`).bind(now - retentionDays * 24 * 3600 * 1e3).run();
 }
 var KEY_STATUS_PAGE = "status_page";
 async function getStatusPage(env2) {
@@ -3894,6 +3911,14 @@ authRoutes.get("/me", async (c) => {
 });
 var auth_default = authRoutes;
 
+// src/server/http.ts
+async function drainBody(res) {
+  try {
+    await res.body?.cancel();
+  } catch {
+  }
+}
+
 // src/server/github.ts
 function parsePayloadJson(json2) {
   if (!json2 || !json2.trim()) return {};
@@ -3920,10 +3945,10 @@ function encodeWorkflowId(workflowId) {
   }
   return parts.map(encodeURIComponent).join("/");
 }
-var HEADERS = (token) => ({
+var githubHeaders = (token, contentType2 = true) => ({
   Authorization: `Bearer ${token}`,
   Accept: "application/vnd.github+json",
-  "Content-Type": "application/json",
+  ...contentType2 ? { "Content-Type": "application/json" } : {},
   "User-Agent": "cronjob-scheduler"
 });
 async function triggerGithub(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, retryDelayMs = 1e3, opts) {
@@ -3952,15 +3977,12 @@ async function triggerGithub(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, ret
     try {
       const res = await fetchFn(url, {
         method: "POST",
-        headers: HEADERS(token),
+        headers: githubHeaders(token),
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs)
       });
       if (res.status === 204) {
-        try {
-          await res.body?.cancel();
-        } catch {
-        }
+        await drainBody(res);
         return { ok: true, httpStatus: 204 };
       }
       let msg = await res.text();
@@ -3984,14 +4006,11 @@ async function triggerGithub(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, ret
 async function verifyGithubToken(token, fetchFn = fetch) {
   try {
     const res = await fetchFn("https://api.github.com/user", {
-      headers: HEADERS(token),
+      headers: githubHeaders(token),
       signal: AbortSignal.timeout(15e3)
     });
     if (!res.ok) {
-      try {
-        await res.body?.cancel();
-      } catch {
-      }
+      await drainBody(res);
       return { ok: false, error: `GitHub API ${res.status}` };
     }
     const data = await res.json();
@@ -4012,7 +4031,7 @@ async function listWorkflowRuns(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, 
   if (opts?.budget && !opts.budget.tryAcquire()) return { ok: false, error: "\u5B50\u8BF7\u6C42\u9884\u7B97\u8017\u5C3D" };
   try {
     const res = await fetchFn(`${base}?${params}`, {
-      headers: HEADERS(token),
+      headers: githubHeaders(token),
       signal: AbortSignal.timeout(timeoutMs)
     });
     if (!res.ok) {
@@ -4042,7 +4061,7 @@ async function getWorkflowRun(token, repo, runId, fetchFn = fetch, timeoutMs = 1
   if (opts?.budget && !opts.budget.tryAcquire()) return { ok: false, error: "\u5B50\u8BF7\u6C42\u9884\u7B97\u8017\u5C3D" };
   try {
     const res = await fetchFn(`https://api.github.com/repos/${encodeRepo(repo)}/actions/runs/${encodeURIComponent(String(runId))}`, {
-      headers: HEADERS(token),
+      headers: githubHeaders(token),
       signal: AbortSignal.timeout(timeoutMs)
     });
     if (!res.ok) {
@@ -4240,9 +4259,9 @@ function nextUtc(f, expr, fromMs) {
   start.setMinutes(start.getMinutes() + 1);
   const startDay = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate());
   const startTod = start.getTime() - startDay;
-  const DAY3 = 864e5;
-  const limitDay = startDay + 366 * DAY3;
-  for (let day = startDay; day <= limitDay; day += DAY3) {
+  const DAY2 = 864e5;
+  const limitDay = startDay + 366 * DAY2;
+  for (let day = startDay; day <= limitDay; day += DAY2) {
     const d = new Date(day);
     if (!f.months.has(d.getUTCMonth() + 1)) continue;
     const domMatch = f.doms === null || f.doms.has(d.getUTCDate());
@@ -4250,7 +4269,7 @@ function nextUtc(f, expr, fromMs) {
     const dayOk = f.doms !== null && f.dows !== null ? domMatch || dowMatch : domMatch && dowMatch;
     if (!dayOk) continue;
     const minTod = day === startDay ? startTod : 0;
-    const maxTod = day === limitDay ? startTod : DAY3 - 6e4;
+    const maxTod = day === limitDay ? startTod : DAY2 - 6e4;
     for (const h of hours) {
       const hourMs = h * 36e5;
       if (hourMs + minutes[minutes.length - 1] * 6e4 < minTod) continue;
@@ -4301,8 +4320,8 @@ function nextInZone(f, expr, fromMs, tz) {
   const start = new Date(Date.UTC(startWall.year, startWall.month - 1, startWall.day, startWall.hour, startWall.minute));
   start.setUTCMinutes(start.getUTCMinutes() + 1);
   const startTod = start.getUTCHours() * 36e5 + start.getUTCMinutes() * 6e4;
-  const DAY3 = 864e5;
-  for (let prov = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()), i = 0; i <= 366; i++, prov += DAY3) {
+  const DAY2 = 864e5;
+  for (let prov = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()), i = 0; i <= 366; i++, prov += DAY2) {
     const d = new Date(prov);
     const year = d.getUTCFullYear(), month = d.getUTCMonth() + 1, day = d.getUTCDate();
     if (!f.months.has(month)) continue;
@@ -4569,14 +4588,31 @@ async function sendNotify(cfg2, payload, fetchFn = fetch, timeoutMs = 8e3, budge
       signal: AbortSignal.timeout(timeoutMs)
     });
     const ok = res.ok;
-    try {
-      await res.body?.cancel();
-    } catch {
-    }
+    await drainBody(res);
     return ok;
   } catch {
     return false;
   }
+}
+function notifyTargets(row, channels) {
+  if (row.notify !== 1) return [];
+  if (!row.notify_channel_ids) return channels;
+  try {
+    const ids = JSON.parse(row.notify_channel_ids);
+    if (!Array.isArray(ids) || ids.length === 0) return channels;
+    const set = new Set(ids.filter((x) => typeof x === "number"));
+    return channels.filter((ch) => set.has(ch.id));
+  } catch {
+    return channels;
+  }
+}
+async function sendNotifications(notifications, channels, fetchFn, budget) {
+  if (notifications.length === 0 || channels.length === 0) return;
+  const sends = [];
+  for (const n of notifications) {
+    for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetchFn, 8e3, budget));
+  }
+  await Promise.allSettled(sends);
 }
 function compose2(event, line, extra) {
   return { event, title: line, body: extra ?? "" };
@@ -4673,18 +4709,6 @@ async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
   } catch {
   }
   const notifications = [];
-  function jobNotifyTargets2(row, all) {
-    if (row.notify !== 1) return [];
-    if (!row.notify_channel_ids) return all;
-    try {
-      const ids = JSON.parse(row.notify_channel_ids);
-      if (!Array.isArray(ids) || ids.length === 0) return all;
-      const set = new Set(ids.filter((x) => typeof x === "number"));
-      return all.filter((ch) => set.has(ch.id));
-    } catch {
-      return all;
-    }
-  }
   function isCompleted(r) {
     return r.status === "completed" && r.conclusion !== null;
   }
@@ -4731,7 +4755,7 @@ async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
         if ((upd.meta.changes ?? 0) !== 1) return;
         result.updated++;
         if (failed) {
-          const targets = jobNotifyTargets2(row, channels);
+          const targets = notifyTargets(row, channels);
           if (targets.length > 0) {
             notifications.push({
               channels: targets,
@@ -4763,15 +4787,9 @@ async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
   await Promise.all(
     Array.from({ length: Math.min(TRACK_CONCURRENCY, rows.length) }, () => trackWorker())
   );
-  if (notifications.length > 0 && channels.length > 0) {
-    const sends = [];
-    for (const n of notifications) {
-      for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetchFn, 8e3, budget));
-    }
-    const all = Promise.allSettled(sends);
-    if (opts?.waitUntil) opts.waitUntil(all);
-    else await all;
-  }
+  const all = sendNotifications(notifications, channels, fetchFn, budget);
+  if (opts?.waitUntil) opts.waitUntil(all);
+  else await all;
   return result;
 }
 async function matchRun(row, list, env2, now, claimedRunIds) {
@@ -4847,18 +4865,6 @@ async function triggerJobOnce(env2, jobId, source, budget) {
   }
   return dispatchJob(env2, job, account, source, { budget });
 }
-function jobNotifyTargets(job, channels) {
-  if (job.notify !== 1) return [];
-  if (!job.notify_channel_ids) return channels;
-  try {
-    const ids = JSON.parse(job.notify_channel_ids);
-    if (!Array.isArray(ids) || ids.length === 0) return channels;
-    const set = new Set(ids.filter((x) => typeof x === "number"));
-    return channels.filter((ch) => set.has(ch.id));
-  } catch {
-    return channels;
-  }
-}
 async function runDueJobs(env2, now = Date.now(), ctx2, budget) {
   try {
     await setSetting(env2, KEY_SCHEDULER_HEARTBEAT, String(now));
@@ -4918,7 +4924,7 @@ async function runDueJobs(env2, now = Date.now(), ctx2, budget) {
           ).bind(now, job.id).run();
           paused = (pause.meta.changes ?? 0) === 1;
         }
-        const jobChannels = jobNotifyTargets(job, channels);
+        const jobChannels = notifyTargets(job, channels);
         if (jobChannels.length > 0) {
           notifications.push({
             channels: jobChannels,
@@ -4960,13 +4966,7 @@ async function runDueJobs(env2, now = Date.now(), ctx2, budget) {
     Array.from({ length: Math.min(SCHEDULE_CONCURRENCY, rows.length) }, () => worker())
   );
   const tail = (async () => {
-    if (notifications.length > 0 && channels.length > 0) {
-      const sends = [];
-      for (const n of notifications) {
-        for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetch, 8e3, budget));
-      }
-      await Promise.allSettled(sends);
-    }
+    await sendNotifications(notifications, channels, fetch, budget);
     try {
       await pollGhRuns(env2, now, fetch, {
         waitUntil: ctx2 ? ctx2.waitUntil.bind(ctx2) : void 0,
@@ -4978,16 +4978,13 @@ async function runDueJobs(env2, now = Date.now(), ctx2, budget) {
   if (ctx2) ctx2.waitUntil(tail);
   else await tail;
   try {
-    const configured = Number(await getSetting(env2, KEY_RUNS_RETENTION));
-    const retentionDays = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_RUN_RETENTION_DAYS;
-    await env2.DB.prepare("DELETE FROM runs WHERE triggered_at < ?").bind(now - retentionDays * 24 * 3600 * 1e3).run();
+    await cleanupOldRows(env2, "runs", KEY_RUNS_RETENTION, DEFAULT_RUN_RETENTION_DAYS, now);
   } catch {
   }
   return { triggered, failed };
 }
 
-// src/server/routes/jobs.ts
-var jobRoutes = new Hono2();
+// src/server/repo.ts
 var REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 var SLUG_RE = /^(?!-)[\w.\-/]+(?<![\/.])$/;
 function hasDotSegment(s) {
@@ -4996,15 +4993,26 @@ function hasDotSegment(s) {
 function isValidRepo(repo) {
   return REPO_RE.test(repo) && !hasDotSegment(repo);
 }
+function isValidWorkflow(workflow) {
+  return SLUG_RE.test(workflow) && !hasDotSegment(workflow) && !workflow.includes("..");
+}
 function isValidRef(ref) {
   return SLUG_RE.test(ref) && !ref.startsWith(".") && !ref.includes("..") && !ref.endsWith(".lock");
+}
+
+// src/server/routes/jobs.ts
+var jobRoutes = new Hono2();
+async function findMissingIds(env2, table, ids) {
+  const real = ids.filter((x) => typeof x === "number");
+  if (real.length === 0) return [];
+  const rows = await env2.DB.prepare(`SELECT id FROM ${table}`).all();
+  const known = new Set((rows.results ?? []).map((r) => r.id));
+  return real.filter((id) => !known.has(id));
 }
 async function assertChannelsExist(env2, idsJson) {
   if (!idsJson) return null;
   const ids = JSON.parse(idsJson);
-  const rows = await env2.DB.prepare("SELECT id FROM notify_channels").all();
-  const known = new Set((rows.results ?? []).map((r) => r.id));
-  const missing = ids.filter((id) => !known.has(id));
+  const missing = await findMissingIds(env2, "notify_channels", ids);
   return missing.length ? `\u901A\u77E5\u6E20\u9053\u4E0D\u5B58\u5728\uFF08id: ${missing.join(", ")}\uFF09\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9` : null;
 }
 function validateJobBody(body) {
@@ -5022,7 +5030,7 @@ function validateJobBody(body) {
   let ref = null;
   if (trigger_type === "workflow_dispatch") {
     workflow_id = typeof body.workflow_id === "string" ? body.workflow_id.trim() : "";
-    if (!SLUG_RE.test(workflow_id) || hasDotSegment(workflow_id) || workflow_id.includes(".."))
+    if (!isValidWorkflow(workflow_id))
       return { ok: false, error: "\u8BF7\u586B\u5199 workflow \u6587\u4EF6\u540D\uFF08\u5982 run.yml\uFF09\u6216 workflow ID" };
     ref = typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "main";
     if (!isValidRef(ref)) return { ok: false, error: "\u5206\u652F / \u6807\u7B7E\u540D\u975E\u6CD5\uFF08\u5982 main\u3001feature/x\u3001v1.0\uFF09" };
@@ -5201,15 +5209,6 @@ var SubrequestBudget = class {
     this.used++;
     return true;
   }
-  get exhausted() {
-    return this.used >= this.limit;
-  }
-  get remaining() {
-    return Math.max(0, this.limit - this.used);
-  }
-  get usedCount() {
-    return this.used;
-  }
 };
 var BudgetExhaustedError = class extends Error {
   constructor() {
@@ -5248,12 +5247,6 @@ async function readBodyPrefix(res, maxBytes = KEYWORD_MAX_BYTES) {
     }
   }
   return text;
-}
-async function drainBody(res) {
-  try {
-    await res.body?.cancel();
-  } catch {
-  }
 }
 function linkUrlLabel(raw2) {
   try {
@@ -5511,18 +5504,6 @@ async function probeAndRecord(env2, monitor, now, source, fetchFn = fetch, budge
   }
   return { result, downTransition, upTransition, failStreak, linkJobName, linkError, linkUrlLabel: linkUrlLabel2, linkUrlError };
 }
-function monitorNotifyTargets(monitor, channels) {
-  if (monitor.notify !== 1) return [];
-  if (!monitor.notify_channel_ids) return channels;
-  try {
-    const ids = JSON.parse(monitor.notify_channel_ids);
-    if (!Array.isArray(ids) || ids.length === 0) return channels;
-    const set = new Set(ids.filter((x) => typeof x === "number"));
-    return channels.filter((ch) => set.has(ch.id));
-  } catch {
-    return channels;
-  }
-}
 function nextProbeAt(monitor, now) {
   if (!monitor.schedule_json) return { kind: "fallback" };
   let parsed;
@@ -5576,7 +5557,7 @@ async function runDueMonitors(env2, now = Date.now(), ctx2, budget) {
       const outcome = await probeAndRecord(env2, monitor, now, "schedule", fetch, budget, !!budget);
       probed++;
       if (outcome.result.status === "down") down++;
-      const mChannels = monitorNotifyTargets(monitor, channels);
+      const mChannels = notifyTargets(monitor, channels);
       if (outcome.downTransition) {
         if (mChannels.length > 0) {
           notifications.push({
@@ -5651,28 +5632,65 @@ async function runDueMonitors(env2, now = Date.now(), ctx2, budget) {
     Array.from({ length: Math.min(PROBE_CONCURRENCY, rows.length) }, () => worker())
   );
   const tail = (async () => {
-    if (notifications.length > 0 && channels.length > 0) {
-      const sends = [];
-      for (const n of notifications) {
-        for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetch, 8e3, budget));
-      }
-      await Promise.allSettled(sends);
-    }
+    await sendNotifications(notifications, channels, fetch, budget);
   })();
   if (ctx2) ctx2.waitUntil(tail);
   else await tail;
   try {
-    const configured = Number(await getSetting(env2, KEY_HEARTBEATS_RETENTION));
-    const retentionDays = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_HEARTBEAT_RETENTION_DAYS;
-    await env2.DB.prepare("DELETE FROM heartbeats WHERE created_at < ?").bind(now - retentionDays * 24 * 3600 * 1e3).run();
+    await cleanupOldRows(env2, "heartbeats", KEY_HEARTBEATS_RETENTION, DEFAULT_HEARTBEAT_RETENTION_DAYS, now);
   } catch {
   }
   return { probed, down };
 }
 
+// src/server/monitor-stats.ts
+var DAY = 24 * 3600 * 1e3;
+async function fetchMonitorStats(env2, ids, now, with30d = false) {
+  const out = /* @__PURE__ */ new Map();
+  if (ids.length === 0) return out;
+  const placeholders = ids.map(() => "?").join(",");
+  const extra = with30d ? `,
+       SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t30,
+       SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u30,
+       MAX(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS max_latency_24h` : "";
+  const rows = await env2.DB.prepare(
+    `SELECT monitor_id,
+       SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
+       SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u24,
+       SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t7,
+       SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u7,
+       CAST(AVG(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS INTEGER) AS avg_latency_24h
+       ${extra}
+     FROM heartbeats WHERE monitor_id IN (${placeholders}) AND created_at>=?
+     GROUP BY monitor_id`
+  ).bind(
+    now - DAY,
+    now - DAY,
+    now - 7 * DAY,
+    now - 7 * DAY,
+    now - DAY,
+    ...with30d ? [now - 30 * DAY, now - 30 * DAY, now - DAY] : [],
+    ...ids,
+    now - (with30d ? 30 : 7) * DAY
+  ).all();
+  for (const r of rows.results ?? []) {
+    out.set(r.monitor_id, {
+      monitor_id: r.monitor_id,
+      t24: r.t24 ?? null,
+      u24: r.u24 ?? null,
+      t7: r.t7 ?? null,
+      u7: r.u7 ?? null,
+      t30: r.t30 ?? null,
+      u30: r.u30 ?? null,
+      avg_latency_24h: r.avg_latency_24h ?? null,
+      max_latency_24h: r.max_latency_24h ?? null
+    });
+  }
+  return out;
+}
+
 // src/server/routes/monitors.ts
 var monitorRoutes = new Hono2();
-var DAY = 24 * 3600 * 1e3;
 function normalizeCodesInput(v) {
   const raw2 = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : "";
   if (!raw2) return { ok: true, value: "200-299" };
@@ -5799,11 +5817,7 @@ function validateMonitorBody(body, existingScheduleJson) {
   };
 }
 async function assertLinkJobsExist(env2, ids) {
-  const real = ids.filter((x) => typeof x === "number");
-  if (real.length === 0) return null;
-  const rows = await env2.DB.prepare("SELECT id FROM jobs").all();
-  const known = new Set((rows.results ?? []).map((r) => r.id));
-  const missing = [...new Set(real)].filter((id) => !known.has(id));
+  const missing = [...new Set(await findMissingIds(env2, "jobs", ids))];
   return missing.length ? `\u8054\u52A8\u4EFB\u52A1\u4E0D\u5B58\u5728\uFF08id: ${missing.join(", ")}\uFF09\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9` : null;
 }
 monitorRoutes.get("/", async (c) => {
@@ -5820,22 +5834,8 @@ monitorRoutes.get("/", async (c) => {
      ORDER BY m.enabled DESC, m.id DESC`
   ).all();
   const monitors = monRows.results ?? [];
-  const statsById = /* @__PURE__ */ new Map();
   const ids = monitors.map((m) => m.id);
-  if (ids.length > 0) {
-    const placeholders = ids.map(() => "?").join(",");
-    const statsRows = await c.env.DB.prepare(
-      `SELECT monitor_id,
-         SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
-         SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u24,
-         SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t7,
-         SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u7,
-         CAST(AVG(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS INTEGER) AS avg_latency_24h
-       FROM heartbeats WHERE monitor_id IN (${placeholders}) AND created_at>=?
-       GROUP BY monitor_id`
-    ).bind(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - DAY, ...ids, now - 7 * DAY).all();
-    for (const s of statsRows.results ?? []) statsById.set(s.monitor_id, s);
-  }
+  const statsById = await fetchMonitorStats(c.env, ids, now);
   const list = monitors.map((row) => {
     const s = statsById.get(row.id);
     const total24 = s?.t24 ?? 0;
@@ -5868,19 +5868,15 @@ monitorRoutes.get("/beats", async (c) => {
   return c.json({ ok: true, data: out });
 });
 monitorRoutes.get("/retention", async (c) => {
-  const v = await getSetting(c.env, KEY_HEARTBEATS_RETENTION);
-  const days = Number(v);
-  return c.json({ ok: true, data: { days: Number.isFinite(days) && days > 0 ? days : DEFAULT_HEARTBEAT_RETENTION_DAYS } });
+  const days = await getRetentionDays(c.env, KEY_HEARTBEATS_RETENTION, DEFAULT_HEARTBEAT_RETENTION_DAYS);
+  return c.json({ ok: true, data: { days } });
 });
 monitorRoutes.put("/retention", async (c) => {
   const body = await parseJsonObject(c);
-  if (!body) return c.json({ ok: false, error: "\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61" }, 400);
-  const days = body.days;
-  if (!Number.isInteger(days) || days < 1 || days > 3650) {
-    return c.json({ ok: false, error: "\u4FDD\u7559\u671F\u5FC5\u987B\u662F 1-3650 \u7684\u6574\u6570\uFF08\u5929\uFF09" }, 400);
-  }
-  await setSetting(c.env, KEY_HEARTBEATS_RETENTION, String(days));
-  return c.json({ ok: true, data: { days } });
+  const parsed = parseRetentionDays(body);
+  if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
+  await setSetting(c.env, KEY_HEARTBEATS_RETENTION, String(parsed.days));
+  return c.json({ ok: true, data: { days: parsed.days } });
 });
 monitorRoutes.post("/cleanup", async (c) => {
   const body = await parseJsonObject(c);
@@ -6016,28 +6012,17 @@ monitorRoutes.get("/:id/stats", async (c) => {
   const id = parseIdParam(c);
   if (id === null) return c.json({ ok: false, error: "id \u5FC5\u987B\u662F\u6B63\u6574\u6570" }, 400);
   const now = Date.now();
-  const row = await c.env.DB.prepare(
-    `SELECT
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=?) AS t24,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS u24,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=?) AS t7,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS u7,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=?) AS t30,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS u30,
-       (SELECT CAST(AVG(latency_ms) AS INTEGER) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS avg_latency_24h,
-       (SELECT MAX(latency_ms) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS max_latency_24h`
-  ).bind(id, now - DAY, id, now - DAY, id, now - 7 * DAY, id, now - 7 * DAY, id, now - 30 * DAY, id, now - 30 * DAY, id, now - DAY, id, now - DAY).first();
-  const s = row ?? {};
+  const s = (await fetchMonitorStats(c.env, [id], now, true)).get(id);
   const pct = (t, u) => t > 0 ? Math.round(u / t * 100) : null;
   return c.json({
     ok: true,
     data: {
-      uptime_24h: pct(s.t24 ?? 0, s.u24 ?? 0),
-      uptime_7d: pct(s.t7 ?? 0, s.u7 ?? 0),
-      uptime_30d: pct(s.t30 ?? 0, s.u30 ?? 0),
-      hb_24h_total: s.t24 ?? 0,
-      avg_latency_24h: s.avg_latency_24h ?? null,
-      max_latency_24h: s.max_latency_24h ?? null
+      uptime_24h: pct(s?.t24 ?? 0, s?.u24 ?? 0),
+      uptime_7d: pct(s?.t7 ?? 0, s?.u7 ?? 0),
+      uptime_30d: pct(s?.t30 ?? 0, s?.u30 ?? 0),
+      hb_24h_total: s?.t24 ?? 0,
+      avg_latency_24h: s?.avg_latency_24h ?? null,
+      max_latency_24h: s?.max_latency_24h ?? null
     }
   });
 });
@@ -6115,19 +6100,15 @@ runRoutes.get("/", async (c) => {
   return c.json({ ok: true, data: { total: cnt?.cnt ?? 0, page, rows: rows.results ?? [] } });
 });
 runRoutes.get("/retention", async (c) => {
-  const v = await getSetting(c.env, KEY_RUNS_RETENTION);
-  const days = Number(v);
-  return c.json({ ok: true, data: { days: Number.isFinite(days) && days > 0 ? days : DEFAULT_RUN_RETENTION_DAYS } });
+  const days = await getRetentionDays(c.env, KEY_RUNS_RETENTION, DEFAULT_RUN_RETENTION_DAYS);
+  return c.json({ ok: true, data: { days } });
 });
 runRoutes.put("/retention", async (c) => {
   const body = await parseJsonObject(c);
-  if (!body) return c.json({ ok: false, error: "\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61" }, 400);
-  const days = body.days;
-  if (!Number.isInteger(days) || days < 1 || days > 3650) {
-    return c.json({ ok: false, error: "\u4FDD\u7559\u671F\u5FC5\u987B\u662F 1-3650 \u7684\u6574\u6570\uFF08\u5929\uFF09" }, 400);
-  }
-  await setSetting(c.env, KEY_RUNS_RETENTION, String(days));
-  return c.json({ ok: true, data: { days } });
+  const parsed = parseRetentionDays(body);
+  if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
+  await setSetting(c.env, KEY_RUNS_RETENTION, String(parsed.days));
+  return c.json({ ok: true, data: { days: parsed.days } });
 });
 runRoutes.post("/cleanup", async (c) => {
   const body = await parseJsonObject(c);
@@ -6311,19 +6292,10 @@ var notify_default = notifyRoutes;
 
 // src/server/routes/github.ts
 var githubRoutes = new Hono2();
-var REPO_RE2 = /^[\w.-]+\/[\w.-]+$/;
-function isValidRepo2(repo) {
-  return REPO_RE2.test(repo) && !repo.split("/").some((p) => p === "." || p === "..");
-}
-var GH_HEADERS = (token) => ({
-  Authorization: `Bearer ${token}`,
-  Accept: "application/vnd.github+json",
-  "User-Agent": "cronjob-scheduler"
-});
 githubRoutes.get("/workflows", async (c) => {
   const accountId = Number(c.req.query("account_id") ?? 0);
   const repo = (c.req.query("repo") ?? "").trim();
-  if (!Number.isInteger(accountId) || accountId < 1 || !isValidRepo2(repo)) {
+  if (!Number.isInteger(accountId) || accountId < 1 || !isValidRepo(repo)) {
     return c.json({ ok: false, error: "\u8BF7\u5148\u9009\u62E9\u8D26\u53F7\u5E76\u586B\u5199 owner/repo" }, 400);
   }
   const account = await c.env.DB.prepare("SELECT * FROM accounts WHERE id=?").bind(accountId).first();
@@ -6336,14 +6308,11 @@ githubRoutes.get("/workflows", async (c) => {
   }
   const res = await fetch(
     `https://api.github.com/repos/${encodeRepo(repo)}/actions/workflows?per_page=100`,
-    { headers: GH_HEADERS(token), signal: AbortSignal.timeout(15e3) }
+    { headers: githubHeaders(token, false), signal: AbortSignal.timeout(15e3) }
   ).catch(() => null);
   if (!res) return c.json({ ok: false, error: "\u8BF7\u6C42 GitHub \u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5" }, 502);
   if (!res.ok) {
-    try {
-      await res.body?.cancel();
-    } catch {
-    }
+    await drainBody(res);
     if (res.status === 404) return c.json({ ok: false, error: "\u4ED3\u5E93\u4E0D\u5B58\u5728\uFF0C\u6216 PAT \u65E0\u6743\u8BBF\u95EE\u8BE5\u4ED3\u5E93" }, 404);
     if (res.status === 403) return c.json({ ok: false, error: "PAT \u7F3A\u5C11 Actions \u8BFB\u53D6\u6743\u9650\uFF08fine-grained \u9700\u52FE\u9009 Actions: Read\uFF09" }, 403);
     return c.json({ ok: false, error: `GitHub API ${res.status}` }, 502);
@@ -6446,12 +6415,7 @@ triggerRoutes.post("/", async (c) => {
 var trigger_default = triggerRoutes;
 
 // src/server/routes/report.ts
-var REPO_RE3 = /^[\w.-]+\/[\w.-]+$/;
-var WORKFLOW_RE = /^(?!-)[\w.\-/]+(?<![\/.])$/;
 var PLATFORM_RE = /^[a-z0-9_-]+$/i;
-function hasDotSegment2(s) {
-  return s.split("/").some((p) => p === "." || p === "..");
-}
 var reportRoutes = new Hono2();
 reportRoutes.use("*", requireApiToken("report"));
 var MIN_LEAD_MS = 5 * 6e4;
@@ -6479,10 +6443,10 @@ reportRoutes.post("/", async (c) => {
       workflow = `${platform.toLowerCase()}_${account.toLowerCase()}.yml`;
     }
     if (!workflow) return c.json({ ok: false, error: "\u7F3A\u5C11\u4EFB\u52A1\u5B9A\u4F4D\uFF08job_id \u6216 workflow \u6216 platform+account\uFF09" }, 400);
-    if (!WORKFLOW_RE.test(workflow) || hasDotSegment2(workflow) || workflow.includes("..") || /[?#\\]/.test(workflow))
+    if (!isValidWorkflow(workflow))
       return c.json({ ok: false, error: "workflow \u683C\u5F0F\u975E\u6CD5" }, 400);
     const repo = typeof body.repo === "string" ? body.repo.trim() : "";
-    if (repo && (!REPO_RE3.test(repo) || hasDotSegment2(repo)))
+    if (repo && !isValidRepo(repo))
       return c.json({ ok: false, error: "repo \u683C\u5F0F\u5E94\u4E3A owner/repo" }, 400);
     const rows = repo ? await c.env.DB.prepare("SELECT * FROM jobs WHERE workflow_id=? AND repo=?").bind(workflow, repo).all() : await c.env.DB.prepare("SELECT * FROM jobs WHERE workflow_id=?").bind(workflow).all();
     const list = rows.results ?? [];
@@ -6506,10 +6470,7 @@ reportRoutes.post("/", async (c) => {
               const d = await r.json();
               if (d.id) job = cands.find((j) => j.workflow_id === String(d.id)) ?? null;
             } else {
-              try {
-                await r.body?.cancel();
-              } catch {
-              }
+              await drainBody(r);
             }
           }
         }
@@ -6532,7 +6493,6 @@ var report_default = reportRoutes;
 
 // src/server/routes/status.ts
 var statusRoutes = new Hono2();
-var DAY2 = 24 * 3600 * 1e3;
 var BEATS = 40;
 statusRoutes.get("/:slug", async (c) => {
   const cfg2 = await getStatusPage(c.env);
@@ -6550,27 +6510,14 @@ statusRoutes.get("/:slug", async (c) => {
     for (const m of rows.results ?? []) monitorById.set(m.id, m);
   }
   const enabledIds = ids.filter((id) => monitorById.has(id));
-  const statsById = /* @__PURE__ */ new Map();
-  const beatsById = /* @__PURE__ */ new Map();
+  let statsById = /* @__PURE__ */ new Map();
+  let beatsById = /* @__PURE__ */ new Map();
   if (enabledIds.length > 0) {
-    const placeholders = enabledIds.map(() => "?").join(",");
-    const [statsRows, beats] = await Promise.all([
-      c.env.DB.prepare(
-        `SELECT monitor_id,
-           SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
-           SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u24,
-           SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t7,
-           SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u7,
-           CAST(AVG(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS INTEGER) AS avg_latency_24h
-         FROM heartbeats
-         WHERE monitor_id IN (${placeholders}) AND created_at>=?
-         GROUP BY monitor_id`
-      ).bind(now - DAY2, now - DAY2, now - 7 * DAY2, now - 7 * DAY2, now - DAY2, ...enabledIds, now - 7 * DAY2).all(),
+    [statsById, beatsById] = await Promise.all([
+      fetchMonitorStats(c.env, enabledIds, now),
       // 心跳条带：逐监控走索引 LIMIT（见 beats.ts），不用 ROW_NUMBER() 全表扫描
       fetchLatestBeats(c.env, enabledIds, BEATS)
     ]);
-    for (const s of statsRows.results ?? []) statsById.set(s.monitor_id, s);
-    for (const [id, list] of beats) beatsById.set(id, list);
   }
   const pct = (t, u) => Number(t) > 0 ? Math.round(Number(u) / Number(t) * 100) : null;
   const monitors = enabledIds.map((id) => {
@@ -6968,10 +6915,6 @@ var D1Shim = class {
     }
     return out;
   }
-  async exec(sql) {
-    this.db.exec(sql);
-    return { count: 0 };
-  }
   /** 启动时建表用（schema.sql 全量 IF NOT EXISTS，可重复执行） */
   execSync(sql) {
     this.db.exec(sql);
@@ -7042,6 +6985,20 @@ var import_node_fs = require("node:fs");
 var import_node_path2 = require("node:path");
 var import_node_child_process = require("node:child_process");
 var import_node_crypto = require("node:crypto");
+
+// node/http.ts
+var jsonOk = (data, status = 200) => Response.json({ ok: true, data }, { status });
+var jsonErr = (error, status) => Response.json({ ok: false, error }, { status });
+async function readJsonBody(req) {
+  try {
+    const b = await req.json();
+    return b && typeof b === "object" && !Array.isArray(b) ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+// node/upgrade.ts
 var SHA_RE = /^[0-9a-f]{7,40}$/;
 var GITHUB_BRANCH = "serv00-ct8";
 var GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
@@ -7292,8 +7249,6 @@ async function fetchRemoteDirHash(fetchFn = fetch, ref = GITHUB_BRANCH) {
   if (entries.length === 0) throw new Error("GitHub \u6811\u91CC\u6CA1\u6709 dist-node \u6587\u4EF6");
   return combineDirHash(entries);
 }
-var jsonOk = (data, status = 200) => Response.json({ ok: true, data }, { status });
-var jsonErr = (error, status) => Response.json({ ok: false, error }, { status });
 async function handleVersion(req, deps) {
   if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
   return jsonOk(readVersion(deps.appDir));
@@ -7343,7 +7298,7 @@ function buildUpgradeCommand(deps, progressFile) {
       `VERIFY_URL="${verifyUrl}"`,
       `APP_DIR="${deps.appDir}"`,
       `BACKUP_DIR="$(dirname "$PROGRESS_FILE")"`,
-      `progress() { local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{"status":"%s","stepIndex":%s,"totalSteps":6,"step":"%s","error":"%s","updatedAt":"%s"}\\n' "$2" "$1" "$3" "$4" "$now" > "$PROGRESS_FILE.tmp" && mv "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" || true; }`,
+      `progress() { local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{"status":"%s","stepIndex":%s,"totalSteps":${UPGRADE_STEPS.length},"step":"%s","error":"%s","updatedAt":"%s"}\\n' "$2" "$1" "$3" "$4" "$now" > "$PROGRESS_FILE.tmp" && mv "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" || true; }`,
       `rollback() { local ok=1; cp "$BACKUP_DIR/app.js" "$APP_DIR/app.js" 2>/dev/null || ok=0; cp "$BACKUP_DIR/version.json" "$APP_DIR/version.json" 2>/dev/null || true; rm -rf "$APP_DIR/public" 2>/dev/null || true; cp -r "$BACKUP_DIR/public" "$APP_DIR/public" 2>/dev/null || ok=0; cp "$BACKUP_DIR/src/schema.sql" "$APP_DIR/src/schema.sql" 2>/dev/null || true; chmod -R a+rX "$APP_DIR/public" 2>/dev/null || true; chmod 644 "$APP_DIR/app.js" "$APP_DIR/version.json" 2>/dev/null || true; rm -f "$APP_DIR/cronhub.db-wal" "$APP_DIR/cronhub.db-shm" 2>/dev/null || true; if [ "$ok" = "1" ] && devil www restart "${deps.domain}" 2>/dev/null; then progress "$1" failed "$2" "$3\uFF08\u5DF2\u81EA\u52A8\u56DE\u9000\u5230\u5347\u7EA7\u524D\u7248\u672C\uFF09" || true; else progress "$1" failed "$2" "$3\uFF08\u81EA\u52A8\u56DE\u9000\u5931\u8D25\uFF0C\u8BF7\u6309\u5907\u4EFD\u624B\u52A8\u6062\u590D\uFF09" || true; fi; }`,
       `fail() { rollback "$1" "$2" "$3"; exit 1; }`
     );
@@ -7484,14 +7439,6 @@ function isValidBackupTime(v) {
   const m = /^(\d{2}):(\d{2})$/.exec(v);
   if (!m) return false;
   return Number(m[1]) <= 23 && Number(m[2]) <= 59;
-}
-function isValidTimezone2(tz) {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
 }
 function isValidBackupBranch(b) {
   if (b === "") return true;
@@ -7755,7 +7702,7 @@ async function ensureBackupSetup(repo, store2, deps, branch) {
   );
   (0, import_node_fs2.chmodSync)(scriptPath, 493);
   const cfg2 = readLiveConfig(deps.configPath);
-  if (!cfg2.BACKUP_TOKEN) cfg2.BACKUP_TOKEN = (0, import_node_crypto2.randomBytes)(24).toString("hex");
+  if (!cfg2.BACKUP_TOKEN) cfg2.BACKUP_TOKEN = Buffer.from((0, import_node_crypto2.randomBytes)(24)).toString("hex");
   cfg2.BACKUP_REPO = parsed.sshUrl;
   cfg2.BACKUP_BRANCH = effectiveBranch;
   writeLiveConfig(deps.configPath, cfg2);
@@ -7907,7 +7854,7 @@ async function readBackupStatus(store2, deps) {
   const repo = repoSetting ?? cfg2.BACKUP_REPO ?? null;
   const branch = branchSetting ?? cfg2.BACKUP_BRANCH ?? "";
   const t = time && isValidBackupTime(time) ? time : DEFAULT_BACKUP_TIME;
-  const zone = tz && isValidTimezone2(tz) ? tz : DEFAULT_BACKUP_TIMEZONE;
+  const zone = tz && isValidTimezone(tz) ? tz : DEFAULT_BACKUP_TIMEZONE;
   const isEnabled = enabled === "1";
   const configured = (0, import_node_fs2.existsSync)(backupScriptPath(deps));
   const now = Date.now();
@@ -8085,37 +8032,27 @@ async function restoreBackup(_store, deps, sel, opts = {}) {
   (deps.restart ?? defaultRestart)(deps.domain);
   return { restoring: true, preRestore };
 }
-var jsonOk2 = (data, status = 200) => Response.json({ ok: true, data }, { status });
-var jsonErr2 = (error, status) => Response.json({ ok: false, error }, { status });
-async function readJsonBody(req) {
-  try {
-    const b = await req.json();
-    return b && typeof b === "object" && !Array.isArray(b) ? b : null;
-  } catch {
-    return null;
-  }
-}
 async function handleBackupAdmin(req, admin) {
-  if (!await admin.isAdmin(req)) return jsonErr2("\u672A\u767B\u5F55", 401);
+  if (!await admin.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
   const { store: store2, deps } = admin;
   const p = new URL(req.url).pathname;
   const method = req.method;
   if (p === "/api/backup/status" && method === "GET") {
-    return jsonOk2(await readBackupStatus(store2, deps));
+    return jsonOk(await readBackupStatus(store2, deps));
   }
   if (p === "/api/backup/config" && method === "POST") {
     const body = await readJsonBody(req);
-    if (!body) return jsonErr2("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61", 400);
+    if (!body) return jsonErr("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61", 400);
     const enabled = body.enabled === true || body.enabled === 1 || body.enabled === "1";
     const time = typeof body.time === "string" ? body.time : "";
     const timezone = typeof body.timezone === "string" ? body.timezone : "";
     const repo = typeof body.repo === "string" ? body.repo.trim() : "";
     const branch = typeof body.branch === "string" ? body.branch.trim() : void 0;
-    if (!isValidBackupTime(time)) return jsonErr2("\u5907\u4EFD\u65F6\u95F4\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u7528 HH:MM\uFF08\u5982 02:30\uFF09", 400);
-    if (timezone && !isValidTimezone2(timezone)) return jsonErr2("\u65F6\u533A\u540D\u79F0\u65E0\u6548", 400);
-    if (repo && !parseBackupRepo(repo)) return jsonErr2("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9", 400);
+    if (!isValidBackupTime(time)) return jsonErr("\u5907\u4EFD\u65F6\u95F4\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u7528 HH:MM\uFF08\u5982 02:30\uFF09", 400);
+    if (timezone && !isValidTimezone(timezone)) return jsonErr("\u65F6\u533A\u540D\u79F0\u65E0\u6548", 400);
+    if (repo && !parseBackupRepo(repo)) return jsonErr("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9", 400);
     if (branch !== void 0 && !isValidBackupBranch(branch)) {
-      return jsonErr2("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9\uFF1A\u53EA\u80FD\u7528\u5B57\u6BCD\u3001\u6570\u5B57\u3001. _ / -\uFF0C\u4E0D\u80FD\u4EE5 / \u5F00\u5934\u6216\u7ED3\u5C3E\u3001\u4E0D\u80FD\u542B ..", 400);
+      return jsonErr("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9\uFF1A\u53EA\u80FD\u7528\u5B57\u6BCD\u3001\u6570\u5B57\u3001. _ / -\uFF0C\u4E0D\u80FD\u4EE5 / \u5F00\u5934\u6216\u7ED3\u5C3E\u3001\u4E0D\u80FD\u542B ..", 400);
     }
     try {
       if (repo) {
@@ -8128,7 +8065,7 @@ async function handleBackupAdmin(req, admin) {
         await ensureCurrentBackupScript(store2, deps);
       }
       if (enabled && !(0, import_node_fs2.existsSync)(backupScriptPath(deps))) {
-        return jsonErr2("\u8FD8\u6CA1\u6709\u914D\u7F6E\u5907\u4EFD\u4ED3\u5E93\uFF0C\u8BF7\u5148\u586B\u4ED3\u5E93\u5730\u5740\u4FDD\u5B58", 400);
+        return jsonErr("\u8FD8\u6CA1\u6709\u914D\u7F6E\u5907\u4EFD\u4ED3\u5E93\uFF0C\u8BF7\u5148\u586B\u4ED3\u5E93\u5730\u5740\u4FDD\u5B58", 400);
       }
       await store2.set(KEY_BACKUP_ENABLED, enabled ? "1" : "0");
       await store2.set(KEY_BACKUP_TIME, time);
@@ -8143,25 +8080,25 @@ async function handleBackupAdmin(req, admin) {
         } catch {
         }
       })();
-      return jsonOk2(status);
+      return jsonOk(status);
     } catch (e) {
-      return jsonErr2(`\u4FDD\u5B58\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+      return jsonErr(`\u4FDD\u5B58\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
     }
   }
   if (p === "/api/backup/key" && method === "GET") {
     try {
       const { publicKey } = ensureDeployKey(deps.home);
-      return jsonOk2({ publicKey });
+      return jsonOk({ publicKey });
     } catch (e) {
-      return jsonErr2(`\u751F\u6210\u90E8\u7F72\u516C\u94A5\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+      return jsonErr(`\u751F\u6210\u90E8\u7F72\u516C\u94A5\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
     }
   }
   if (p === "/api/backup/run" && method === "POST") {
-    if (isBackupRunning()) return jsonErr2("\u5907\u4EFD\u6B63\u5728\u8FDB\u884C\u4E2D", 409);
+    if (isBackupRunning()) return jsonErr("\u5907\u4EFD\u6B63\u5728\u8FDB\u884C\u4E2D", 409);
     void startBackup(store2, deps, { daily: false }).catch(
       (e) => console.error("manual backup error:", e instanceof Error ? e.message : e)
     );
-    return jsonOk2({ started: true });
+    return jsonOk({ started: true });
   }
   if (p === "/api/backup/list" && method === "GET") {
     try {
@@ -8172,15 +8109,15 @@ async function handleBackupAdmin(req, admin) {
       }
     } catch {
     }
-    return jsonOk2(await listBackups(deps));
+    return jsonOk(await listBackups(deps));
   }
   if (p === "/api/backup/restore" && method === "POST") {
     const body = await readJsonBody(req);
-    if (!body) return jsonErr2("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61", 400);
+    if (!body) return jsonErr("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61", 400);
     const file = typeof body.file === "string" ? body.file : void 0;
     const tar = typeof body.tar === "string" ? body.tar : void 0;
     if (body.legacy !== void 0 || file === "legacy") {
-      return jsonErr2("\u65E7\u683C\u5F0F\u5907\u4EFD\u5DF2\u4E0D\u518D\u652F\u6301\uFF0C\u8BF7\u7528 zip \u683C\u5F0F\u5907\u4EFD\u6062\u590D", 400);
+      return jsonErr("\u65E7\u683C\u5F0F\u5907\u4EFD\u5DF2\u4E0D\u518D\u652F\u6301\uFF0C\u8BF7\u7528 zip \u683C\u5F0F\u5907\u4EFD\u6062\u590D", 400);
     }
     try {
       if (file) {
@@ -8191,12 +8128,12 @@ async function handleBackupAdmin(req, admin) {
         }
       }
       const r = await restoreBackup(store2, deps, { file, tar });
-      return jsonOk2(r);
+      return jsonOk(r);
     } catch (e) {
-      return jsonErr2(`\u6062\u590D\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+      return jsonErr(`\u6062\u590D\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
     }
   }
-  return jsonErr2("Not Found", 404);
+  return jsonErr("Not Found", 404);
 }
 
 // node/setup.ts
@@ -8206,80 +8143,70 @@ async function needsSetup(deps) {
   if (hash) return false;
   return !deps.adminPassword();
 }
-var jsonOk3 = (data, status = 200) => Response.json({ ok: true, data }, { status });
-var jsonErr3 = (error, status) => Response.json({ ok: false, error }, { status });
-async function readJsonBody2(req) {
-  try {
-    const b = await req.json();
-    return b && typeof b === "object" && !Array.isArray(b) ? b : null;
-  } catch {
-    return null;
-  }
-}
 async function handleSetupStatus(_req, deps) {
-  return jsonOk3({ needsSetup: await needsSetup(deps) });
+  return jsonOk({ needsSetup: await needsSetup(deps) });
 }
 async function handleSetupPassword(req, deps) {
-  if (req.method !== "POST") return jsonErr3("Method Not Allowed", 405);
-  if (!await needsSetup(deps)) return jsonErr3("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
-  const body = await readJsonBody2(req);
+  if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
+  if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
+  const body = await readJsonBody(req);
   const pw = body && typeof body.password === "string" ? body.password : "";
-  if (pw.length < 8 || pw.length > 100) return jsonErr3("\u5BC6\u7801\u81F3\u5C11 8 \u4F4D\uFF0C\u6700\u591A 100 \u4F4D", 400);
+  if (pw.length < 8 || pw.length > 100) return jsonErr("\u5BC6\u7801\u81F3\u5C11 8 \u4F4D\uFF0C\u6700\u591A 100 \u4F4D", 400);
   await deps.store.set(KEY_PASSWORD_HASH, await hashPassword(pw));
   invalidateAuthState();
   const cfg2 = readLiveConfig(deps.configPath);
   let key = cfg2.TOKEN_ENC_KEY ?? "";
   if (!key) {
-    key = (0, import_node_crypto3.randomBytes)(32).toString("hex");
+    key = Buffer.from((0, import_node_crypto3.randomBytes)(32)).toString("hex");
     cfg2.TOKEN_ENC_KEY = key;
     if (!cfg2.SCHEDULER_MODE) cfg2.SCHEDULER_MODE = "interval";
     writeLiveConfig(deps.configPath, cfg2);
   }
   deps.setTokenEncKey(key);
-  return jsonOk3({ done: true });
+  return jsonOk({ done: true });
 }
 async function handleSetupBackupKey(_req, deps) {
-  if (!await needsSetup(deps)) return jsonErr3("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
+  if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
   try {
     const { publicKey } = ensureDeployKey(deps.backupDeps.home, deps.keyRunner);
-    return jsonOk3({ publicKey });
+    return jsonOk({ publicKey });
   } catch (e) {
-    return jsonErr3(`\u751F\u6210\u90E8\u7F72\u516C\u94A5\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+    return jsonErr(`\u751F\u6210\u90E8\u7F72\u516C\u94A5\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
   }
 }
 async function handleSetupBackups(req, deps) {
-  if (req.method !== "POST") return jsonErr3("Method Not Allowed", 405);
-  if (!await needsSetup(deps)) return jsonErr3("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
-  const body = await readJsonBody2(req);
+  if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
+  if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
+  const body = await readJsonBody(req);
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
+    return jsonErr("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
   }
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
-  if (!isValidBackupBranch(branch)) return jsonErr3("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9", 400);
+  if (!isValidBackupBranch(branch)) return jsonErr("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9", 400);
   const backupDeps2 = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
   try {
     ensureDeployKey(backupDeps2.home, deps.keyRunner);
     await syncBackupRepo(parsed.sshUrl, { home: backupDeps2.home, backupDir: backupRepoDir(backupDeps2), exec: deps.exec }, branch);
     const { zips } = listRepoBackups(backupRepoDir(backupDeps2));
-    return jsonOk3({ zips, branch });
+    return jsonOk({ zips, branch });
   } catch (e) {
-    return jsonErr3(`\u62C9\u53D6\u5907\u4EFD\u5217\u8868\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+    return jsonErr(`\u62C9\u53D6\u5907\u4EFD\u5217\u8868\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
   }
 }
 async function handleSetupRestore(req, deps) {
-  if (req.method !== "POST") return jsonErr3("Method Not Allowed", 405);
-  if (!await needsSetup(deps)) return jsonErr3("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
-  const body = await readJsonBody2(req);
+  if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
+  if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
+  const body = await readJsonBody(req);
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
+    return jsonErr("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
   }
   const fileRaw = body && typeof body.file === "string" ? body.file.trim() : "";
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
-  if (!isValidBackupBranch(branch)) return jsonErr3("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9", 400);
+  if (!isValidBackupBranch(branch)) return jsonErr("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9", 400);
   const backupDeps2 = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
   try {
     ensureDeployKey(backupDeps2.home, deps.keyRunner);
@@ -8288,13 +8215,13 @@ async function handleSetupRestore(req, deps) {
     let sel;
     if (fileRaw) {
       if (!BACKUP_ZIP_RE.test(fileRaw) || !zips.some((z) => z.name === fileRaw)) {
-        return jsonErr3("\u9009\u4E2D\u7684\u5907\u4EFD\u4E0D\u5B58\u5728", 400);
+        return jsonErr("\u9009\u4E2D\u7684\u5907\u4EFD\u4E0D\u5B58\u5728", 400);
       }
       sel = { file: fileRaw };
     } else if (zips.length > 0) {
       sel = { file: zips[0].name };
     } else {
-      return jsonErr3("\u4ED3\u5E93\u91CC\u6CA1\u6709\u53EF\u6062\u590D\u7684\u5907\u4EFD", 400);
+      return jsonErr("\u4ED3\u5E93\u91CC\u6CA1\u6709\u53EF\u6062\u590D\u7684\u5907\u4EFD", 400);
     }
     await restoreBackup(deps.store, backupDeps2, sel, {
       // 恢复后、重启前补写 backup.sh 与 BACKUP_TOKEN（写进恢复后的 config.json，
@@ -8308,9 +8235,9 @@ async function handleSetupRestore(req, deps) {
         }, branch);
       }
     });
-    return jsonOk3({ restoring: true });
+    return jsonOk({ restoring: true });
   } catch (e) {
-    return jsonErr3(`\u6062\u590D\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+    return jsonErr(`\u6062\u590D\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
   }
 }
 

@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { hashPassword, verifyPassword, verifyPasswordHash } from "../crypto";
-import { getAuthState, invalidateAuthState, KEY_PASSWORD_HASH, KEY_SESSION_EPOCH, setSetting } from "../settings";
+import { getAuthState, invalidateAuthState, KEY_PASSWORD_HASH, KEY_SESSION_EPOCH } from "../settings";
 import { parseJsonObject } from "../body";
 import type { Env } from "../types";
 

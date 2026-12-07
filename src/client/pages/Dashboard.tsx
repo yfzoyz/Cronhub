@@ -15,10 +15,6 @@ type StatCard = {
   key: string;
   label: string;
   icon: React.ReactNode;
-  /** 主数字；缺省取 stats[key] */
-  value?: (s: Stats) => number | null;
-  /** 主数字告警色判定（只染数字） */
-  danger?: (s: Stats) => boolean;
   /** 异常时整卡红色底色 */
   tint?: (s: Stats) => boolean;
   suffix?: string;
@@ -118,8 +114,7 @@ export default function Dashboard() {
         ) : stats === null
           ? CARDS.map(c => <SkeletonCard key={c.key} />)
           : CARDS.map(c => {
-              const v = c.value ? c.value(stats) : (stats[c.key as keyof Stats] as number | null);
-              const bad = c.danger?.(stats) ?? false;
+              const v = stats[c.key as keyof Stats] as number | null;
               const tinted = c.tint?.(stats) ?? false;
               const sub = c.sub?.(stats) ?? null;
               const subHot = c.subDanger?.(stats) ?? false;
@@ -132,7 +127,7 @@ export default function Dashboard() {
                   <div className="flex items-center gap-1.5 text-xs text-fg-muted">
                     {c.icon}<span>{c.label}</span>
                   </div>
-                  <p className={cx("mt-2 text-2xl font-semibold tabular-nums", bad && "text-danger")}>
+                  <p className={cx("mt-2 text-2xl font-semibold tabular-nums")}>
                     {v === null ? "—" : v}{c.suffix ?? ""}
                   </p>
                   {sub !== null && (subTo ? (

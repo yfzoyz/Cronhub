@@ -5,7 +5,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errText, get, post } from "../api";
 import { Button, Dialog, Field, Input, Switch, Textarea, useConfirm } from "../ui";
-import { fmtTimeTz } from "../utils/time";
+import { sleep } from "../utils/sleep";
+import { fmtBackupDate, fmtTimeTz } from "../utils/time";
 
 type Props = { open: boolean; onClose: () => void };
 
@@ -24,10 +25,10 @@ type BackupStatusData = {
 };
 
 type ZipEntry = { name: string; size: number; date: string };
-type TarEntry = { name: string; mtime: number; size: number };
+type TarEntry = { name: string; size: number };
 type BackupListData = { zips: ZipEntry[]; tars: TarEntry[] };
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 const POLL_MS = 3_000;
 
 function fmtSize(size: number): string {
@@ -302,7 +303,7 @@ export default function BackupDialog({ open, onClose }: Props) {
                 <div key={z.name} className="flex items-center gap-2">
                   <span className="min-w-0 flex-1 truncate">
                     <code>{z.name}</code>{" "}
-                    <span className="text-fg-muted">{z.date.replace("T", " ").replace("+08:00", " 北京时间")} · {fmtSize(z.size)}</span>
+                    <span className="text-fg-muted">{fmtBackupDate(z.date)} · {fmtSize(z.size)}</span>
                   </span>
                   <Button variant="secondary" loading={busy} onClick={() => void restore({ file: z.name }, z.name)}>恢复</Button>
                 </div>

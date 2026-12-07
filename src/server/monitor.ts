@@ -2,12 +2,13 @@
 // 访问），状态变化推送通知并可联动触发任务（离线自动恢复场景）。探测是尽力而为：
 // 单个监控的任何异常只影响自己，绝不拖垮其余监控与调度循环。
 import { BudgetExhaustedError, type SubrequestBudget } from "./budget";
-import { notifyLinkJobFailed, notifyLinkUrlFailed, notifyMonitorDown, notifyMonitorUp, getChannels, sendNotify, type ChannelRow, type NotifyPayload } from "./notify";
+import { drainBody } from "./http";
+import { notifyLinkJobFailed, notifyLinkUrlFailed, notifyMonitorDown, notifyMonitorUp, getChannels, notifyTargets, sendNotifications, type ChannelRow, type QueuedNotification } from "./notify";
 import { triggerJobOnce, type WaitUntilHost } from "./scheduler";
 import {
   DEFAULT_HEARTBEAT_RETENTION_DAYS,
   KEY_HEARTBEATS_RETENTION,
-  getSetting,
+  cleanupOldRows,
 } from "./settings";
 import { checkPublicUrl, isDangerousHeader } from "./ssrf";
 import { computeNextRun, validateSchedule } from "./schedule";
@@ -54,11 +55,6 @@ async function readBodyPrefix(res: Response, maxBytes = KEYWORD_MAX_BYTES): Prom
     try { await reader.cancel(); } catch { /* 流可能已自然结束 */ }
   }
   return text;
-}
-
-/** 及时释放不再需要的响应体，避免连接挂着等 GC。 */
-async function drainBody(res: Response): Promise<void> {
-  try { await res.body?.cancel(); } catch { /* 已结束的流 cancel 会报错，忽略 */ }
 }
 
 /** 触发 URL 的脱敏展示名：只保留 origin+路径，绝不带 query（常含 pwd/token）。 */
@@ -427,20 +423,6 @@ export async function probeAndRecord(
   return { result, downTransition, upTransition, failStreak, linkJobName, linkError, linkUrlLabel, linkUrlError };
 }
 
-/** 监控级渠道选择：notify=0 关闭；channel_ids 为 JSON 数组多选；NULL/空/损坏 = 全部渠道 */
-function monitorNotifyTargets(monitor: MonitorRow, channels: ChannelRow[]): ChannelRow[] {
-  if (monitor.notify !== 1) return [];
-  if (!monitor.notify_channel_ids) return channels;
-  try {
-    const ids = JSON.parse(monitor.notify_channel_ids) as unknown;
-    if (!Array.isArray(ids) || ids.length === 0) return channels;
-    const set = new Set(ids.filter((x): x is number => typeof x === "number"));
-    return channels.filter((ch) => set.has(ch.id)); // 所选渠道全被删时为空 → 不发送
-  } catch {
-    return channels; // JSON 损坏按全部兜底
-  }
-}
-
 /** 下次探测时间的三种结论：ok=按规则算出；invalid=schedule_json 损坏；
  * fallback=schedule_json 为 NULL，用旧 interval_seconds 回落。 */
 export type NextProbe =
@@ -490,7 +472,7 @@ export async function runDueMonitors(
   try {
     channels = await getChannels(env);
   } catch { /* 视同无渠道 */ }
-  const notifications: Array<{ channels: ChannelRow[]; payload: NotifyPayload }> = [];
+  const notifications: QueuedNotification[] = [];
 
   let probed = 0;
   let down = 0;
@@ -534,7 +516,7 @@ export async function runDueMonitors(
       const outcome = await probeAndRecord(env, monitor, now, "schedule", fetch, budget, !!budget);
       probed++;
       if (outcome.result.status === "down") down++;
-      const mChannels = monitorNotifyTargets(monitor, channels);
+      const mChannels = notifyTargets(monitor, channels);
       if (outcome.downTransition) {
         if (mChannels.length > 0) {
           notifications.push({
@@ -620,13 +602,7 @@ export async function runDueMonitors(
   // 通知在探测收尾后统一发送（有 ctx 挂 waitUntil，无 ctx 就地等待）；
   // allSettled 保证单条失败不影响其余。
   const tail = (async () => {
-    if (notifications.length > 0 && channels.length > 0) {
-      const sends: Promise<boolean>[] = [];
-      for (const n of notifications) {
-        for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetch, 8_000, budget));
-      }
-      await Promise.allSettled(sends);
-    }
+    await sendNotifications(notifications, channels, fetch, budget);
   })();
   if (ctx) ctx.waitUntil(tail);
   else await tail;
@@ -634,13 +610,7 @@ export async function runDueMonitors(
   // 心跳保留期清理：每监控每天最多 1440 条（1 分钟粒度），默认 30 天。清理失败
   // 不影响本轮探测结果，下个周期会再试。
   try {
-    const configured = Number(await getSetting(env, KEY_HEARTBEATS_RETENTION));
-    const retentionDays = Number.isFinite(configured) && configured > 0
-      ? configured
-      : DEFAULT_HEARTBEAT_RETENTION_DAYS;
-    await env.DB.prepare("DELETE FROM heartbeats WHERE created_at < ?")
-      .bind(now - retentionDays * 24 * 3600 * 1000)
-      .run();
+    await cleanupOldRows(env, "heartbeats", KEY_HEARTBEATS_RETENTION, DEFAULT_HEARTBEAT_RETENTION_DAYS, now);
   } catch { /* 清理失败时忽略，下轮重试 */ }
 
   return { probed, down };

@@ -85,8 +85,6 @@ export type Run = {
   gh_state: "waiting" | "running" | "done" | "unknown" | null;
   gh_conclusion: string | null;
   gh_run_url: string | null;
-  gh_run_id: number | null;
-  gh_completed_at: number | null;
 };
 
 /** 运行记录来源标签（定时 / 手动 / 监控联动触发） */
@@ -128,25 +126,16 @@ export type Monitor = {
   /** 调度器维护的运行状态 */
   status: "pending" | "up" | "down";
   fail_streak: number;
-  last_latency_ms: number | null;
   next_run_at: number;
   last_run_at: number | null;
-  /** 列表接口聚合出的最近一次心跳（无心跳为 null） */
-  last_status: "up" | "down" | null;
-  last_heartbeat_at: number | null;
-  hb_24h_total: number;
-  hb_7d_total: number;
   avg_latency_24h: number | null;
   /** 在线率（0-100 整数）；窗口内无数据为 null */
   uptime_24h: number | null;
   uptime_7d: number | null;
-  created_at: number;
-  updated_at: number;
 };
 
 export type Heartbeat = {
   id: number;
-  monitor_id: number;
   created_at: number;
   status: "up" | "down";
   http_status: number | null;
@@ -158,7 +147,6 @@ export type MonitorStats = {
   uptime_24h: number | null;
   uptime_7d: number | null;
   uptime_30d: number | null;
-  hb_24h_total: number;
   avg_latency_24h: number | null;
   max_latency_24h: number | null;
 };
@@ -171,9 +159,6 @@ export type ProbeOutcome = {
     latency_ms: number;
     error: string | null;
   };
-  downTransition: boolean;
-  upTransition: boolean;
-  failStreak: number;
   linkJobName: string | null;
   linkError: string | null;
   /** URL 触发的脱敏展示名（成功时；不含 query） */
@@ -211,8 +196,6 @@ export type StatusPageConfig = {
 /** 公开状态页数据（访客视角；服务端已裁剪——无地址/错误详情/延迟明细） */
 export type StatusPageData = {
   title: string;
-  /** 有 down 监控即 down */
-  overall: "up" | "down";
   monitors: Array<{
     id: number;
     name: string;

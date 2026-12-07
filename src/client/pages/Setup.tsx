@@ -8,15 +8,17 @@ import { Logo } from "../components/Logo";
 import SiteFooter from "../components/SiteFooter";
 import ThemeToggle from "../components/ThemeToggle";
 import { Button, Field, Input, Segmented, Textarea } from "../ui";
+import { sleep } from "../utils/sleep";
+import { fmtBackupDate } from "../utils/time";
 
 type Mode = "password" | "restore";
 
 type SetupBackupList = {
-  zips: Array<{ name: string; size: number; date: string }>;
+  zips: Array<{ name: string; date: string }>;
   branch: string;
 };
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 
 export default function Setup() {
   const nav = useNavigate();
@@ -274,7 +276,7 @@ export default function Setup() {
                           checked={selected === z.name} onChange={() => setSelected(z.name)} />
                         <span className="min-w-0 flex-1 truncate">
                           <code>{z.name}</code>{" "}
-                          <span className="text-fg-muted">{z.date.replace("T", " ").replace("+08:00", " 北京时间")}</span>
+                          <span className="text-fg-muted">{fmtBackupDate(z.date)}</span>
                         </span>
                       </label>
                     ))}

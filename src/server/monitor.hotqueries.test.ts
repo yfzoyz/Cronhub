@@ -7,38 +7,13 @@
 // - 状态页心跳条带与 /beats 同源（共用 fetchLatestBeats）。
 // 测试库：node:sqlite 内存库 + schema.sql（与 list.order.test.ts 同款适配器）。
 import { describe, expect, it } from "vitest";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import schemaSql from "../schema.sql?raw";
 import monitorRoutes from "./routes/monitors";
 import statusRoutes from "./routes/status";
 import { ensureMigrated, _resetMigrated } from "./migrations";
+import { freshDb, makeEnv } from "./test-db";
 import type { Env } from "./types";
-
-/** D1 最小适配：prepare/bind/first/all/run；其余 D1 方法本测试不涉及 */
-class Stmt {
-  constructor(private db: DatabaseSync, private sql: string, private params: unknown[] = []) {}
-  bind(...params: unknown[]) { return new Stmt(this.db, this.sql, params); }
-  first<T>(): T | null {
-    return (this.db.prepare(this.sql).get(...this.params) as T | undefined) ?? null;
-  }
-  all<T>(): { results: T[] } {
-    return { results: this.db.prepare(this.sql).all(...this.params) as T[] };
-  }
-  run(): { meta: { changes: number } } {
-    return { meta: { changes: this.db.prepare(this.sql).run(...this.params).changes } };
-  }
-}
-
-function makeEnv(db: DatabaseSync): Env {
-  const fake = { prepare: (sql: string) => new Stmt(db, sql) };
-  return { DB: fake } as unknown as Env;
-}
-
-function freshDb(): DatabaseSync {
-  const db = new DatabaseSync(":memory:");
-  db.exec(schemaSql);
-  return db;
-}
 
 function insertMonitor(db: DatabaseSync, enabled: number): number {
   const info = db.prepare(
@@ -163,9 +138,51 @@ describe("监控列表统计：条件聚合 + 索引查找", () => {
   });
 });
 
+describe("监控详情统计 /:id/stats：一条条件聚合", () => {
+  it("24h/7d/30d 可用率、24h 总数、24h 平均/最大延迟与手工计算一致", async () => {
+    const db = freshDb();
+    const env = makeEnv(db);
+    const now = Date.now();
+    const a = insertMonitor(db, 1);
+    const b = insertMonitor(db, 1);
+    // A：24h 内 10 up（延迟 100+i）+ 2 down；7d 内、24h 外 20 up（50）+ 5 down；
+    // 30d 内、7d 外 8 up（200）+ 2 down；30d 外 2 up + 1 down（不应计入）。
+    for (let i = 0; i < 10; i++) insertHeartbeat(db, a, now - (i + 1) * 3600 * 1000, "up", 100 + i);
+    for (let i = 0; i < 2; i++) insertHeartbeat(db, a, now - (i + 11) * 3600 * 1000, "down", 500);
+    for (let i = 0; i < 20; i++) insertHeartbeat(db, a, now - (25 + i * 6) * 3600 * 1000, "up", 50);
+    for (let i = 0; i < 5; i++) insertHeartbeat(db, a, now - (30 + i * 6) * 3600 * 1000, "down", 500);
+    for (let i = 0; i < 8; i++) insertHeartbeat(db, a, now - (10 + i * 0.25) * DAY, "up", 200);
+    for (let i = 0; i < 2; i++) insertHeartbeat(db, a, now - (11 + i * 0.5) * DAY, "down", 500);
+    for (let i = 0; i < 2; i++) insertHeartbeat(db, a, now - (40 + i) * DAY, "up", 10);
+    insertHeartbeat(db, a, now - 41 * DAY, "down", 10);
+    const res = await monitorRoutes.request(`/${a}/stats`, {}, env);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; data: Record<string, unknown> };
+    expect(body.ok).toBe(true);
+    expect(body.data.uptime_24h).toBe(Math.round((10 / 12) * 100));
+    expect(body.data.uptime_7d).toBe(Math.round((30 / 37) * 100));
+    expect(body.data.uptime_30d).toBe(Math.round((38 / 47) * 100));
+    expect(body.data.hb_24h_total).toBe(12);
+    // 24h up 延迟 100..109：平均 104.5 → CAST 截断为 104，最大 109
+    expect(body.data.avg_latency_24h).toBe(104);
+    expect(body.data.max_latency_24h).toBe(109);
+    // B：无心跳 → 可用率 null、总数 0、延迟 null
+    const resB = await monitorRoutes.request(`/${b}/stats`, {}, env);
+    const bodyB = (await resB.json()) as { ok: boolean; data: Record<string, unknown> };
+    expect(bodyB.data.uptime_24h).toBeNull();
+    expect(bodyB.data.uptime_7d).toBeNull();
+    expect(bodyB.data.uptime_30d).toBeNull();
+    expect(bodyB.data.hb_24h_total).toBe(0);
+    expect(bodyB.data.avg_latency_24h).toBeNull();
+    expect(bodyB.data.max_latency_24h).toBeNull();
+  });
+});
+
 describe("EXPLAIN QUERY PLAN 回归守卫", () => {
   function plan(db: DatabaseSync, sql: string, ...params: unknown[]): string {
-    const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>;
+    const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as SQLInputValue[])) as Array<{
+      detail: string;
+    }>;
     return rows.map((r) => r.detail).join("\n");
   }
   it("新查询走 idx_heartbeats_monitor 且无全表扫描", () => {

@@ -12,22 +12,9 @@ import JobRow from "./JobRow";
 import { parseSchedule } from "./schedule";
 import { useAlive } from "../../utils/useAlive";
 import { useAutoRefresh } from "../../utils/useAutoRefresh";
-
-type ViewMode = "card" | "list";
+import { loadView, saveView, type ViewMode } from "../../utils/view";
 
 const VIEW_KEY = "jobs.view";
-
-function loadView(): ViewMode {
-  try {
-    return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "card";
-  } catch {
-    return "card";
-  }
-}
-
-function saveView(v: ViewMode) {
-  try { localStorage.setItem(VIEW_KEY, v); } catch { /* 隐私模式等存不进就算了 */ }
-}
 
 export default function Jobs() {
   const toast = useToast();
@@ -40,7 +27,7 @@ export default function Jobs() {
   const [snapshot, setSnapshot] = useState<JobFormData | null>(null);
   const [busy, setBusy] = useState(false);
   const [triggering, setTriggering] = useState<number | null>(null);
-  const [view, setView] = useState<ViewMode>(loadView);
+  const [view, setView] = useState<ViewMode>(() => loadView(VIEW_KEY));
   const [accountId, setAccountId] = useState(0); // 0 = 全部账号
   const alive = useAlive();
 
@@ -174,7 +161,7 @@ export default function Jobs() {
 
   function switchView(v: ViewMode) {
     setView(v);
-    saveView(v);
+    saveView(VIEW_KEY, v);
   }
 
   return (

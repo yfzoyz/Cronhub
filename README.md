@@ -23,14 +23,13 @@
 curl -O https://raw.githubusercontent.com/yfzoyz/Cronhub/serv00-ct8/oneclick.sh
 bash oneclick.sh
 # 可选：DOMAIN=xxx.ct8.pl 指定域名（默认 $USER.ct8.pl）
-# 可选：BACKUP_REPO=git@github.com:OWNER/REPO.git 启用每日备份（deploy key 认证）
 ```
 
-脚本会选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）、建/改 Node.js 类型站点（Passenger）、生成 `config.json` 与管理员密码（`~/cronhub_admin_password.txt`）、静态文件 a+rX、重启冒烟、清理旧 trigger/保活 crontab（保活改外部监控每分钟访问 `/api/auth/me`，期望 401）；幂等可重跑（即更新部署），已有配置不覆盖。
+脚本会选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）、建 Node.js 类型站点（Passenger）、生成 `config.json`、静态文件 a+rX、重启冒烟；只做全新安装，站点已存在时拒绝覆盖（要重装先跑 `uninstall.sh` 卸载），不生成管理员密码、不写密码文件（安装后首次访问 `/setup` 设置密码），升级走站内「检查更新」。已有配置不覆盖。
 
 改代码后刷新预构建产物：本地 `npm run build:node`（产出 `dist-node/app.js` + `dist-node/public/`）并提交到本分支。细节与注意事项见 [README-serv00-ct8.md](README-serv00-ct8.md)。
 
-数据备份（可选）：`BACKUP_REPO` 模式下脚本生成 deploy key 与 `~/backup.sh`（WAL checkpoint 后把 `cronhub.db` + `config.json` 推到私库，git 历史即版本；恢复时把两文件放回站点目录重启即可），并生成 `BACKUP_TOKEN` 写入 `config.json`。触发不用主机 crontab：外部定时任务（GitHub Actions 定时 workflow / 外部 cron 服务）每日访问 `POST /api/backup`（`Authorization: Bearer <BACKUP_TOKEN>`）即可。注意 `config.json` 含加密密钥与管理员密码，请用私库并只授权 deploy key。
+数据备份（可选）：站内「备份与恢复」面板配置备份仓库（deploy key 认证，仓库地址可填简写 `账号/仓库`、可填分支，留空用默认分支），每次备份生成单个 `Cronhub-<北京时间>.zip`（根目录只有 `cronhub.db` 与 `config.json`），每分支只留最新 5 个；定时备份由站内定时每天一次，手动备份与令牌备份（`POST /api/backup`，`Authorization: Bearer <BACKUP_TOKEN>`）不占名额。触发不用主机 crontab：外部定时任务（GitHub Actions 定时 workflow / 外部 cron 服务）每日访问备份接口即可。注意 `config.json` 含加密密钥与管理员密码，请用私库并只授权 deploy key。细节见 [README-serv00-ct8.md](README-serv00-ct8.md) 的「备份与恢复」一节。
 
 ## 使用说明
 
@@ -168,7 +167,7 @@ curl -X POST https://<你的域名>/api/report \
 ```bash
 npm ci
 npm run typecheck   # tsc --noEmit
-npm test            # vitest（60 项：会话验签 / SSRF / 请求体校验 / DST / 脚本回写调度 / 监控 URL 触发 / 监控日历调度 / 停用沉底）
+npm test            # vitest（181 项：会话验签 / SSRF / 请求体校验 / DST / 脚本回写调度 / 监控 URL 触发 / 监控日历调度 / 停用沉底 / 热查询回归 / 升级回退 / 备份恢复 / 通知渠道选择 / 保留期）
 npm run build       # vite build，产物在 dist/client（含 _headers、theme-init.js）
 npm run build:node  # serv00/ct8 预构建：dist-node/app.js + dist-node/public/
 ```

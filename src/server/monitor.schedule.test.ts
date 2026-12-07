@@ -1,43 +1,17 @@
 // 监控日历式调度：migration 回填 + runDueMonitors 按 schedule_json 推进 next_run_at。
 // D1 用 node:sqlite 内存库 + 轻量适配器（D1 prepare/bind/first/all/run 子集）。
-// node:sqlite 类型见同目录 node-sqlite.d.ts；schema.sql 用 ?raw 内联。
+// 测试库：node:sqlite 内存库 + test-db.ts 的轻量适配器；schema.sql 用 ?raw 内联。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import schemaSql from "../schema.sql?raw";
 import { ensureMigrated, _resetMigrated } from "./migrations";
 import { nextProbeAt, runDueMonitors } from "./monitor";
 import { computeNextRun, describeSchedule, validateSchedule } from "./schedule";
 import { validateMonitorBody } from "./routes/monitors";
+import { freshDb, makeEnv } from "./test-db";
 import type { Env } from "./types";
-
-/** D1 最小适配：prepare/bind/first/all/run；其余 D1 方法本测试不涉及 */
-class Stmt {
-  constructor(private db: DatabaseSync, private sql: string, private params: unknown[] = []) {}
-  bind(...params: unknown[]) { return new Stmt(this.db, this.sql, params); }
-  first<T>(): T | null {
-    return (this.db.prepare(this.sql).get(...this.params) as T | undefined) ?? null;
-  }
-  all<T>(): { results: T[] } {
-    return { results: this.db.prepare(this.sql).all(...this.params) as T[] };
-  }
-  run(): { meta: { changes: number } } {
-    return { meta: { changes: this.db.prepare(this.sql).run(...this.params).changes } };
-  }
-}
-
-function makeEnv(db: DatabaseSync): Env {
-  const fake = { prepare: (sql: string) => new Stmt(db, sql) };
-  return { DB: fake } as unknown as Env;
-}
 
 /** 周一 2026-12-07 03:00 UTC（Asia/Shanghai 当日 11:00） */
 const MON = Date.UTC(2026, 11, 7, 3, 0, 0);
-
-function freshDb(): DatabaseSync {
-  const db = new DatabaseSync(":memory:");
-  db.exec(schemaSql);
-  return db;
-}
 
 function insertMonitor(db: DatabaseSync, opts: {
   scheduleJson: string | null;

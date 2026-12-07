@@ -10,12 +10,14 @@ const fmtTimeFmt = new Intl.DateTimeFormat("zh-CN", {
 export const fmtTime = (ms?: number | null): string =>
   ms ? fmtTimeFmt.format(new Date(ms)) : "-";
 
+/** 两位数补零 */
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
 /** MM-DD HH:mm，用于列表里的紧凑显示 */
 export function fmtShort(ms?: number | null): string {
   if (!ms) return "-";
   const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 // ---- 指定时区的时间显示：任务调度相关时间按任务生效时区展示（如 UTC 任务的
@@ -61,8 +63,7 @@ export function fmtShortTz(ms: number | null | undefined, tz?: string | null): s
   if (!ms) return "-";
   if (!tz) return fmtShort(ms);
   const t = tzParts(ms, tz);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(t.month)}-${p(t.day)} ${p(t.hour)}:${p(t.minute)}`;
+  return `${pad2(t.month)}-${pad2(t.day)} ${pad2(t.hour)}:${pad2(t.minute)}`;
 }
 
 /** 把时刻合成 cron 表达式（分 时 * * *，指定时区），脚本回写调度描述与 cron 统一格式用；无时间返回 null */
@@ -77,8 +78,12 @@ export function fmtTimeTz(ms: number | null | undefined, tz?: string | null): st
   if (!ms) return "-";
   if (!tz) return fmtTime(ms);
   const t = tzParts(ms, tz);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${t.year}/${t.month}/${t.day} ${p(t.hour)}:${p(t.minute)}:${p(t.second)}`;
+  return `${t.year}/${t.month}/${t.day} ${pad2(t.hour)}:${pad2(t.minute)}:${pad2(t.second)}`;
+}
+
+/** 备份时间 ISO（2026-12-07T22:47:56+08:00）→ 展示写法（2026-12-07 22:47:56 北京时间） */
+export function fmtBackupDate(iso: string): string {
+  return iso.replace("T", " ").replace("+08:00", " 北京时间");
 }
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000;

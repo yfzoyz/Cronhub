@@ -3,6 +3,7 @@
 // 故障反过来拖垮或打断调度循环本身。
 import type { SubrequestBudget } from "./budget";
 import { checkPublicUrl } from "./ssrf";
+import { drainBody } from "./http";
 import type { Env } from "./types";
 
 export type NotifyType = "wecom" | "feishu" | "telegram" | "bark" | "generic";
@@ -92,11 +93,46 @@ export async function sendNotify(
       signal: AbortSignal.timeout(timeoutMs),
     });
     const ok = res.ok;
-    try { await res.body?.cancel(); } catch { /* 释放连接 */ }
+    await drainBody(res);
     return ok;
   } catch {
     return false;
   }
+}
+
+/** 通知渠道选择：notify=0 关闭；channel_ids 为 JSON 数组多选；NULL/空/损坏 = 全部渠道 */
+export function notifyTargets(
+  row: { notify: number | null; notify_channel_ids: string | null },
+  channels: ChannelRow[],
+): ChannelRow[] {
+  if (row.notify !== 1) return [];
+  if (!row.notify_channel_ids) return channels;
+  try {
+    const ids = JSON.parse(row.notify_channel_ids) as unknown;
+    if (!Array.isArray(ids) || ids.length === 0) return channels;
+    const set = new Set(ids.filter((x): x is number => typeof x === "number"));
+    return channels.filter((ch) => set.has(ch.id)); // 所选渠道全被删时为空 → 不发送
+  } catch {
+    return channels; // JSON 损坏按全部兜底
+  }
+}
+
+/** 待发送的通知：调度器/监控/结果追踪三处收尾共用 */
+export type QueuedNotification = { channels: ChannelRow[]; payload: NotifyPayload };
+
+/** 告警收尾统一发送：有渠道才发，单条失败不影响其余（allSettled）。 */
+export async function sendNotifications(
+  notifications: QueuedNotification[],
+  channels: ChannelRow[],
+  fetchFn: typeof fetch,
+  budget?: SubrequestBudget,
+): Promise<void> {
+  if (notifications.length === 0 || channels.length === 0) return;
+  const sends: Promise<boolean>[] = [];
+  for (const n of notifications) {
+    for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetchFn, 8_000, budget));
+  }
+  await Promise.allSettled(sends);
 }
 
 // ---- 统一文案构造 ----

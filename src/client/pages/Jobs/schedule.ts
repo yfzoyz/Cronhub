@@ -20,31 +20,33 @@ const COMMON_TZS: string[] = [
   "Pacific/Noumea", "Pacific/Auckland",
 ];
 
-/** 时区当前 UTC 偏移标签（如 "UTC+08:00"，含分钟）；按当前时刻计算，
- * 夏令时时区随季节变化。老运行时不支持 longOffset 时返回 null。 */
-function tzOffset(tz: string): string | null {
+/** 取时区 longOffset 的 GMT 部分（如 "GMT+08:00" / "GMT"）；老运行时不支持或异常返回 null */
+function tzOffsetPart(tz: string): string | null {
   try {
     const part = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" })
       .formatToParts(new Date())
       .find((p) => p.type === "timeZoneName")?.value ?? "";
-    return /^GMT/.test(part) ? part.replace(/^GMT$/, "UTC+00:00").replace(/^GMT/, "UTC") : null;
+    return part || null;
   } catch {
     return null;
   }
 }
 
+/** 时区当前 UTC 偏移标签（如 "UTC+08:00"，含分钟）；按当前时刻计算，
+ * 夏令时时区随季节变化。老运行时不支持 longOffset 时返回 null。 */
+function tzOffset(tz: string): string | null {
+  const part = tzOffsetPart(tz);
+  if (!part) return null;
+  return /^GMT/.test(part) ? part.replace(/^GMT$/, "UTC+00:00").replace(/^GMT/, "UTC") : null;
+}
+
 /** 时区当前 UTC 偏移的分钟数（排序用），同上按当前时刻计算；异常返回 null */
 function tzOffsetMinutes(tz: string): number | null {
-  try {
-    const part = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" })
-      .formatToParts(new Date())
-      .find((p) => p.type === "timeZoneName")?.value ?? "";
-    const m = /^GMT([+-])(\d{2}):(\d{2})$/.exec(part);
-    if (!m) return part === "GMT" ? 0 : null;
-    return (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3]));
-  } catch {
-    return null;
-  }
+  const part = tzOffsetPart(tz);
+  if (part === null) return null;
+  const m = /^GMT([+-])(\d{2}):(\d{2})$/.exec(part);
+  if (!m) return part === "GMT" ? 0 : null;
+  return (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3]));
 }
 
 /**

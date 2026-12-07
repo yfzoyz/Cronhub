@@ -2,7 +2,7 @@ export {
   // 导航
   LayoutDashboard, Users, Clock, ScrollText,
   // 操作
-  Plus, Pencil, Trash2, Play, RefreshCw, MoreHorizontal, X, Check, Copy,
+  Plus, Pencil, Trash2, Play, RefreshCw, MoreHorizontal, X, Copy,
   ChevronLeft, ChevronRight, ChevronDown, Menu,
   // 主题
   Sun, Moon, Monitor,

@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errText, get, post } from "../api";
 import { Button, Dialog } from "../ui";
+import { sleep } from "../utils/sleep";
 
 type Props = { open: boolean; onClose: () => void };
 
 type CheckData = {
-  supported: true;
   current: string;
   latest: string;
   updateAvailable: boolean;
   note?: string;
   error?: string;
 };
-type ApplyData = { upgrading: boolean; backupDir: string; current: string };
+type ApplyData = { backupDir: string };
 type ProgressData = {
   status: "idle" | "running" | "done" | "failed";
   stepIndex: number;
@@ -20,8 +20,6 @@ type ProgressData = {
   step: string;
   steps: string[];
   error: string;
-  updatedAt: string | null;
-  backupDir: string | null;
 };
 
 type Status =
@@ -35,7 +33,7 @@ type Status =
 
 // commit 显示前 7 位；发行版 tag（如 v1.0.0）短，直接全显示
 const short = (s: string) => (s === "dev" ? "dev（本地构建）" : s.length <= 12 ? s : s.slice(0, 7));
-const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
 // 升级后等新进程起来：每 2 秒问一次进度，最多等 180 秒
 const PROGRESS_POLL_MS = 2_000;
 const PROGRESS_POLL_MAX = 90;

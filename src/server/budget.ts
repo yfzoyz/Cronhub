@@ -20,18 +20,6 @@ export class SubrequestBudget {
     this.used++;
     return true;
   }
-
-  get exhausted(): boolean {
-    return this.used >= this.limit;
-  }
-
-  get remaining(): number {
-    return Math.max(0, this.limit - this.used);
-  }
-
-  get usedCount(): number {
-    return this.used;
-  }
 }
 
 /** 预算在「已开始但还没发请求」的临界点耗尽时抛出，由调用方静默跳过 */

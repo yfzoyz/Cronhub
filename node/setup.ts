@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { hashPassword } from "../src/server/crypto";
 import { invalidateAuthState, KEY_PASSWORD_HASH } from "../src/server/settings";
 import type { Env } from "../src/server/types";
+import { jsonErr, jsonOk, readJsonBody } from "./http";
 import {
   BACKUP_ZIP_RE,
   backupRepoDir,
@@ -47,18 +48,6 @@ export async function needsSetup(deps: SetupDeps): Promise<boolean> {
   return !deps.adminPassword();
 }
 
-const jsonOk = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
-const jsonErr = (error: string, status: number) => Response.json({ ok: false, error }, { status });
-
-async function readJsonBody(req: Request): Promise<Record<string, unknown> | null> {
-  try {
-    const b = (await req.json()) as unknown;
-    return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function handleSetupStatus(_req: Request, deps: SetupDeps): Promise<Response> {
   return jsonOk({ needsSetup: await needsSetup(deps) });
 }
@@ -75,7 +64,7 @@ export async function handleSetupPassword(req: Request, deps: SetupDeps): Promis
   const cfg = readLiveConfig(deps.configPath);
   let key = cfg.TOKEN_ENC_KEY ?? "";
   if (!key) {
-    key = randomBytes(32).toString("hex");
+    key = Buffer.from(randomBytes(32)).toString("hex");
     cfg.TOKEN_ENC_KEY = key;
     if (!cfg.SCHEDULER_MODE) cfg.SCHEDULER_MODE = "interval";
     writeLiveConfig(deps.configPath, cfg);

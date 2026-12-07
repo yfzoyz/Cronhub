@@ -64,7 +64,7 @@ bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clon
 全新安装后没有管理员密码，第一次打开站点会进设置页（`/setup`，登录页也会自动跳过去）：
 
 - **设置新密码**：输两次密码（8–100 位），保存后去登录。密码存 PBKDF2 哈希；同时生成 `TOKEN_ENC_KEY` 写进 `config.json`，不用重启。
-- **从备份恢复**：填备份仓库地址（备份在别的分支就再填分支名，留空用仓库默认分支）→ 点「获取部署公钥」，把公钥加到备份仓库 Settings → Deploy keys（勾选 Allow write access）→ 点「拉取备份列表」，仓库里的备份以 `Cronhub-<北京时间>.zip`（内含 cronhub.db 与 config.json）列出，单选一个（默认最新）→ 点「恢复选中备份」。仓库里没有可恢复的备份时会提示，无法恢复。恢复后任务、监控、配置和密码都回到备份那天的样子，恢复前现在的数据会自动留一份回滚包；恢复后还会自动配好 `~/backup.sh`（按恢复时用的分支），定时备份立即可用。仓库里若只有旧格式散文件（cronhub.db + config.json），会显示一条旧格式备份，也能选它恢复。
+- **从备份恢复**：填备份仓库地址（备份在别的分支就再填分支名，留空用仓库默认分支）→ 点「获取部署公钥」，把公钥加到备份仓库 Settings → Deploy keys（勾选 Allow write access）→ 点「拉取备份列表」，仓库里的备份以 `Cronhub-<北京时间>.zip`（内含 cronhub.db 与 config.json）列出，单选一个（默认最新）→ 点「恢复选中备份」。仓库里没有可恢复的备份时会提示，无法恢复。恢复后任务、监控、配置和密码都回到备份那天的样子，恢复前现在的数据会自动留一份回滚包；恢复后还会自动配好 `~/backup.sh`（按恢复时用的分支），定时备份立即可用。只支持 zip 格式备份，旧格式散文件不再列为可恢复的备份。
 
 设置完成前登录一律拒绝（包括空密码）；设置接口成功一次后永久关闭。已设置过的站（包括从旧版升上来的）不受影响，直接登录。
 
@@ -72,9 +72,9 @@ bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clon
 
 右上角管理员菜单 → 「退出登录」上面有一项「检查更新」（CF 版没有这个接口，菜单里不显示）。点开即自动检查：
 
-- 有新版本 → 点「立即升级」，服务端先把当前站点目录备份到 `~/cronhub-upgrade-backup/<时间戳>/`，再后台跑内置升级步骤（git 拉取分支 + 拷程序文件 + `devil www restart`）并重启站点；页面每 3 秒轮询版本，最多等 120 秒，成功后显示新版本号。
+- 有新版本 → 点「立即升级」，服务端先把当前站点目录备份到 `~/cronhub-upgrade-backup/<时间戳>/`，再后台跑内置升级步骤（git 拉取分支 + 拷程序文件 + `devil www restart`）并重启站点；页面每 2 秒轮询升级进度，最多等 180 秒，成功后显示新版本号，成功约 10 分钟后自动删除本次升级备份。
 - 已是最新 → 直接显示当前版本。
-- 升级超时或失败 → 弹窗给出回滚方法：把备份目录里的 `app.js`、`public`、`version.json` 拷回站点目录，删 `cronhub.db-wal` / `cronhub.db-shm` 后 `devil www restart <域名>`。
+- 升级超时或失败 → 升级脚本自动用备份回退到升级前版本（失败的备份保留备查），弹窗注明回退结果；如自动回退失败，弹窗给出手动回滚方法：把备份目录里的 `app.js`、`public`、`version.json` 拷回站点目录，删 `cronhub.db-wal` / `cronhub.db-shm` 后 `devil www restart <域名>`。
 
 热升级不碰 `config.json` 与 `cronhub.db`（内置升级步骤只换程序文件），也不需要进 SSH；接口只允许已登录管理员调用。是否更新按整个 `dist-node/` 目录的内容哈希判断（远端用 GitHub 树 API 取整棵树、本地遍历站点目录，都按 `path blob-sha` 清单算组合哈希，`version.json` 每次构建都变、排除在外）；commit 只做展示，不参与判断。
 
@@ -127,6 +127,7 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
+- 2026-12-08 02:23 `TBD` — 全分支审查删冗余 + 全量测试：删确认无用的导出/函数/组件与重复实现，行为不变。node/：删 `beijingIso`/`formatBackupZipName`/`beijingParts`、`D1Shim.exec()`，25 个仅本文件自用符号去 `export`，`jsonOk`/`jsonErr`/`readJsonBody` 三处合并到新建 `node/http.ts`，`isValidTimezone` 改调 `schedule.ts`，升级 bash 模板 `"totalSteps":6` 改动态，`tsconfig.json` 的 include 删不存在项并补上 `node/`（此前 typecheck 根本不检查 node/）；为此新增 dev 依赖 `@types/node` 22.20.7，并删已冗余的本地 `node-sqlite.d.ts`。src/server：删 `_resetAuthState`、`HeartbeatRow`、`ListRunsOk`、budget 3 个 getter、`password.ts` 多余 import；新建 `monitor-stats.ts` 统一三处心跳统计（列表/状态页的条件聚合与详情页原先的 8 条标量子查询），新建 `repo.ts` 统一三处仓库/workflow/ref 校验，新建 `test-db.ts` 统一三处测试适配器；通知渠道选择与收尾发送三处合并到 `notify.ts` 的 `notifyTargets`/`sendNotifications`，保留期读写与自动清理合并到 `settings.ts`，`assertChannelsExist`/`assertLinkJobsExist` 共用 `findMissingIds`，`drainBody`/`BeatRow`/`getAuthState`/`githubHeaders` 各合并一处。src/client：删 `SkeletonText`、`iconAction`、`Check` 图标、Button `ghost`、Card `interactive`、桶重导出、StatCard 多余字段、Switch/Checkbox `disabled`、ConfirmDialog `cancelText`/tone `"primary"`、一批未读类型字段与死亡 fade-in CSS；`sleep`/`fmtBackupDate`/`loadView`+`saveView`/`tzOffset` 各合并一处。文档过期修复：README.md 部署章节（oneclick 只做全新安装、不生成密码、无 BACKUP_REPO 参数，备份走站内面板）与测试计数；本文件升级轮询改为 2 秒/180 秒并注明自动回退、删旧格式恢复句；theme.ts 注释改称防闪脚本已外置到 `public/theme-init.js`。新增回归测试 13 个（详情统计、通知、仓库校验、保留期）。测试 181/181、类型检查通过、build:node 通过。
 - 2026-12-08 00:34 `6c3d857` — 升级成功自动删旧备份、失败自动回退：任一步骤失败时升级脚本先自动回退（备份里的 app.js、version.json、public/、src/schema.sql 拷回站点目录，删 -wal/-shm 后重启服务，再写 failed 进度注明已回退/回退失败），失败的备份保留备查；成功后由新进程每分钟清理已完成超过 10 分钟宽限期的升级备份（失败/进行中/手动备份不动，宽限期盖住前端 180 秒轮询窗口）。数据库文件本身不覆盖（升级脚本从不写库，拷库会丢窗口内写入的数据；迁移追加式，旧代码跑在已迁移的库上没问题），与面板原有手动回滚口径一致。弹窗文案同步：成功页注明备份将自动删除，失败页不再只给手动方法。新增回归测试 5 个（回退命令、清理规则、验证失败回退端到端、成功后进度接口与清理端到端）。测试 168/168、类型检查通过。
 - 2026-12-08 00:28 `0e82bed` — 修版号显示：检查接口把本地 dist-node 内容哈希与各发行版的树哈希逐个比对，匹配上就把对应发行版号（如 v1.0.1）作为“当前版本”返回，对不上才回退到 version.json 的构建 commit；升级判定本身不变（仍按最新发行版哈希比对），列表或某发行版树取不到时只回退显示、不让整个检查报错。新增回归测试 6 个（旧版/新版/无匹配/容错 + check 端到端）。测试 163/163、类型检查通过。
 - 2026-12-07 23:58 `da36770` — 修两条烧 D1 额度的热查询（分支 SQLite 实现）：/beats 不再 ROW_NUMBER() 全表扫描，改逐监控走索引 LIMIT 取最新 40 条（与旧写法结果逐项比对一致）；监控列表 7 个统计子查询合并成一条条件聚合 GROUP BY（只扫 7 天窗口），last_status 改索引查找；心跳索引补 id 列 (monitor_id, created_at DESC, id DESC)（迁移 8，老库先 DROP 再建）；状态页心跳条带同源共用新取法。新增回归测试 6 个（结果一致性 + EXPLAIN QUERY PLAN 无 SCAN 守卫 + 迁移 8）。测试 157/157、类型检查通过。

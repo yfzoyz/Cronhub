@@ -1,5 +1,5 @@
 // D1 接口的 node:sqlite 实现：Cronhub 服务端代码零改动跑在普通 Node 上。
-// 只实现代码实际用到的子集：prepare/bind/all/first/run、batch、exec。
+// 只实现代码实际用到的子集：prepare/bind/all/first/run、batch；另加 Node 侧 execSync。
 // 语义对齐 D1：all→{results,meta}，run→{meta:{changes,last_row_id}}，
 // first→首行或 null，batch 在单个事务里顺序执行并返回每条结果。
 import { DatabaseSync } from "node:sqlite";
@@ -87,11 +87,6 @@ export class D1Shim {
       throw e;
     }
     return out;
-  }
-
-  async exec(sql: string): Promise<{ count: number }> {
-    this.db.exec(sql);
-    return { count: 0 };
   }
 
   /** 启动时建表用（schema.sql 全量 IF NOT EXISTS，可重复执行） */

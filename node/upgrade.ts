@@ -17,26 +17,27 @@ import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmS
 import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { jsonErr, jsonOk } from "./http";
 
-export type VersionInfo = { commit: string; builtAt: string | null };
-export type CheckResult =
+type VersionInfo = { commit: string; builtAt: string | null };
+type CheckResult =
   | { supported: true; current: string; latest: string; updateAvailable: boolean; note?: string }
   | { supported: true; error: string };
 
 const SHA_RE = /^[0-9a-f]{7,40}$/;
-export const GITHUB_BRANCH = "serv00-ct8";
-export const GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
+const GITHUB_BRANCH = "serv00-ct8";
+const GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
 /** 发行版列表（最新在前），用来把本地内容哈希反查成发行版号。 */
-export const GITHUB_RELEASES_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases?per_page=20";
+const GITHUB_RELEASES_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases?per_page=20";
 /** 反查时最多比对的发行版数（够用了，列表很短）。 */
-export const MAX_RELEASES_TO_MATCH = 10;
+const MAX_RELEASES_TO_MATCH = 10;
 /** git/trees API 地址（ref 可以是分支名或发行版 tag）。 */
-export const treesUrl = (ref: string): string =>
+const treesUrl = (ref: string): string =>
   `https://api.github.com/repos/yfzoyz/Cronhub/git/trees/${encodeURIComponent(ref)}?recursive=1`;
 /** dist-node 在远端树里的目录前缀；本地站点目录就是 dist-node 的内容本身。 */
-export const DIST_NODE_PREFIX = "dist-node/";
+const DIST_NODE_PREFIX = "dist-node/";
 /** 每次构建都会变（builtAt），不参与内容比较。 */
-export const EXCLUDED_FROM_HASH = "dist-node/version.json";
+const EXCLUDED_FROM_HASH = "dist-node/version.json";
 
 /** 一键升级的步骤（前后端共用同一份顺序；前端进度条按此渲染）。 */
 export const UPGRADE_STEPS = [
@@ -48,9 +49,9 @@ export const UPGRADE_STEPS = [
   "验证上线",
 ] as const;
 
-export type UpgradeProgressStatus = "idle" | "running" | "done" | "failed";
+type UpgradeProgressStatus = "idle" | "running" | "done" | "failed";
 
-export type UpgradeProgress = {
+type UpgradeProgress = {
   status: UpgradeProgressStatus;
   /** 已完成步数（0..totalSteps） */
   stepIndex: number;
@@ -167,7 +168,7 @@ export function readUpgradeProgress(home: string): UpgradeProgress {
  * 不会删，网络抖动也不会让已完成的升级误报失败。返回删掉的目录。 */
 export const UPGRADE_BACKUP_CLEANUP_GRACE_MS = 10 * 60 * 1000;
 /** 新进程定期清理的间隔。 */
-export const UPGRADE_BACKUP_CLEANUP_INTERVAL_MS = 60_000;
+const UPGRADE_BACKUP_CLEANUP_INTERVAL_MS = 60_000;
 
 export function cleanupSuccessfulUpgradeBackups(
   home: string,
@@ -400,9 +401,6 @@ export type UpgradeDeps = {
   spawnEnv?: NodeJS.ProcessEnv;
 };
 
-const jsonOk = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
-const jsonErr = (error: string, status: number) => Response.json({ ok: false, error }, { status });
-
 export async function handleVersion(req: Request, deps: UpgradeDeps): Promise<Response> {
   if (!(await deps.isAdmin(req))) return jsonErr("未登录", 401);
   return jsonOk(readVersion(deps.appDir));
@@ -480,7 +478,7 @@ export function buildUpgradeCommand(deps: UpgradeDeps, progressFile?: string): s
       `VERIFY_URL="${verifyUrl}"`,
       `APP_DIR="${deps.appDir}"`,
       `BACKUP_DIR="$(dirname "$PROGRESS_FILE")"`,
-      `progress() { local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{"status":"%s","stepIndex":%s,"totalSteps":6,"step":"%s","error":"%s","updatedAt":"%s"}\\n' "$2" "$1" "$3" "$4" "$now" > "$PROGRESS_FILE.tmp" && mv "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" || true; }`,
+      `progress() { local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{"status":"%s","stepIndex":%s,"totalSteps":${UPGRADE_STEPS.length},"step":"%s","error":"%s","updatedAt":"%s"}\\n' "$2" "$1" "$3" "$4" "$now" > "$PROGRESS_FILE.tmp" && mv "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" || true; }`,
       `rollback() { local ok=1; cp "$BACKUP_DIR/app.js" "$APP_DIR/app.js" 2>/dev/null || ok=0; cp "$BACKUP_DIR/version.json" "$APP_DIR/version.json" 2>/dev/null || true; rm -rf "$APP_DIR/public" 2>/dev/null || true; cp -r "$BACKUP_DIR/public" "$APP_DIR/public" 2>/dev/null || ok=0; cp "$BACKUP_DIR/src/schema.sql" "$APP_DIR/src/schema.sql" 2>/dev/null || true; chmod -R a+rX "$APP_DIR/public" 2>/dev/null || true; chmod 644 "$APP_DIR/app.js" "$APP_DIR/version.json" 2>/dev/null || true; rm -f "$APP_DIR/cronhub.db-wal" "$APP_DIR/cronhub.db-shm" 2>/dev/null || true; if [ "$ok" = "1" ] && devil www restart "${deps.domain}" 2>/dev/null; then progress "$1" failed "$2" "$3（已自动回退到升级前版本）" || true; else progress "$1" failed "$2" "$3（自动回退失败，请按备份手动恢复）" || true; fi; }`,
       `fail() { rollback "$1" "$2" "$3"; exit 1; }`,
     );

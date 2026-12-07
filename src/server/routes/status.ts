@@ -1,29 +1,12 @@
 import { Hono } from "hono";
-import { fetchLatestBeats } from "../beats";
+import { fetchLatestBeats, type BeatRow } from "../beats";
+import { fetchMonitorStats, type MonitorStatsRow } from "../monitor-stats";
 import { getStatusPage } from "../settings";
 import type { Env, MonitorRow } from "../types";
 
 const statusRoutes = new Hono<{ Bindings: Env }>();
 
-const DAY = 24 * 3600 * 1000;
 const BEATS = 40;
-
-type StatsRow = {
-  monitor_id: number;
-  t24: number | null;
-  u24: number | null;
-  t7: number | null;
-  u7: number | null;
-  avg_latency_24h: number | null;
-};
-
-type BeatRow = {
-  id: number;
-  created_at: number;
-  status: string;
-  http_status: number | null;
-  latency_ms: number | null;
-};
 
 // 公开状态页数据：只暴露配置选中的启用中监控，地址/错误详情在服务端裁剪
 // （心跳保留状态码与耗时供悬停展示，error_message 不出库）。
@@ -52,29 +35,15 @@ statusRoutes.get("/:slug", async (c) => {
   const enabledIds = ids.filter((id) => monitorById.has(id));
 
   // ②③ 统计与心跳条带（仅对启用中的监控查；无启用监控时跳过）
-  const statsById = new Map<number, StatsRow>();
-  const beatsById = new Map<number, BeatRow[]>();
+  // 统计：条件聚合（见 ../monitor-stats），只扫一次 7 天窗口
+  let statsById = new Map<number, MonitorStatsRow>();
+  let beatsById = new Map<number, BeatRow[]>();
   if (enabledIds.length > 0) {
-    const placeholders = enabledIds.map(() => "?").join(",");
-    const [statsRows, beats] = await Promise.all([
-      c.env.DB.prepare(
-        `SELECT monitor_id,
-           SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
-           SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u24,
-           SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t7,
-           SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u7,
-           CAST(AVG(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS INTEGER) AS avg_latency_24h
-         FROM heartbeats
-         WHERE monitor_id IN (${placeholders}) AND created_at>=?
-         GROUP BY monitor_id`,
-      )
-        .bind(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - DAY, ...enabledIds, now - 7 * DAY)
-        .all<StatsRow>(),
+    [statsById, beatsById] = await Promise.all([
+      fetchMonitorStats(c.env, enabledIds, now),
       // 心跳条带：逐监控走索引 LIMIT（见 beats.ts），不用 ROW_NUMBER() 全表扫描
       fetchLatestBeats(c.env, enabledIds, BEATS),
     ]);
-    for (const s of statsRows.results ?? []) statsById.set(s.monitor_id, s);
-    for (const [id, list] of beats) beatsById.set(id, list);
   }
 
   const pct = (t: unknown, u: unknown) => (Number(t) > 0 ? Math.round((Number(u) / Number(t)) * 100) : null);

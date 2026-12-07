@@ -1,4 +1,5 @@
 import type { SubrequestBudget } from "./budget";
+import { drainBody } from "./http";
 
 export type TriggerConfig = {
   repo: string;
@@ -43,10 +44,11 @@ export function encodeWorkflowId(workflowId: string): string {
   return parts.map(encodeURIComponent).join("/");
 }
 
-const HEADERS = (token: string): Record<string, string> => ({
+/** GitHub API 请求头（routes/github.ts 共用；GET 调用传 contentType=false） */
+export const githubHeaders = (token: string, contentType = true): Record<string, string> => ({
   Authorization: `Bearer ${token}`,
   Accept: "application/vnd.github+json",
-  "Content-Type": "application/json",
+  ...(contentType ? { "Content-Type": "application/json" } : {}),
   "User-Agent": "cronjob-scheduler",
 });
 
@@ -87,12 +89,12 @@ export async function triggerGithub(
     try {
       const res = await fetchFn(url, {
         method: "POST",
-        headers: HEADERS(token),
+        headers: githubHeaders(token),
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (res.status === 204) {
-        try { await res.body?.cancel(); } catch { /* 释放连接 */ }
+        await drainBody(res);
         return { ok: true, httpStatus: 204 };
       }
       let msg = await res.text();
@@ -125,11 +127,11 @@ export async function verifyGithubToken(
 ): Promise<{ ok: true; login: string } | { ok: false; error: string }> {
   try {
     const res = await fetchFn("https://api.github.com/user", {
-      headers: HEADERS(token),
+      headers: githubHeaders(token),
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) {
-      try { await res.body?.cancel(); } catch { /* 释放连接 */ }
+      await drainBody(res);
       return { ok: false, error: `GitHub API ${res.status}` };
     }
     const data = (await res.json()) as { login?: string };
@@ -175,7 +177,7 @@ export async function listWorkflowRuns(
   if (opts?.budget && !opts.budget.tryAcquire()) return { ok: false, error: "子请求预算耗尽" };
   try {
     const res = await fetchFn(`${base}?${params}`, {
-      headers: HEADERS(token),
+      headers: githubHeaders(token),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
@@ -223,7 +225,7 @@ export async function getWorkflowRun(
   if (opts?.budget && !opts.budget.tryAcquire()) return { ok: false, error: "子请求预算耗尽" };
   try {
     const res = await fetchFn(`https://api.github.com/repos/${encodeRepo(repo)}/actions/runs/${encodeURIComponent(String(runId))}`, {
-      headers: HEADERS(token),
+      headers: githubHeaders(token),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {

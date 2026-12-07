@@ -22,6 +22,8 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { getChannels, sendNotify, type NotifyPayload } from "../src/server/notify";
+import { isValidTimezone } from "../src/server/schedule";
+import { jsonErr, jsonOk, readJsonBody } from "./http";
 import type { Env } from "../src/server/types";
 
 // ---- settings 键（见 src/schema.sql 的 settings 表说明）----
@@ -32,50 +34,21 @@ export const KEY_BACKUP_TIMEZONE = "backup_timezone";
 export const KEY_BACKUP_REPO = "backup_repo";
 /** 备份分支（空 = 仓库默认分支；填了就推到该分支，不存在时自动新建） */
 export const KEY_BACKUP_BRANCH = "backup_branch";
-export const KEY_BACKUP_LAST_AT = "backup_last_at";
+const KEY_BACKUP_LAST_AT = "backup_last_at";
 export const KEY_BACKUP_LAST_STATUS = "backup_last_status";
-export const KEY_BACKUP_LAST_ERROR = "backup_last_error";
+const KEY_BACKUP_LAST_ERROR = "backup_last_error";
 /** 当天已跑过的日期（备份时区下的 YYYY-MM-DD）：每天只备份一次的凭据 */
 export const KEY_BACKUP_LAST_DATE = "backup_last_date";
 
 export const DEFAULT_BACKUP_TIME = "02:30";
-export const DEFAULT_BACKUP_TIMEZONE = "Asia/Shanghai";
+const DEFAULT_BACKUP_TIMEZONE = "Asia/Shanghai";
 /** 备份脚本执行超时：git 推私库通常几秒，180 秒是上限 */
-export const BACKUP_TIMEOUT_MS = 180_000;
+const BACKUP_TIMEOUT_MS = 180_000;
 
 /** 备份 zip 名：Cronhub-2026-08-18-04-31-26.zip（北京时间，定宽，文件名排序即时间排序） */
 export const BACKUP_ZIP_RE = /^Cronhub-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/;
 /** 仓库工作树里最多保留的备份 zip 个数 */
 export const MAX_BACKUPS = 5;
-
-/** 备份文件名和提交时间都用北京时间（Asia/Shanghai，UTC+8，无夏令时） */
-function beijingParts(d: Date): Record<string, string> {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(d);
-  const out: Record<string, string> = {};
-  for (const p of parts) out[p.type] = p.value;
-  return out;
-}
-
-/** 北京时间 ISO 写法：2026-08-18T04:31:26+08:00 */
-export function beijingIso(d: Date): string {
-  const p = beijingParts(d);
-  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}+08:00`;
-}
-
-/** 按北京时间生成备份 zip 名（与 backup.sh 里的 TZ=Asia/Shanghai date 格式一致） */
-export function formatBackupZipName(d: Date = new Date()): string {
-  const p = beijingParts(d);
-  return `Cronhub-${p.year}-${p.month}-${p.day}-${p.hour}-${p.minute}-${p.second}.zip`;
-}
 
 /** zip 文件名里的时间读成北京时间 ISO；格式不对返回 null */
 export function zipNameToIso(name: string): string | null {
@@ -116,15 +89,6 @@ export function isValidBackupTime(v: string): boolean {
   const m = /^(\d{2}):(\d{2})$/.exec(v);
   if (!m) return false;
   return Number(m[1]) <= 23 && Number(m[2]) <= 59;
-}
-
-export function isValidTimezone(tz: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** 备份分支名：空 = 默认分支；非空只允许字母、数字、. _ / -，1–100 字符，
@@ -195,7 +159,7 @@ export function nextBackupAt(now: number, time: string, tz: string): number {
 
 // ---- 备份仓库地址与 deploy key ----
 
-export type ParsedRepo = { owner: string; name: string; sshUrl: string; httpsUrl: string };
+type ParsedRepo = { owner: string; name: string; sshUrl: string; httpsUrl: string };
 
 const SSH_RE = /^git@github\.com:([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
 const HTTPS_RE = /^https:\/\/github\.com\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
@@ -222,7 +186,7 @@ export function parseBackupRepo(repo: string): ParsedRepo | null {
 
 /** 从一段脚本/文本里提取第一个 GitHub 仓库地址（SSH 或 HTTPS 完整写法），
  * 提不到返回 null。供自迁移兜底用：旧站的仓库地址可能只嵌在旧 ~/backup.sh 里。 */
-export function extractRepoFromScript(content: string): ParsedRepo | null {
+function extractRepoFromScript(content: string): ParsedRepo | null {
   const m =
     /(git@github\.com:[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git|https:\/\/github\.com\/[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git)/.exec(
       content,
@@ -262,7 +226,7 @@ export function ensureDeployKey(home: string, runner: KeyRunner = defaultKeyRunn
 }
 
 /** git 走 deploy key 的 SSH 命令（clone/pull/push 都用它，默认 ssh 不会用这把 key） */
-export function gitSshEnv(home: string): NodeJS.ProcessEnv {
+function gitSshEnv(home: string): NodeJS.ProcessEnv {
   return {
     GIT_SSH_COMMAND: `ssh -i ${join(home, ".ssh", "cronhub_backup")} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`,
   };
@@ -481,7 +445,7 @@ export async function ensureBackupSetup(
   );
   chmodSync(scriptPath, 0o755);
   const cfg = readLiveConfig(deps.configPath);
-  if (!cfg.BACKUP_TOKEN) cfg.BACKUP_TOKEN = randomBytes(24).toString("hex");
+  if (!cfg.BACKUP_TOKEN) cfg.BACKUP_TOKEN = Buffer.from(randomBytes(24)).toString("hex");
   cfg.BACKUP_REPO = parsed.sshUrl;
   cfg.BACKUP_BRANCH = effectiveBranch;
   writeLiveConfig(deps.configPath, cfg);
@@ -492,7 +456,7 @@ export async function ensureBackupSetup(
 
 // ---- 执行器（可注入桩，测试不跑真 git/真备份）----
 
-export type ExecResult = { ok: boolean; output: string };
+type ExecResult = { ok: boolean; output: string };
 export type ExecFn = (
   file: string,
   args: string[],
@@ -543,7 +507,7 @@ export type BackupDeps = {
   shell?: (cmd: string, env?: NodeJS.ProcessEnv) => Promise<ExecResult>;
 };
 
-export function backupScriptPath(deps: BackupDeps): string {
+function backupScriptPath(deps: BackupDeps): string {
   return deps.backupScript ?? join(deps.home, "backup.sh");
 }
 
@@ -562,7 +526,7 @@ async function defaultCheckpoint(dbPath: string): Promise<void> {
   }
 }
 
-export function defaultRestart(domain: string): void {
+function defaultRestart(domain: string): void {
   const child = spawn("bash", ["-c", `sleep 2; devil www restart "${domain}"`], {
     detached: true,
     stdio: "ignore",
@@ -593,7 +557,7 @@ export function makeNotifyFailure(env: Env): (error: string) => Promise<void> {
 
 // ---- 备份执行 ----
 
-export type BackupResult = { ok: boolean; error?: string };
+type BackupResult = { ok: boolean; error?: string };
 
 async function doBackup(deps: BackupDeps): Promise<BackupResult> {
   try {
@@ -692,7 +656,7 @@ export async function runBackupIfDue(
   }
 }
 
-export type BackupStatus = {
+type BackupStatus = {
   configured: boolean;
   enabled: boolean;
   time: string;
@@ -962,23 +926,11 @@ export async function restoreBackup(
 // ---- 管理员接口（挂 node/server.ts，管理员会话鉴权；GET/POST /api/backup 的
 // token 版触发保留在 server.ts 不动，供外部触发兼容）----
 
-export type BackupAdminDeps = {
+type BackupAdminDeps = {
   isAdmin: (req: Request) => Promise<boolean>;
   store: SettingsStore;
   deps: BackupDeps;
 };
-
-const jsonOk = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
-const jsonErr = (error: string, status: number) => Response.json({ ok: false, error }, { status });
-
-async function readJsonBody(req: Request): Promise<Record<string, unknown> | null> {
-  try {
-    const b = (await req.json()) as unknown;
-    return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
 
 /** /api/backup/status|config|key|run|list|restore 的分发（不含 token 版 /api/backup） */
 export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): Promise<Response> {

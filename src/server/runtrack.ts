@@ -5,7 +5,7 @@
 import type { SubrequestBudget } from "./budget";
 import { decryptText } from "./crypto";
 import { getWorkflowRun, listWorkflowRuns, type WorkflowRunSummary } from "./github";
-import { notifyWorkflowFailed, sendNotify, type ChannelRow, type NotifyPayload } from "./notify";
+import { notifyTargets, notifyWorkflowFailed, sendNotifications, type ChannelRow, type QueuedNotification } from "./notify";
 import type { AccountRow, Env, JobRow } from "./types";
 
 /** 触发后超过这么久仍没等到 workflow 完成（或连 run 都没匹配到）就放弃，
@@ -108,21 +108,7 @@ export async function pollGhRuns(
     channels = await env.DB.prepare("SELECT * FROM notify_channels ORDER BY id").all<ChannelRow>().then((r) => r.results ?? []);
   } catch { /* 视同无渠道，只回填状态不发通知 */ }
 
-  const notifications: Array<{ channels: ChannelRow[]; payload: NotifyPayload }> = [];
-
-  /** 任务级渠道选择，与 scheduler.jobNotifyTargets 同语义（拷贝以保持模块解耦） */
-  function jobNotifyTargets(row: TrackRow, all: ChannelRow[]): ChannelRow[] {
-    if (row.notify !== 1) return [];
-    if (!row.notify_channel_ids) return all;
-    try {
-      const ids = JSON.parse(row.notify_channel_ids) as unknown;
-      if (!Array.isArray(ids) || ids.length === 0) return all;
-      const set = new Set(ids.filter((x): x is number => typeof x === "number"));
-      return all.filter((ch) => set.has(ch.id));
-    } catch {
-      return all;
-    }
-  }
+  const notifications: QueuedNotification[] = [];
 
   /** 匹配到的 run 已完成？completed 且有 conclusion 即有结论（success/failure/…） */
   function isCompleted(r: WorkflowRunSummary): boolean {
@@ -196,7 +182,7 @@ export async function pollGhRuns(
         if ((upd.meta.changes ?? 0) !== 1) return;
         result.updated++;
         if (failed) {
-          const targets = jobNotifyTargets(row, channels);
+          const targets = notifyTargets(row, channels);
           if (targets.length > 0) {
             notifications.push({
               channels: targets,
@@ -233,20 +219,12 @@ export async function pollGhRuns(
   );
 
   // 告警收尾统一发送：有 waitUntil 就交给运行时收尾，否则就地等待。
-  if (notifications.length > 0 && channels.length > 0) {
-    const sends: Promise<boolean>[] = [];
-    for (const n of notifications) {
-      for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetchFn, 8_000, budget));
-    }
-    const all = Promise.allSettled(sends);
-    if (opts?.waitUntil) opts.waitUntil(all);
-    else await all;
-  }
+  const all = sendNotifications(notifications, channels, fetchFn, budget);
+  if (opts?.waitUntil) opts.waitUntil(all);
+  else await all;
 
   return result;
 }
-
-type ListRunsOk = Extract<import("./github").ListRunsResult, { ok: true }>;
 
 /**
  * 窗口匹配：run.created_at ∈ [triggered_at − CREATED_BEFORE_MS, now]，分支一致

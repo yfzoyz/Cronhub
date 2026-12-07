@@ -2,9 +2,9 @@ import type { SubrequestBudget } from "./budget";
 import { computeNextRun, validateSchedule } from "./schedule";
 import { decryptText } from "./crypto";
 import { triggerGithub } from "./github";
-import { notifyAccountInvalid, notifyJobAutoPaused, notifyJobFailed, sendNotify, getChannels, type ChannelRow, type NotifyPayload } from "./notify";
+import { notifyAccountInvalid, notifyJobAutoPaused, notifyJobFailed, notifyTargets, sendNotifications, getChannels, type ChannelRow, type QueuedNotification } from "./notify";
 import { pollGhRuns } from "./runtrack";
-import { DEFAULT_RUN_RETENTION_DAYS, KEY_RUNS_RETENTION, KEY_SCHEDULER_HEARTBEAT, getAutoPauseThreshold, getSetting, setSetting } from "./settings";
+import { DEFAULT_RUN_RETENTION_DAYS, KEY_RUNS_RETENTION, KEY_SCHEDULER_HEARTBEAT, cleanupOldRows, getAutoPauseThreshold, setSetting } from "./settings";
 import type { AccountRow, Env, JobRow } from "./types";
 
 /** 运行记录来源：schedule=定时调度 / manual=手动触发 / monitor=监控联动 */
@@ -82,20 +82,6 @@ export async function triggerJobOnce(
   return dispatchJob(env, job, account, source, { budget });
 }
 
-/** 任务级渠道选择：notify=0 关闭；channel_ids 为 JSON 数组多选；NULL/空/损坏 = 全部渠道 */
-function jobNotifyTargets(job: JobRow, channels: ChannelRow[]): ChannelRow[] {
-  if (job.notify !== 1) return [];
-  if (!job.notify_channel_ids) return channels;
-  try {
-    const ids = JSON.parse(job.notify_channel_ids) as unknown;
-    if (!Array.isArray(ids) || ids.length === 0) return channels;
-    const set = new Set(ids.filter((x): x is number => typeof x === "number"));
-    return channels.filter((ch) => set.has(ch.id)); // 所选渠道全被删时为空 → 不发送
-  } catch {
-    return channels; // JSON 损坏按全部兜底
-  }
-}
-
 export async function runDueJobs(
   env: Env,
   now: number = Date.now(),
@@ -116,7 +102,7 @@ export async function runDueJobs(
     channels = await getChannels(env);
   } catch { /* 视同无渠道 */ }
   const threshold = await getAutoPauseThreshold(env);
-  const notifications: Array<{ channels: ChannelRow[]; payload: NotifyPayload }> = [];
+  const notifications: QueuedNotification[] = [];
   // PAT 失效按账号去重：同一失效账号的多个任务在同轮失败只推一条
   const invalidNotified = new Set<number>();
 
@@ -195,7 +181,7 @@ export async function runDueJobs(
           paused = (pause.meta.changes ?? 0) === 1;
         }
         // 任务级渠道多选：关闭 / 指定若干渠道 / NULL = 全部渠道
-        const jobChannels = jobNotifyTargets(job, channels);
+        const jobChannels = notifyTargets(job, channels);
         if (jobChannels.length > 0) {
           notifications.push({
             channels: jobChannels,
@@ -254,13 +240,7 @@ export async function runDueJobs(
   // 同一个收尾钩子里无条件执行 GitHub workflow 结果追踪轮询（waiting 匹配 /
   // running 刷新 / 失败告警）——追踪回填服务于界面展示，不依赖渠道是否配置。
   const tail = (async () => {
-    if (notifications.length > 0 && channels.length > 0) {
-      const sends: Promise<boolean>[] = [];
-      for (const n of notifications) {
-        for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetch, 8_000, budget));
-      }
-      await Promise.allSettled(sends);
-    }
+    await sendNotifications(notifications, channels, fetch, budget);
     try {
       await pollGhRuns(env, now, fetch, {
         waitUntil: ctx ? ctx.waitUntil.bind(ctx) : undefined,
@@ -274,13 +254,7 @@ export async function runDueJobs(
   // 自动清理：保留期可在界面配置（settings.runs_retention_days），缺省 90 天。
   // 清理失败不影响本轮触发结果，下个周期会再试。
   try {
-    const configured = Number(await getSetting(env, KEY_RUNS_RETENTION));
-    const retentionDays = Number.isFinite(configured) && configured > 0
-      ? configured
-      : DEFAULT_RUN_RETENTION_DAYS;
-    await env.DB.prepare("DELETE FROM runs WHERE triggered_at < ?")
-      .bind(now - retentionDays * 24 * 3600 * 1000)
-      .run();
+    await cleanupOldRows(env, "runs", KEY_RUNS_RETENTION, DEFAULT_RUN_RETENTION_DAYS, now);
   } catch { /* 清理失败时忽略，5 分钟后重试 */ }
   return { triggered, failed };
 }

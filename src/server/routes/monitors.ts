@@ -1,16 +1,15 @@
 import { Hono } from "hono";
 import { fetchLatestBeats } from "../beats";
 import { normalizeExpectedCodes, probeAndRecord } from "../monitor";
+import { fetchMonitorStats } from "../monitor-stats";
 import { isValidTimezone, validateSchedule } from "../schedule";
-import { assertChannelsExist } from "./jobs";
-import { DEFAULT_HEARTBEAT_RETENTION_DAYS, KEY_HEARTBEATS_RETENTION, getSetting, getStatusPage, setSetting, setStatusPage } from "../settings";
+import { assertChannelsExist, findMissingIds } from "./jobs";
+import { DEFAULT_HEARTBEAT_RETENTION_DAYS, KEY_HEARTBEATS_RETENTION, getRetentionDays, getStatusPage, parseRetentionDays, setSetting, setStatusPage } from "../settings";
 import { checkPublicUrl, isDangerousHeader } from "../ssrf";
 import { parseIdParam, parseJsonObject } from "../body";
 import type { Env, MonitorRow } from "../types";
 
 const monitorRoutes = new Hono<{ Bindings: Env }>();
-
-const DAY = 24 * 3600 * 1000;
 
 type MonitorInput = {
   name: string;
@@ -194,22 +193,9 @@ export function validateMonitorBody(body: Record<string, unknown>, existingSched
 
 /** 校验联动任务都存在（任务可能被并发删除） */
 async function assertLinkJobsExist(env: Env, ids: Array<number | null>): Promise<string | null> {
-  const real = ids.filter((x): x is number => typeof x === "number");
-  if (real.length === 0) return null;
-  const rows = await env.DB.prepare("SELECT id FROM jobs").all<{ id: number }>();
-  const known = new Set((rows.results ?? []).map((r) => r.id));
-  const missing = [...new Set(real)].filter((id) => !known.has(id));
+  const missing = [...new Set(await findMissingIds(env, "jobs", ids))];
   return missing.length ? `联动任务不存在（id: ${missing.join(", ")}），请重新选择` : null;
 }
-
-type ListStatsRow = {
-  monitor_id: number;
-  t24: number | null;
-  u24: number | null;
-  t7: number | null;
-  u7: number | null;
-  avg_latency_24h: number | null;
-};
 
 monitorRoutes.get("/", async (c) => {
   const now = Date.now();
@@ -227,26 +213,10 @@ monitorRoutes.get("/", async (c) => {
      ORDER BY m.enabled DESC, m.id DESC`,
   ).all();
   const monitors = (monRows.results ?? []) as Array<Record<string, unknown>>;
-  // 24h/7d 统计：旧写法每监控 5 个条件 COUNT 子查询（24h/7d 各扫一遍窗口），
-  // 改成一条条件聚合 GROUP BY，只扫一次 7 天窗口（created_at>=? 有界，不随表长大）。
-  const statsById = new Map<number, ListStatsRow>();
+  // 24h/7d 统计：一条条件聚合 GROUP BY（见 ../monitor-stats），
+  // 只扫一次 7 天窗口（created_at>=? 有界，不随表长大）。
   const ids = monitors.map((m) => m.id as number);
-  if (ids.length > 0) {
-    const placeholders = ids.map(() => "?").join(",");
-    const statsRows = await c.env.DB.prepare(
-      `SELECT monitor_id,
-         SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
-         SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u24,
-         SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t7,
-         SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u7,
-         CAST(AVG(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS INTEGER) AS avg_latency_24h
-       FROM heartbeats WHERE monitor_id IN (${placeholders}) AND created_at>=?
-       GROUP BY monitor_id`,
-    )
-      .bind(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - DAY, ...ids, now - 7 * DAY)
-      .all<ListStatsRow>();
-    for (const s of statsRows.results ?? []) statsById.set(s.monitor_id, s);
-  }
+  const statsById = await fetchMonitorStats(c.env, ids, now);
   const list = monitors.map((row) => {
     const s = statsById.get(row.id as number);
     const total24 = (s?.t24 as number) ?? 0;
@@ -286,20 +256,16 @@ monitorRoutes.get("/beats", async (c) => {
 // ---- 心跳保留期与清理（约定同 /api/runs/retention | /cleanup）----
 
 monitorRoutes.get("/retention", async (c) => {
-  const v = await getSetting(c.env, KEY_HEARTBEATS_RETENTION);
-  const days = Number(v);
-  return c.json({ ok: true, data: { days: Number.isFinite(days) && days > 0 ? days : DEFAULT_HEARTBEAT_RETENTION_DAYS } });
+  const days = await getRetentionDays(c.env, KEY_HEARTBEATS_RETENTION, DEFAULT_HEARTBEAT_RETENTION_DAYS);
+  return c.json({ ok: true, data: { days } });
 });
 
 monitorRoutes.put("/retention", async (c) => {
   const body = (await parseJsonObject(c)) as { days?: unknown } | null;
-  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
-  const days = body.days;
-  if (!Number.isInteger(days) || (days as number) < 1 || (days as number) > 3650) {
-    return c.json({ ok: false, error: "保留期必须是 1-3650 的整数（天）" }, 400);
-  }
-  await setSetting(c.env, KEY_HEARTBEATS_RETENTION, String(days));
-  return c.json({ ok: true, data: { days } });
+  const parsed = parseRetentionDays(body);
+  if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
+  await setSetting(c.env, KEY_HEARTBEATS_RETENTION, String(parsed.days));
+  return c.json({ ok: true, data: { days: parsed.days } });
 });
 
 // 立即按保留天数清理全部监控的心跳；日常自动清理由调度器每轮执行
@@ -416,30 +382,17 @@ monitorRoutes.get("/:id/stats", async (c) => {
   const id = parseIdParam(c);
   if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   const now = Date.now();
-  const row = await c.env.DB.prepare(
-    `SELECT
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=?) AS t24,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS u24,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=?) AS t7,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS u7,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=?) AS t30,
-       (SELECT COUNT(*) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS u30,
-       (SELECT CAST(AVG(latency_ms) AS INTEGER) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS avg_latency_24h,
-       (SELECT MAX(latency_ms) FROM heartbeats WHERE monitor_id=? AND created_at>=? AND status='up') AS max_latency_24h`,
-  )
-    .bind(id, now - DAY, id, now - DAY, id, now - 7 * DAY, id, now - 7 * DAY, id, now - 30 * DAY, id, now - 30 * DAY, id, now - DAY, id, now - DAY)
-    .first<Record<string, number>>();
-  const s = row ?? {};
+  const s = (await fetchMonitorStats(c.env, [id], now, true)).get(id);
   const pct = (t: number, u: number) => (t > 0 ? Math.round((u / t) * 100) : null);
   return c.json({
     ok: true,
     data: {
-      uptime_24h: pct((s.t24 ?? 0), (s.u24 ?? 0)),
-      uptime_7d: pct((s.t7 ?? 0), (s.u7 ?? 0)),
-      uptime_30d: pct((s.t30 ?? 0), (s.u30 ?? 0)),
-      hb_24h_total: s.t24 ?? 0,
-      avg_latency_24h: s.avg_latency_24h ?? null,
-      max_latency_24h: s.max_latency_24h ?? null,
+      uptime_24h: pct((s?.t24 ?? 0), (s?.u24 ?? 0)),
+      uptime_7d: pct((s?.t7 ?? 0), (s?.u7 ?? 0)),
+      uptime_30d: pct((s?.t30 ?? 0), (s?.u30 ?? 0)),
+      hb_24h_total: s?.t24 ?? 0,
+      avg_latency_24h: s?.avg_latency_24h ?? null,
+      max_latency_24h: s?.max_latency_24h ?? null,
     },
   });
 });

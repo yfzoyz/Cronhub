@@ -6,21 +6,19 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { isValidTimezone } from "../src/server/schedule";
 import {
   BACKUP_ZIP_RE,
   MAX_BACKUPS,
-  beijingIso,
   buildBackupScriptContent,
   buildZipExtractSnippet,
   buildZipPackSnippet,
   dateInTimezone,
   ensureBackupSetup,
   ensureDeployKey,
-  formatBackupZipName,
   handleBackupAdmin,
   isValidBackupBranch,
   isValidBackupTime,
-  isValidTimezone,
   listBackups,
   listRepoBackups,
   nextBackupAt,
@@ -159,15 +157,11 @@ describe("时间与时区", () => {
 });
 
 describe("北京时间命名", () => {
-  it("formatBackupZipName / zipNameToIso / beijingIso 用 Asia/Shanghai", () => {
+  it("zipNameToIso 用 Asia/Shanghai", () => {
     // 2026-08-17 20:31:26 UTC = 2026-08-18 04:31:26 北京时间（用户给的例子）
-    expect(formatBackupZipName(new Date(Date.UTC(2026, 7, 17, 20, 31, 26)))).toBe(
-      "Cronhub-2026-08-18-04-31-26.zip",
-    );
     expect(zipNameToIso("Cronhub-2026-08-18-04-31-26.zip")).toBe("2026-08-18T04:31:26+08:00");
     expect(zipNameToIso("Cronhub-2026-08-18-04-31-26.tar.gz")).toBe(null);
     expect(zipNameToIso("cronhub.db")).toBe(null);
-    expect(beijingIso(new Date(Date.UTC(2026, 7, 17, 20, 31, 26)))).toBe("2026-08-18T04:31:26+08:00");
     expect(BACKUP_ZIP_RE.test("Cronhub-2026-08-18-04-31-26.zip")).toBe(true);
     expect(BACKUP_ZIP_RE.test("Cronhub-2026-08-18-04-31-26.zip/evil")).toBe(false);
     expect(BACKUP_ZIP_RE.test("../Cronhub-2026-08-18-04-31-26.zip")).toBe(false);

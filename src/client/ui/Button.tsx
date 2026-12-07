@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { LoaderCircle } from "./icons";
 import { cx, focusRing } from "./styles";
 
-type Variant = "primary" | "secondary" | "ghost" | "danger";
+type Variant = "primary" | "secondary" | "danger";
 type Size = "sm" | "md";
 
 const VARIANTS: Record<Variant, string> = {
@@ -10,7 +10,6 @@ const VARIANTS: Record<Variant, string> = {
   // 而不是 opacity —— 深色反转时透明度会让白底按钮透出页面底色发灰。
   primary: "bg-fg text-surface hover:bg-fg-hover active:bg-fg/85",
   secondary: "border border-border bg-panel text-fg hover:bg-panel-hover hover:border-border-strong",
-  ghost: "text-fg-muted hover:bg-panel-hover hover:text-fg",
   danger: "border border-danger/40 bg-danger-soft text-danger hover:border-danger hover:bg-danger/10",
 };
 

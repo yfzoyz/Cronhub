@@ -9,6 +9,7 @@ import { Globe, Inbox, Plus, Trash2 } from "../../ui/icons";
 import { cx } from "../../ui/styles";
 import { useAlive } from "../../utils/useAlive";
 import { useAutoRefresh } from "../../utils/useAutoRefresh";
+import { loadView, saveView, type ViewMode } from "../../utils/view";
 import MonitorCard from "./MonitorCard";
 import MonitorDetail from "./MonitorDetail";
 import MonitorForm, { EMPTY_FORM, type MonitorFormData } from "./MonitorForm";
@@ -19,7 +20,6 @@ import MonitorsCleanupDialog from "./MonitorsCleanupDialog";
 import StatusPageDialog from "../../components/StatusPageDialog";
 
 type Filter = "" | "up" | "down" | "paused";
-type ViewMode = "card" | "list";
 
 const FILTER_OPTIONS: Array<{ value: Filter; label: string }> = [
   { value: "", label: "全部" },
@@ -29,18 +29,6 @@ const FILTER_OPTIONS: Array<{ value: Filter; label: string }> = [
 ];
 
 const VIEW_KEY = "monitors.view";
-
-function loadView(): ViewMode {
-  try {
-    return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "card";
-  } catch {
-    return "card";
-  }
-}
-
-function saveView(v: ViewMode) {
-  try { localStorage.setItem(VIEW_KEY, v); } catch { /* 隐私模式等存不进就算了 */ }
-}
 
 function matchesFilter(m: Monitor, f: Filter): boolean {
   if (f === "") return true;
@@ -60,7 +48,7 @@ export default function Monitors() {
   const [busy, setBusy] = useState(false);
   const [probingId, setProbingId] = useState<number | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
-  const [view, setView] = useState<ViewMode>(loadView);
+  const [view, setView] = useState<ViewMode>(() => loadView(VIEW_KEY));
   const [retention, setRetention] = useState(30);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
@@ -246,7 +234,7 @@ export default function Monitors() {
           label="展示方式"
           value={view}
           options={[{ value: "card", label: "卡片" }, { value: "list", label: "列表" }]}
-          onChange={v => { setView(v); saveView(v); }}
+          onChange={v => { setView(v); saveView(VIEW_KEY, v); }}
         />
         <Segmented label="状态筛选" value={filter} options={FILTER_OPTIONS} onChange={patchFilter} />
       </div>

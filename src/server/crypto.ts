@@ -69,7 +69,7 @@ export async function createSessionToken(
   const exp = now + SESSION_TTL_MS;
   const key = await hmacKey(secret, "session");
   const sig = await crypto.subtle.sign("HMAC", key, te.encode(`${epoch}.${exp}`));
-  return `${epoch}.${exp}.${b64encode(sig).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+  return `${epoch}.${exp}.${b64urlEncode(sig)}`;
 }
 
 export async function verifySessionToken(
@@ -89,7 +89,7 @@ export async function verifySessionToken(
   const key = await hmacKey(secret, "session");
   let sig: Uint8Array;
   try {
-    sig = b64decode(sigPart.replace(/-/g, "+").replace(/_/g, "/"));
+    sig = b64urlDecode(sigPart);
   } catch {
     return false;
   }
@@ -111,7 +111,7 @@ export async function verifyPassword(input: string, actual: string): Promise<boo
 // 运算。1 万次 ≈ 3-5ms，比明文/单次 SHA-256 强一个量级，又不至于在登录时超限。
 const PBKDF2_ITERATIONS = 10_000;
 
-function b64urlEncode(buf: Uint8Array): string {
+function b64urlEncode(buf: ArrayBuffer | Uint8Array): string {
   return b64encode(buf).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 

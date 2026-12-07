@@ -6,8 +6,7 @@ export type ConfirmOptions = {
   title: string;
   description?: string;
   confirmText?: string;
-  cancelText?: string;
-  tone?: "danger" | "primary";
+  tone?: "danger";
 };
 
 type Resolver = (ok: boolean) => void;
@@ -45,7 +44,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         footer={
           <>
             <Button variant="secondary" onClick={() => settle(false)}>
-              {opts?.cancelText ?? "取消"}
+              取消
             </Button>
             <Button variant={opts?.tone === "danger" ? "danger" : "primary"} onClick={() => settle(true)}>
               {opts?.confirmText ?? "确定"}

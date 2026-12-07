@@ -34,15 +34,13 @@ export async function getAuthState(env: Env): Promise<AuthState> {
   if (cache && Date.now() - cache.at < CACHE_TTL) {
     return { hash: cache.hash, epoch: cache.epoch };
   }
-  const [hashRow, epochRow] = await Promise.all([
-    env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(KEY_PASSWORD_HASH)
-      .first<{ value: string }>(),
-    env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(KEY_SESSION_EPOCH)
-      .first<{ value: string }>(),
+  const [hash, epochStr] = await Promise.all([
+    getSetting(env, KEY_PASSWORD_HASH),
+    getSetting(env, KEY_SESSION_EPOCH),
   ]);
   const state: AuthState = {
-    hash: hashRow?.value ?? null,
-    epoch: Number(epochRow?.value ?? 0) || 0,
+    hash: hash ?? null,
+    epoch: Number(epochStr ?? 0) || 0,
   };
   cache = { ...state, at: Date.now() };
   return state;
@@ -62,6 +60,39 @@ export async function getAutoPauseThreshold(env: Env): Promise<number> {
   } catch {
     return 0; // D1 瞬时错误视同未开启，不阻断调度
   }
+}
+
+// ---- 保留期（runs / heartbeats 两处接口与自动清理共用）----
+
+/** 保留期读接口：配置值无效时回退默认天数。 */
+export async function getRetentionDays(env: Env, key: string, defaultDays: number): Promise<number> {
+  const days = Number(await getSetting(env, key));
+  return Number.isFinite(days) && days > 0 ? days : defaultDays;
+}
+
+/** 保留期写接口的请求体校验：必须是 1-3650 的整数（天）。 */
+export function parseRetentionDays(body: { days?: unknown } | null): { ok: true; days: number } | { ok: false; error: string } {
+  if (!body) return { ok: false, error: "请求体必须是 JSON 对象" };
+  const days = body.days;
+  if (!Number.isInteger(days) || (days as number) < 1 || (days as number) > 3650) {
+    return { ok: false, error: "保留期必须是 1-3650 的整数（天）" };
+  }
+  return { ok: true, days: days as number };
+}
+
+/** 按保留期清理旧行：runs 用 triggered_at，heartbeats 用 created_at。 */
+export async function cleanupOldRows(
+  env: Env,
+  table: "runs" | "heartbeats",
+  key: string,
+  defaultDays: number,
+  now: number,
+): Promise<void> {
+  const retentionDays = await getRetentionDays(env, key, defaultDays);
+  const col = table === "runs" ? "triggered_at" : "created_at";
+  await env.DB.prepare(`DELETE FROM ${table} WHERE ${col} < ?`)
+    .bind(now - retentionDays * 24 * 3600 * 1000)
+    .run();
 }
 
 // ---- 公开状态页（单页）：配置 JSON 存 settings，损坏按未启用处理 ----
@@ -93,10 +124,5 @@ export async function setStatusPage(env: Env, config: StatusPageConfig): Promise
 }
 
 export function invalidateAuthState(): void {
-  cache = null;
-}
-
-/** 测试隔离用：beforeEach 里清掉模块级缓存 */
-export function _resetAuthState(): void {
   cache = null;
 }
