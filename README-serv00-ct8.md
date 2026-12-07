@@ -64,7 +64,7 @@ bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clon
 全新安装后没有管理员密码，第一次打开站点会进设置页（`/setup`，登录页也会自动跳过去）：
 
 - **设置新密码**：输两次密码（8–100 位），保存后去登录。密码存 PBKDF2 哈希；同时生成 `TOKEN_ENC_KEY` 写进 `config.json`，不用重启。
-- **从备份恢复**：填备份仓库地址 → 点「获取部署公钥」，把公钥加到备份仓库 Settings → Deploy keys（勾选 Allow write access）→ 点「拉取并恢复」。恢复后任务、监控、配置和密码都回到备份那天的样子，恢复前现在的数据会自动留一份回滚包；恢复后还会自动配好 `~/backup.sh`，定时备份立即可用。
+- **从备份恢复**：填备份仓库地址 → 点「获取部署公钥」，把公钥加到备份仓库 Settings → Deploy keys（勾选 Allow write access）→ 点「拉取备份列表」，仓库里的备份以 `Cronhub-<北京时间>.zip`（内含 cronhub.db 与 config.json）列出，单选一个（默认最新）→ 点「恢复选中备份」。仓库里没有可恢复的备份时会提示，无法恢复。恢复后任务、监控、配置和密码都回到备份那天的样子，恢复前现在的数据会自动留一份回滚包；恢复后还会自动配好 `~/backup.sh`，定时备份立即可用。仓库里若只有旧格式散文件（cronhub.db + config.json），会显示一条旧格式备份，也能选它恢复。
 
 设置完成前登录一律拒绝（包括空密码）；设置接口成功一次后永久关闭。已设置过的站（包括从旧版升上来的）不受影响，直接登录。
 
@@ -104,11 +104,13 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 **配置备份仓库**：在面板里填备份仓库地址（如 `git@github.com:账号/仓库.git`），点「保存设置」。服务端自动生成 deploy key 与 `~/backup.sh`，并给 `config.json` 补 `BACKUP_TOKEN`；点「查看部署公钥」复制公钥，加到备份仓库 Settings → Deploy keys（勾选 Allow write access）。已配置过的旧站（`~/backup.sh` 已存在）直接能用，仓库地址可以在面板里补填。
 
+**备份格式**：每次备份生成单个 `Cronhub-<北京时间>.zip`（北京时间，`TZ=Asia/Shanghai`；文件名和提交时间都是北京时间），zip 根目录只有两个文件：`cronhub.db` 与 `config.json`，不带目录前缀。压缩优先用 `zip -j`，没有则用 `python3 -m zipfile`，都没有就明确失败并记入 `backup_last_error`。**仓库只保留最新 5 个备份**：每次备份成功后，仓库工作树里只留按文件名排序最新的 5 个 zip（定宽命名，文件名排序即时间排序），更旧的 zip 与旧格式散文件（`cronhub.db` / `config.json`）在同一次备份 commit 里删掉，不改 git 历史。**升级后自动切换**：已配置备份仓库的旧站升级到新版后，不用重新保存设置，第一次定时/手动/token 备份执行前会自动按新模板重生成 `~/backup.sh`，直接切到 zip 格式。
+
 **定时备份**：开关 + 每天几点（默认 02:30，时区默认 Asia/Shanghai）。定时是内置的：调度器每秒那轮里检查，到点直接在服务器上跑 `~/backup.sh`（WAL checkpoint 后推私库），**每天只备份一次**。失败时只发一条失败通知（走已有的通知渠道），成功不发。到点时进程如果被回收，下次请求拉起后会立即补跑一次（当天只补一次）。定时备份需要默认的 `interval` 调度模式；`SCHEDULER_MODE=cron` 时 tick 不跑，定时备份不会触发。
 
 **手动备份**：点「立即备份」随时跑，跑完显示结果；**手动备份不占每天一次的名额**。
 
-**恢复**：面板列出备份仓库最近 10 次备份和服务器上的卸载备份包，点一条的「恢复」确认后执行：恢复前把当前 `cronhub.db` + `config.json` 打包为 `~/cronhub-pre-restore-<时间戳>.tar.gz`（可回滚）→ 覆盖 db 与 config（`config.json` 权限 600）→ 删 `-wal`/`-shm` → 重启站点 → 刷新后重新登录。注意：恢复会把配置与管理员密码都还原成备份那天的样子（备份后轮换过 `BACKUP_TOKEN` 时也会被还原）。
+**恢复**：面板列出仓库里的 zip 备份（最多 5 个，文件名 + 日期 + 大小）、旧格式备份兜底项（散文件还在树里时显示）和服务器上的卸载备份包，点一条的「恢复」确认后执行：恢复前把当前 `cronhub.db` + `config.json` 打包为 `~/cronhub-pre-restore-<时间戳>.tar.gz`（可回滚）→ 覆盖 db 与 config（`config.json` 权限 600）→ 删 `-wal`/`-shm` → 重启站点 → 刷新后重新登录。注意：恢复会把配置与管理员密码都还原成备份那天的样子（备份后轮换过 `BACKUP_TOKEN` 时也会被还原）。
 
 **旧的「本机备份」任务**：以前靠 Cronhub 任务派发 GitHub workflow 再调 `/api/backup` 触发备份。改版后请在验证新定时备份跑通后，自行停用/删除那条旧任务（以及备份仓库里不再需要的定时 workflow）；token 版 `GET/POST /api/backup` 端点保留，供外部触发兼容（无令牌/错令牌返回 401，未配置令牌时 404）。
 
@@ -123,6 +125,7 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
+- 2026-12-07 21:24 — 备份改 zip 格式：每次备份生成单个 `Cronhub-<北京时间>.zip`（根目录只有 cronhub.db 与 config.json，zip -j 优先、没有则 python3 zipfile，都没有就明确失败；文件名和提交时间都是北京时间）；仓库只留最新 5 个 zip，更旧的与旧格式散文件在同一次备份 commit 里删掉（不改历史）。恢复改为按文件名选（zip / 旧格式兜底 / 本地 tar 包），全新部署 `/setup` 也能拉取列表选备份恢复；升级后第一次备份自动切新格式，不用重新保存设置。
 - 2026-12-07 20:50 `7bb797b`（main） — 手动发版工作流同时放了一份到 main（只有这一个文件，CF 代码没动），Actions 网页可点：Actions → Release（手动）→ Run workflow，填 tag 即可；分支选 main 或 serv00-ct8 都行，发行版永远建在 serv00-ct8 上。注意：推 main 触发了一次 deploy.yml 的 CF 部署（代码没变，只是重部署一次）。
 - 2026-12-07 20:44 `d8565ca` — 新增手动发版工作流 `.github/workflows/release.yml`：仅 `workflow_dispatch`，只能手动触发；输入发行版号（vX.Y.Z）与发行说明（留空自动生成），在 `serv00-ct8` 分支头上创建 GitHub Release。Actions 网页只列默认分支的工作流，分支上的这个看不到，触发走 API（助手侧已加 `dispatch-workflow` 命令）。
 - 2026-12-07 20:28 `0a1ad6a` — 安装脚本只留全新安装与卸载，备份/升级/恢复移出脚本：`oneclick.sh` 删 `install`/`upgrade`/`auto` 模式与 `BACKUP_REPO` 配置（无参数即安装，站点已存在拒绝；不再生成管理员密码与 `~/cronhub_admin_password.txt`），`restore.sh` 删除；站内热升级改内置步骤（git 拉取分支 + 拷程序文件 + 重启，不再调 `oneclick.sh upgrade`）。新增首次访问设置（`/setup`：设置新密码，或填仓库拉取备份恢复；未设置前登录一律拒绝）与站内「备份与恢复」面板（定时备份改内置定时、每天只一次、手动不占名额；恢复列出仓库最近 10 次与本地 tar 包，恢复前打回滚包）。测试 103/103、类型检查通过；本地冒烟验证了设置→登录→备份状态全流程，桩模拟验证了安装/拒绝覆盖/卸载。旧「本机备份」任务（派发 GitHub workflow 那条）请在验证新定时备份跑通后自行停用/删除。

@@ -5,16 +5,15 @@
 // 前拦截）；设置接口只在 needsSetup 时可用，成功一次后永久关闭；
 // TOKEN_ENC_KEY 生成后立即写 config.json 并更新内存，不用重启。
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { hashPassword } from "../src/server/crypto";
 import { invalidateAuthState, KEY_PASSWORD_HASH } from "../src/server/settings";
 import type { Env } from "../src/server/types";
 import {
+  BACKUP_ZIP_RE,
   backupRepoDir,
   ensureBackupSetup,
   ensureDeployKey,
-  latestBackupCommit,
+  listRepoBackups,
   parseBackupRepo,
   readLiveConfig,
   restoreBackup,
@@ -94,7 +93,9 @@ export async function handleSetupBackupKey(_req: Request, deps: SetupDeps): Prom
   }
 }
 
-export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise<Response> {
+/** 拉取备份仓库的备份列表（供首次设置时选择）：zip（最新 5 个）+ 旧格式兜底项。
+ * 仓库里既无 zip 又无旧格式文件时返回空列表（前端显示“仓库里没有可恢复的备份”）。 */
+export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise<Response> {
   if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
   if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
   const body = await readJsonBody(req);
@@ -107,12 +108,47 @@ export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise
   try {
     ensureDeployKey(backupDeps.home, deps.keyRunner);
     await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec });
-    const dir = backupRepoDir(backupDeps);
-    if (!existsSync(join(dir, "cronhub.db")) || !existsSync(join(dir, "config.json"))) {
-      return jsonErr("备份仓库里没有 cronhub.db 或 config.json", 400);
+    const { zips, legacy } = listRepoBackups(backupRepoDir(backupDeps));
+    return jsonOk({ zips, legacy });
+  } catch (e) {
+    return jsonErr(`拉取备份列表失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
+  }
+}
+
+export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise<Response> {
+  if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
+  if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
+  const body = await readJsonBody(req);
+  const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) {
+    return jsonErr("仓库地址格式不对，只支持 git@github.com:账号/仓库.git 或 https://github.com/账号/仓库.git", 400);
+  }
+  const fileRaw = body && typeof body.file === "string" ? body.file.trim() : "";
+  const backupDeps: BackupDeps = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
+  try {
+    ensureDeployKey(backupDeps.home, deps.keyRunner);
+    await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec });
+    const { zips, legacy } = listRepoBackups(backupRepoDir(backupDeps));
+    // 选备份：file 是 zip 名或 "legacy"；不传默认最新一个 zip，没有 zip 就用
+    // 旧格式兜底；既无 zip 又无旧格式时明确报错。
+    let sel: { file?: string; legacy?: boolean };
+    if (fileRaw === "legacy") {
+      if (!legacy) return jsonErr("仓库里没有旧格式备份", 400);
+      sel = { legacy: true };
+    } else if (fileRaw) {
+      if (!BACKUP_ZIP_RE.test(fileRaw) || !zips.some((z) => z.name === fileRaw)) {
+        return jsonErr("选中的备份不存在", 400);
+      }
+      sel = { file: fileRaw };
+    } else if (zips.length > 0) {
+      sel = { file: zips[0].name };
+    } else if (legacy) {
+      sel = { legacy: true };
+    } else {
+      return jsonErr("仓库里没有可恢复的备份", 400);
     }
-    const commit = await latestBackupCommit(backupDeps);
-    await restoreBackup(deps.store, backupDeps, { commit }, {
+    await restoreBackup(deps.store, backupDeps, sel, {
       // 恢复后、重启前补写 backup.sh 与 BACKUP_TOKEN（写进恢复后的 config.json，
       // 这样重启后定时备份立即可用；settings 的写入走旧库、重启后丢弃，无妨）
       onRestored: async () => {

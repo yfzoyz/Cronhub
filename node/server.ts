@@ -9,7 +9,8 @@
 //
 // 仅 Node 版的附加接口（不进 src/server，CF 版没有）：
 //  - 首次访问设置 /api/setup/*（见 node/setup.ts）：全新安装后没有管理员密码，
-//    首次访问必须先设置密码或从备份恢复；设置完成前登录一律 401
+//    首次访问必须先设置密码或从备份恢复（/api/setup/backups 拉取备份列表选备份）；
+//    设置完成前登录一律 401
 //  - 备份与恢复 /api/backup/status|config|key|run|list|restore（见 node/backup.ts），
 //    定时备份是内置定时（interval tick 里检查，每天最多一次）；
 //    token 版 GET/POST /api/backup 保留，供外部触发兼容
@@ -28,6 +29,7 @@ import { makeAssets } from "./assets";
 import { makeRateLimiter } from "./ratelimit";
 import { handleUpgradeApply, handleUpgradeCheck, handleVersion, readVersion } from "./upgrade";
 import {
+  ensureCurrentBackupScript,
   handleBackupAdmin,
   isBackupRunning,
   makeNotifyFailure,
@@ -38,7 +40,7 @@ import {
   type BackupDeps,
   type SettingsStore,
 } from "./backup";
-import { handleSetupBackupKey, handleSetupPassword, handleSetupRestore, handleSetupStatus, needsSetup, type SetupDeps } from "./setup";
+import { handleSetupBackupKey, handleSetupBackups, handleSetupPassword, handleSetupRestore, handleSetupStatus, needsSetup, type SetupDeps } from "./setup";
 
 const here =
   typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
@@ -101,14 +103,23 @@ const tokenOk = (req: Request): boolean => {
   const b = Buffer.from(backupToken);
   return a.length === b.length && timingSafeEqual(a, b);
 };
-const handleBackup = (req: Request): Promise<Response> => {
-  if (!readLiveConfig(configPath).BACKUP_TOKEN) return Promise.resolve(new Response("not found", { status: 404 }));
+const handleBackup = async (req: Request): Promise<Response> => {
+  if (!readLiveConfig(configPath).BACKUP_TOKEN) return new Response("not found", { status: 404 });
   if (!tokenOk(req))
-    return Promise.resolve(Response.json({ ok: false, error: "unauthorized" }, { status: 401 }));
+    return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
   if (isBackupRunning())
-    return Promise.resolve(Response.json({ ok: false, error: "backup already running" }, { status: 409 }));
+    return Response.json({ ok: false, error: "backup already running" }, { status: 409 });
+  // 自迁移：配了仓库就先按当前模板重生成 backup.sh（幂等），再跑备份
+  try {
+    await ensureCurrentBackupScript(store, backupDeps);
+  } catch (e) {
+    return Response.json(
+      { ok: false, error: `备份脚本更新失败：${e instanceof Error ? e.message : "未知错误"}` },
+      { status: 500 },
+    );
+  }
   if (!tryAcquireBackupLock())
-    return Promise.resolve(Response.json({ ok: false, error: "backup already running" }, { status: 409 }));
+    return Response.json({ ok: false, error: "backup already running" }, { status: 409 });
   return new Promise((resolve) => {
     execFile("bash", [backupScript], { timeout: 180_000, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
       releaseBackupLock();
@@ -185,6 +196,7 @@ serve(
       if (p === "/api/setup/status") return handleSetupStatus(req, setupDeps);
       if (p === "/api/setup/password") return handleSetupPassword(req, setupDeps);
       if (p === "/api/setup/backup-key") return handleSetupBackupKey(req, setupDeps);
+      if (p === "/api/setup/backups") return handleSetupBackups(req, setupDeps);
       if (p === "/api/setup/restore") return handleSetupRestore(req, setupDeps);
       // 未完成首次设置时登录一律拒绝（空密码也拒绝；verifyPassword("", "")
       // 本就会相等，auth.ts 虽有 !!password 守卫，这里再拦一道并给明确提示）

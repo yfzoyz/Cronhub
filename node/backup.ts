@@ -41,6 +41,47 @@ export const DEFAULT_BACKUP_TIMEZONE = "Asia/Shanghai";
 /** 备份脚本执行超时：git 推私库通常几秒，180 秒是上限 */
 export const BACKUP_TIMEOUT_MS = 180_000;
 
+/** 备份 zip 名：Cronhub-2026-08-18-04-31-26.zip（北京时间，定宽，文件名排序即时间排序） */
+export const BACKUP_ZIP_RE = /^Cronhub-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/;
+/** 仓库工作树里最多保留的备份 zip 个数 */
+export const MAX_BACKUPS = 5;
+
+/** 备份文件名和提交时间都用北京时间（Asia/Shanghai，UTC+8，无夏令时） */
+function beijingParts(d: Date): Record<string, string> {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(d);
+  const out: Record<string, string> = {};
+  for (const p of parts) out[p.type] = p.value;
+  return out;
+}
+
+/** 北京时间 ISO 写法：2026-08-18T04:31:26+08:00 */
+export function beijingIso(d: Date): string {
+  const p = beijingParts(d);
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}+08:00`;
+}
+
+/** 按北京时间生成备份 zip 名（与 backup.sh 里的 TZ=Asia/Shanghai date 格式一致） */
+export function formatBackupZipName(d: Date = new Date()): string {
+  const p = beijingParts(d);
+  return `Cronhub-${p.year}-${p.month}-${p.day}-${p.hour}-${p.minute}-${p.second}.zip`;
+}
+
+/** zip 文件名里的时间读成北京时间 ISO；格式不对返回 null */
+export function zipNameToIso(name: string): string | null {
+  const m = /^Cronhub-(\d{4})-(\d{2})-(\d{2})-(\d{2})-(\d{2})-(\d{2})\.zip$/.exec(name);
+  if (!m) return null;
+  return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+08:00`;
+}
+
 /** settings 表的最小读写口：node/server.ts 用 getSetting/setSetting 适配，
  * 测试用内存 Map 适配，备份模块本身不直接碰 D1。 */
 export interface SettingsStore {
@@ -205,7 +246,45 @@ export function writeLiveConfig(configPath: string, cfg: Record<string, string>)
   chmodSync(configPath, 0o600);
 }
 
-// ---- ~/backup.sh 模板（与旧 oneclick.sh 生成的那份同行为：WAL checkpoint 后推私库）----
+// ---- ~/backup.sh 模板（WAL checkpoint 后打 zip 推私库）----
+
+/**
+ * 打包命令片段（bash）：把 db 与 cfg 打成 zip，两个文件都在 zip 根目录。
+ * 工具链 fallback：优先 zip -j，没有则用 python3 zipfile，都没有就明确失败。
+ * 参数是已转义/已加引号的 shell 片段（调用方负责 shellQuote）。
+ * 单独抽出来是为了测试能用受控 PATH 覆盖 fallback（见 backup.test.ts）。
+ */
+export function buildZipPackSnippet(db: string, cfg: string, zip: string): string {
+  return `if command -v zip >/dev/null 2>&1; then
+  zip -j ${zip} ${db} ${cfg}
+elif command -v python3 >/dev/null 2>&1; then
+  python3 - ${db} ${cfg} ${zip} <<'PYEOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[3], "w", zipfile.ZIP_DEFLATED) as z:
+    z.write(sys.argv[1], "cronhub.db")
+    z.write(sys.argv[2], "config.json")
+PYEOF
+else
+  echo "备份失败：服务器上既没有 zip 也没有 python3，无法压缩" >&2
+  exit 1
+fi`;
+}
+
+/**
+ * 解压命令片段（bash）：把 zip 里的文件解到 destDir。
+ * 优先 unzip，没有则用 python3 zipfile，都没有就明确失败。
+ * 参数是已转义/已加引号的 shell 片段（调用方负责 shellQuote）。
+ */
+export function buildZipExtractSnippet(zip: string, destDir: string): string {
+  return `if command -v unzip >/dev/null 2>&1; then
+  unzip -o -q ${zip} -d ${destDir}
+elif command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' ${zip} ${destDir}
+else
+  echo "恢复失败：服务器上既没有 unzip 也没有 python3，无法解压" >&2
+  exit 1
+fi`;
+}
 
 export function buildBackupScriptContent(opts: { appDir: string; backupDir: string; backupRepo: string }): string {
   return `#!/bin/bash
@@ -224,12 +303,51 @@ for v in 26 24 22 20 18; do
 done
 [ -n "$NODE" ] || NODE=$(command -v node || echo node)
 $NODE -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close()" "$APPDIR/cronhub.db" || true
-cp "$APPDIR/cronhub.db" ./cronhub.db
-cp "$APPDIR/config.json" ./config.json
+# 备份是单个 zip：Cronhub-<北京时间>.zip，里面只有根目录的 cronhub.db 与 config.json
+NAME="Cronhub-$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S).zip"
+${buildZipPackSnippet('"$APPDIR/cronhub.db"', '"$APPDIR/config.json"', '"$NAME"')}
+# 只留最新 ${MAX_BACKUPS} 个 zip，删更旧的；旧格式散文件一并删掉
+COUNT=$(ls Cronhub-*.zip 2>/dev/null | wc -l)
+if [ "$COUNT" -gt ${MAX_BACKUPS} ]; then
+  ls Cronhub-*.zip | sort | head -n $((COUNT - ${MAX_BACKUPS})) | while IFS= read -r OLD; do rm -f -- "$OLD"; done
+fi
+rm -f cronhub.db config.json
 git add -A
-git -c user.name="ct8-backup" -c user.email="backup@ct8.local" commit -m "backup $(date -u +%FT%TZ)" || exit 0
+git -c user.name="ct8-backup" -c user.email="backup@ct8.local" commit -m "backup $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)" || exit 0
 git push
 `;
+}
+
+/**
+ * 自迁移：只要 settings/config 里配了备份仓库，就按当前模板重生成 ~/backup.sh
+ * （内容相同就不写，幂等）。线上站升级后不用重新保存设置，第一次新备份
+ * （定时/手动/token）就自动切到 zip 格式。只写脚本，不动 deploy key 与令牌。
+ */
+export async function ensureCurrentBackupScript(
+  store: SettingsStore,
+  deps: { home: string; appDir: string; configPath: string; backupScript?: string },
+): Promise<void> {
+  const repo =
+    (await store.get(KEY_BACKUP_REPO)) ?? readLiveConfig(deps.configPath).BACKUP_REPO ?? null;
+  if (!repo) return;
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) return;
+  const content = buildBackupScriptContent({
+    appDir: deps.appDir,
+    backupDir: join(deps.home, "cronhub-backup-repo"),
+    backupRepo: parsed.sshUrl,
+  });
+  const p = deps.backupScript ?? join(deps.home, "backup.sh");
+  let cur = "";
+  try {
+    cur = readFileSync(p, "utf8");
+  } catch {
+    /* 没有就新建 */
+  }
+  if (cur !== content) {
+    writeFileSync(p, content, "utf8");
+    chmodSync(p, 0o755);
+  }
 }
 
 /** 配置备份仓库：校验地址 → 生成 deploy key → 写 ~/backup.sh → 补 BACKUP_TOKEN
@@ -400,6 +518,8 @@ export async function startBackup(
     await store.set(KEY_BACKUP_LAST_ERROR, "");
     let result: BackupResult;
     try {
+      // 自迁移：配了仓库就先按当前模板重生成 backup.sh（幂等），再跑备份
+      await ensureCurrentBackupScript(store, deps);
       result = await doBackup(deps);
     } catch (e) {
       result = { ok: false, error: `备份执行异常：${e instanceof Error ? e.message : "未知错误"}`.slice(0, 500) };
@@ -438,6 +558,12 @@ export async function runBackupIfDue(
   try {
     const enabled = await store.get(KEY_BACKUP_ENABLED);
     if (enabled !== "1") return { ran: false, reason: "disabled" };
+    // 自迁移先跑：配了仓库就按当前模板重生成 backup.sh，旧站不用重新保存设置
+    try {
+      await ensureCurrentBackupScript(store, deps);
+    } catch {
+      return { ran: false, reason: "migrate-failed" };
+    }
     if (!existsSync(backupScriptPath(deps))) return { ran: false, reason: "not-configured" };
     const time = (await store.get(KEY_BACKUP_TIME)) || DEFAULT_BACKUP_TIME;
     const tz = (await store.get(KEY_BACKUP_TIMEZONE)) || DEFAULT_BACKUP_TIMEZONE;
@@ -513,26 +639,47 @@ export async function readBackupStatus(store: SettingsStore, deps: BackupDeps): 
 
 // ---- 备份列表与恢复 ----
 
-export type BackupEntry = { commit: string; short: string; date: string; subject: string };
+export type ZipEntry = { name: string; size: number; date: string };
+export type LegacyEntry = { date: string };
 export type TarEntry = { name: string; mtime: number; size: number };
 
-export async function listBackups(deps: BackupDeps): Promise<{ commits: BackupEntry[]; tars: TarEntry[] }> {
-  const dir = backupRepoDir(deps);
-  const exec = deps.exec ?? execFileAsync;
-  let commits: BackupEntry[] = [];
-  if (existsSync(join(dir, ".git"))) {
-    const r = await exec("git", ["-C", dir, "log", "--format=%H%x00%ad%x00%s", "--date=iso", "-n", "10"], {
-      env: gitSshEnv(deps.home),
-    });
-    if (r.ok) {
-      for (const line of r.output.split("\n")) {
-        const parts = line.split("\0");
-        if (parts.length >= 3 && /^[0-9a-f]{40}$/.test(parts[0] ?? "")) {
-          commits.push({ commit: parts[0], short: parts[0].slice(0, 7), date: parts[1], subject: parts[2] });
-        }
-      }
+/** 仓库工作树里的备份（纯文件系统，不连网、不跑 git）：zip 按文件名倒序
+ * （即时间倒序）最多 MAX_BACKUPS 个；旧格式散文件（cronhub.db + config.json）
+ * 齐全时给一条兜底项，日期取 db 的 mtime。 */
+export function listRepoBackups(dir: string): { zips: ZipEntry[]; legacy: LegacyEntry | null } {
+  const zips: ZipEntry[] = [];
+  let legacy: LegacyEntry | null = null;
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return { zips, legacy };
+  }
+  for (const name of names) {
+    if (!BACKUP_ZIP_RE.test(name)) continue;
+    try {
+      const st = statSync(join(dir, name));
+      if (!st.isFile()) continue;
+      zips.push({ name, size: st.size, date: zipNameToIso(name) ?? "" });
+    } catch {
+      /* 单个文件读失败跳过 */
     }
   }
+  zips.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
+  if (existsSync(join(dir, "cronhub.db")) && existsSync(join(dir, "config.json"))) {
+    let date = "";
+    try {
+      date = beijingIso(new Date(statSync(join(dir, "cronhub.db")).mtimeMs));
+    } catch {
+      /* 读不到时间就空着 */
+    }
+    legacy = { date };
+  }
+  return { zips: zips.slice(0, MAX_BACKUPS), legacy };
+}
+
+export async function listBackups(deps: BackupDeps): Promise<{ zips: ZipEntry[]; legacy: LegacyEntry | null; tars: TarEntry[] }> {
+  const { zips, legacy } = listRepoBackups(backupRepoDir(deps));
   const tars: TarEntry[] = [];
   try {
     for (const name of readdirSync(deps.home)) {
@@ -545,22 +692,27 @@ export async function listBackups(deps: BackupDeps): Promise<{ commits: BackupEn
       }
     }
   } catch {
-    /* 家目录读失败时只返回 commits */
+    /* 家目录读失败时只返回仓库部分 */
   }
   tars.sort((a, b) => b.mtime - a.mtime);
-  return { commits, tars };
+  return { zips, legacy, tars };
 }
 
-export function validateRestoreTarget(sel: { commit?: string; tar?: string }): { commit?: string; tar?: string } {
-  const { commit, tar } = sel;
-  if ((commit && tar) || (!commit && !tar)) throw new Error("请选择一个备份");
-  if (commit && !/^[0-9a-f]{7,40}$/.test(commit)) throw new Error("备份版本格式不对");
+export function validateRestoreTarget(sel: { file?: string; tar?: string; legacy?: boolean }): {
+  file?: string;
+  tar?: string;
+  legacy?: boolean;
+} {
+  const { file, tar, legacy } = sel;
+  const count = (file ? 1 : 0) + (tar ? 1 : 0) + (legacy ? 1 : 0);
+  if (count !== 1) throw new Error("请选择一个备份");
+  if (file && !BACKUP_ZIP_RE.test(file)) throw new Error("备份文件名格式不对");
   if (tar) {
     if (tar.includes("/") || tar.includes("..") || !/^[^\n/]+-backup-\d{8}-\d{6}\.tar\.gz$/.test(tar)) {
       throw new Error("备份包路径不合法");
     }
   }
-  return { commit, tar };
+  return { file, tar, legacy };
 }
 
 /** 备份仓库同步：没有就 clone（走 deploy key），有就 pull。 */
@@ -582,23 +734,17 @@ export async function syncBackupRepo(
   }
 }
 
-export async function latestBackupCommit(deps: BackupDeps): Promise<string> {
-  const exec = deps.exec ?? execFileAsync;
-  const r = await exec("git", ["-C", backupRepoDir(deps), "rev-parse", "HEAD"], { env: gitSshEnv(deps.home) });
-  const sha = r.output.trim();
-  if (!r.ok || !/^[0-9a-f]{40}$/.test(sha)) throw new Error("读取备份最新版本失败");
-  return sha;
-}
-
 /**
  * 恢复：先把当前 db+config 打回滚包 → checkpoint → 覆盖 db/config（config 600）
  * → 删 -wal/-shm → onRestored（首次设置恢复时用来补写 backup.sh）→ detached 重启。
- * commit 限 hex、tar 限家目录直属的 *-backup-*.tar.gz，拒绝任何含路径的输入。
+ * file 限 Cronhub-<UTC>.zip 格式、tar 限家目录直属的 *-backup-*.tar.gz，
+ * 拒绝任何含路径的输入；zip 从仓库已提交的版本取（git show HEAD），解压后
+ * 必须齐 cronhub.db 与 config.json 两个文件才继续。
  */
 export async function restoreBackup(
   _store: SettingsStore,
   deps: BackupDeps,
-  sel: { commit?: string; tar?: string },
+  sel: { file?: string; tar?: string; legacy?: boolean },
   opts: { onRestored?: () => Promise<void> } = {},
 ): Promise<{ restoring: true; preRestore: string }> {
   const target = validateRestoreTarget(sel);
@@ -625,10 +771,32 @@ export async function restoreBackup(
     /* checkpoint 失败不阻断，继续覆盖 */
   }
 
-  if (target.commit) {
+  if (target.file) {
+    const dir = backupRepoDir(deps);
+    const tmp = mkdtempSync(join(tmpdir(), "cronhub-restore-"));
+    try {
+      const zipTmp = join(tmp, target.file);
+      const r = await shell(
+        `git -C ${shellQuote(dir)} show HEAD:${shellQuote(target.file)} > ${shellQuote(zipTmp)}`,
+        gitSshEnv(deps.home),
+      );
+      if (!r.ok) throw new Error("从备份仓库取备份文件失败");
+      const extDir = join(tmp, "extracted");
+      mkdirSync(extDir, { recursive: true });
+      const r2 = await shell(buildZipExtractSnippet(zipTmp, extDir));
+      if (!r2.ok) throw new Error("备份解压失败");
+      const dbSrc = join(extDir, "cronhub.db");
+      const cfgSrc = join(extDir, "config.json");
+      if (!existsSync(dbSrc) || !existsSync(cfgSrc)) throw new Error("备份里没有 cronhub.db 或 config.json");
+      cpSync(dbSrc, dbPath);
+      cpSync(cfgSrc, cfgPath);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  } else if (target.legacy) {
     const dir = backupRepoDir(deps);
     const r = await shell(
-      `git -C ${shellQuote(dir)} show ${target.commit}:cronhub.db > ${shellQuote(dbPath)} && git -C ${shellQuote(dir)} show ${target.commit}:config.json > ${shellQuote(cfgPath)}`,
+      `git -C ${shellQuote(dir)} show HEAD:cronhub.db > ${shellQuote(dbPath)} && git -C ${shellQuote(dir)} show HEAD:config.json > ${shellQuote(cfgPath)}`,
       gitSshEnv(deps.home),
     );
     if (!r.ok) throw new Error("从备份仓库取文件失败");
@@ -744,10 +912,11 @@ export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): P
   if (p === "/api/backup/restore" && method === "POST") {
     const body = await readJsonBody(req);
     if (!body) return jsonErr("请求体必须是 JSON 对象", 400);
-    const commit = typeof body.commit === "string" ? body.commit : undefined;
+    const file = typeof body.file === "string" ? body.file : undefined;
     const tar = typeof body.tar === "string" ? body.tar : undefined;
+    const legacy = body.legacy === true ? true : undefined;
     try {
-      const r = await restoreBackup(store, deps, { commit, tar });
+      const r = await restoreBackup(store, deps, { file, tar, legacy });
       return jsonOk(r);
     } catch (e) {
       return jsonErr(`恢复失败：${e instanceof Error ? e.message : "未知错误"}`, 500);

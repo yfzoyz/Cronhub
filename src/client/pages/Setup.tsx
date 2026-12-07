@@ -11,6 +11,11 @@ import { Button, Field, Input, Segmented, Textarea } from "../ui";
 
 type Mode = "password" | "restore";
 
+type SetupBackupList = {
+  zips: Array<{ name: string; size: number; date: string }>;
+  legacy: { date: string } | null;
+};
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export default function Setup() {
@@ -22,6 +27,9 @@ export default function Setup() {
   const [repo, setRepo] = useState("");
   const [pubKey, setPubKey] = useState("");
   const [copied, setCopied] = useState(false);
+  const [backups, setBackups] = useState<SetupBackupList | null>(null);
+  const [selected, setSelected] = useState("");
+  const [listBusy, setListBusy] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -96,17 +104,45 @@ export default function Setup() {
     }
   }
 
+  async function fetchBackups() {
+    if (!repo.trim()) {
+      setError("请先填备份仓库地址");
+      return;
+    }
+    setListBusy(true);
+    setError("");
+    setInfo("");
+    try {
+      const r = await post<SetupBackupList>("/api/setup/backups", { repo: repo.trim() });
+      setBackups(r);
+      if (r.zips.length > 0) setSelected(r.zips[0].name);
+      else if (r.legacy) setSelected("legacy");
+      else {
+        setSelected("");
+        setInfo("仓库里没有可恢复的备份。");
+      }
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setListBusy(false);
+    }
+  }
+
   async function submitRestore(e: React.FormEvent) {
     e.preventDefault();
     if (!repo.trim()) {
       setError("请先填备份仓库地址");
       return;
     }
+    if (!selected) {
+      setError("请先点“拉取备份列表”，再选一个备份");
+      return;
+    }
     setBusy(true);
     setError("");
-    setInfo("正在拉取备份并恢复，服务器会重启一次，请稍候…");
+    setInfo("正在恢复选中的备份，服务器会重启一次，请稍候…");
     try {
-      const r = await post<{ restoring: boolean }>("/api/setup/restore", { repo: repo.trim() });
+      const r = await post<{ restoring: boolean }>("/api/setup/restore", { repo: repo.trim(), file: selected });
       if (!r.restoring) throw new Error("恢复没有启动");
       // 恢复后站点会重启：轮询设置状态，直到不再需要首次设置（说明备份里的
       // 密码已生效），再去登录页。超时也不报错，给出下一步。
@@ -215,9 +251,38 @@ export default function Setup() {
                   </>
                 )}
               </div>
+              <div className="space-y-2">
+                <Button type="button" variant="secondary" loading={listBusy} onClick={() => void fetchBackups()}>
+                  拉取备份列表
+                </Button>
+                {backups && backups.zips.length === 0 && !backups.legacy && (
+                  <p className="text-sm text-fg-muted">仓库里没有可恢复的备份。</p>
+                )}
+                {backups && (backups.zips.length > 0 || backups.legacy) && (
+                  <div className="space-y-2" role="radiogroup" aria-label="选择要恢复的备份">
+                    {backups.zips.map(z => (
+                      <label key={z.name} className="flex cursor-pointer items-center gap-2 text-sm">
+                        <input type="radio" name="setup-backup" value={z.name}
+                          checked={selected === z.name} onChange={() => setSelected(z.name)} />
+                        <span className="min-w-0 flex-1 truncate">
+                          <code>{z.name}</code>{" "}
+                          <span className="text-fg-muted">{z.date.replace("T", " ").replace("+08:00", " 北京时间")}</span>
+                        </span>
+                      </label>
+                    ))}
+                    {backups.legacy && (
+                      <label className="flex cursor-pointer items-center gap-2 text-sm">
+                        <input type="radio" name="setup-backup" value="legacy"
+                          checked={selected === "legacy"} onChange={() => setSelected("legacy")} />
+                        <span>旧格式备份（cronhub.db + config.json，最新一次）</span>
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
               {info && <p className="text-sm text-fg-muted">{info}</p>}
               <Button type="submit" variant="primary" className="w-full" loading={busy}
-                disabled={repo.trim().length === 0}>拉取并恢复</Button>
+                disabled={repo.trim().length === 0 || selected.length === 0}>恢复选中备份</Button>
               <p className="text-xs text-fg-muted">
                 恢复后，任务、监控和密码都会回到备份那天的样子；恢复前现在的数据会自动留一份回滚包。
               </p>
