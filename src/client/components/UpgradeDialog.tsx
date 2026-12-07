@@ -133,8 +133,8 @@ export default function UpgradeDialog({ open, onClose }: Props) {
       {status === "uptodate" && check && (
         <div className="space-y-1 text-sm">
           {check.note ? <p>{check.note}，请等待发布新版本。</p> : <p>当前已是最新版本。</p>}
-          <p className="text-fg-muted">当前版本：<code>{short(check.current)}</code></p>
-          {check.latest && <p className="text-fg-muted">最新发行版：<code>{short(check.latest)}</code></p>}
+          {/* 已是最新时本地内容与最新发行版一致，直接显示发行版号（如 v1.0.0）而不是构建 commit */}
+          <p className="text-fg-muted">当前版本：<code>{short(check.latest || check.current)}</code></p>
         </div>
       )}
       {status === "available" && check && (

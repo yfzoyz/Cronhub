@@ -1,0 +1,1 @@
+import{j as s,b as a}from"./index-Dym07TH4.js";function n({interactive:r,className:o,children:e}){return s.jsx("div",{className:a("rounded-xl border border-border bg-panel",r&&"transition-colors duration-fast ease-smooth hover:border-border-strong hover:bg-panel-hover",o),children:e})}export{n as C};
