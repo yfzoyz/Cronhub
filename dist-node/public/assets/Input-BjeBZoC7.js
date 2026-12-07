@@ -1,1 +1,0 @@
-import{j as t,b as n,A as e,s as i,E as c}from"./index-TLcJ9mhg.js";function u({invalid:s,bare:a,className:r,...o}){return t.jsx("input",{"aria-invalid":s||void 0,className:n(a?i:c,s&&e,r),...o})}export{u as I};

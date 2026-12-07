@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { normalizeExpectedCodes, probeAndRecord } from "../monitor";
-import { isValidTimezone } from "../schedule";
+import { isValidTimezone, validateSchedule } from "../schedule";
 import { assertChannelsExist } from "./jobs";
 import { DEFAULT_HEARTBEAT_RETENTION_DAYS, KEY_HEARTBEATS_RETENTION, getSetting, getStatusPage, setSetting, setStatusPage } from "../settings";
 import { checkPublicUrl, isDangerousHeader } from "../ssrf";
@@ -20,7 +20,8 @@ type MonitorInput = {
   keyword: string | null;
   headers_json: string | null;
   timeout_ms: number;
-  interval_seconds: number;
+  /** 探测调度规则（规范化后的 JSON 字符串；cron / interval，script 不支持） */
+  schedule_json: string;
   enabled: number;
   notify: number;
   notify_channel_ids: string | null;
@@ -65,7 +66,7 @@ function normalizeCodesInput(v: unknown): { ok: true; value: string } | { ok: fa
   return { ok: true, value: ranges.map(([lo, hi]) => (lo === hi ? String(lo) : `${lo}-${hi}`)).join(",") };
 }
 
-function validateMonitorBody(body: Record<string, unknown>): { ok: true; data: MonitorInput } | { ok: false; error: string } {
+export function validateMonitorBody(body: Record<string, unknown>, existingScheduleJson?: string | null): { ok: true; data: MonitorInput } | { ok: false; error: string } {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || name.length > 100) return { ok: false, error: "监控名必填（≤100 字）" };
 
@@ -109,11 +110,24 @@ function validateMonitorBody(body: Record<string, unknown>): { ok: true; data: M
     return { ok: false, error: "超时时间应为 1-30 秒" };
   }
 
-  const interval_seconds = body.interval_seconds === undefined || body.interval_seconds === null || body.interval_seconds === ""
-    ? 300
-    : Number(body.interval_seconds);
-  if (!Number.isInteger(interval_seconds) || interval_seconds < 60 || interval_seconds > 86400) {
-    return { ok: false, error: "检测间隔应为 1-1440 分钟（平台每分钟唤醒一次）" };
+  // 探测调度：与任务共用 schedule.ts 规则（cron / interval；script 不支持）。
+  // 未传时：新建默认固定 5 分钟，更新沿用已有规则。
+  let schedule_json: string;
+  if (body.schedule_json === undefined || body.schedule_json === null || body.schedule_json === "") {
+    schedule_json = existingScheduleJson
+      || JSON.stringify({ type: "interval", mode: "fixed", value: 5, unit: "m" });
+  } else {
+    const raw = typeof body.schedule_json === "string" ? body.schedule_json : JSON.stringify(body.schedule_json);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { ok: false, error: "调度规则不是合法 JSON" };
+    }
+    const v = validateSchedule(parsed);
+    if (!v.ok) return { ok: false, error: v.error };
+    if (v.rule.type === "script") return { ok: false, error: "监控不支持脚本回写调度" };
+    schedule_json = JSON.stringify(v.rule);
   }
 
   const fail_threshold = body.fail_threshold === undefined || body.fail_threshold === null || body.fail_threshold === ""
@@ -173,7 +187,7 @@ function validateMonitorBody(body: Record<string, unknown>): { ok: true; data: M
 
   return {
     ok: true,
-    data: { name, url, method, expected_status: expected_status.value, keyword, headers_json, timeout_ms, interval_seconds, enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id, on_down_url: on_down_url_r.value, on_up_url: on_up_url_r.value, pause_start: pause_start || null, pause_end: pause_end || null, timezone },
+    data: { name, url, method, expected_status: expected_status.value, keyword, headers_json, timeout_ms, schedule_json, enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id, on_down_url: on_down_url_r.value, on_up_url: on_up_url_r.value, pause_start: pause_start || null, pause_end: pause_end || null, timezone },
   };
 }
 
@@ -203,7 +217,7 @@ monitorRoutes.get("/", async (c) => {
      FROM monitors m
      LEFT JOIN jobs jd ON m.on_down_job_id=jd.id
      LEFT JOIN jobs ju ON m.on_up_job_id=ju.id
-     ORDER BY m.id DESC`,
+     ORDER BY m.enabled DESC, m.id DESC`,
   )
     .bind(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - DAY)
     .all();
@@ -302,13 +316,13 @@ monitorRoutes.post("/", async (c) => {
 
   const now = Date.now();
   const monitor = await c.env.DB.prepare(
-    `INSERT INTO monitors (name, url, method, expected_status, keyword, headers_json, timeout_ms, interval_seconds,
+    `INSERT INTO monitors (name, url, method, expected_status, keyword, headers_json, timeout_ms, schedule_json,
        enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id, on_down_url, on_up_url,
        pause_start, pause_end, timezone, status, fail_streak, next_run_at, created_at, updated_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?, 'pending', 0, ?, ?, ?) RETURNING *`,
   )
     .bind(v.data.name, v.data.url, v.data.method, v.data.expected_status, v.data.keyword, v.data.headers_json,
-      v.data.timeout_ms, v.data.interval_seconds, v.data.enabled, v.data.notify, v.data.notify_channel_ids,
+      v.data.timeout_ms, v.data.schedule_json, v.data.enabled, v.data.notify, v.data.notify_channel_ids,
       v.data.fail_threshold, v.data.on_down_job_id, v.data.on_up_job_id, v.data.on_down_url, v.data.on_up_url,
       v.data.pause_start, v.data.pause_end, v.data.timezone, now, now, now)
     .first<MonitorRow>();
@@ -322,7 +336,7 @@ monitorRoutes.put("/:id", async (c) => {
   if (!monitor) return c.json({ ok: false, error: "监控不存在" }, 404);
   const body = await parseJsonObject(c);
   if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
-  const v = validateMonitorBody(body);
+  const v = validateMonitorBody(body, monitor.schedule_json);
   if (!v.ok) return c.json({ ok: false, error: v.error }, 400);
   const jobErr = await assertLinkJobsExist(c.env, [v.data.on_down_job_id, v.data.on_up_job_id]);
   if (jobErr) return c.json({ ok: false, error: jobErr }, 400);
@@ -336,12 +350,12 @@ monitorRoutes.put("/:id", async (c) => {
   const failStreak = targetChanged ? 0 : monitor.fail_streak;
   await c.env.DB.prepare(
     `UPDATE monitors SET name=?, url=?, method=?, expected_status=?, keyword=?, headers_json=?, timeout_ms=?,
-       interval_seconds=?, enabled=?, notify=?, notify_channel_ids=?, fail_threshold=?, on_down_job_id=?, on_up_job_id=?,
+       schedule_json=?, enabled=?, notify=?, notify_channel_ids=?, fail_threshold=?, on_down_job_id=?, on_up_job_id=?,
        on_down_url=?, on_up_url=?,
        status=?, fail_streak=?, next_run_at=?, updated_at=?, pause_start=?, pause_end=?, timezone=? WHERE id=?`,
   )
     .bind(v.data.name, v.data.url, v.data.method, v.data.expected_status, v.data.keyword, v.data.headers_json,
-      v.data.timeout_ms, v.data.interval_seconds, v.data.enabled, v.data.notify, v.data.notify_channel_ids,
+      v.data.timeout_ms, v.data.schedule_json, v.data.enabled, v.data.notify, v.data.notify_channel_ids,
       v.data.fail_threshold, v.data.on_down_job_id, v.data.on_up_job_id, v.data.on_down_url, v.data.on_up_url,
       status, failStreak, now, now,
       v.data.pause_start, v.data.pause_end, v.data.timezone, id)

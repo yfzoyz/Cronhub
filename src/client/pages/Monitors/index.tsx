@@ -13,6 +13,7 @@ import MonitorCard from "./MonitorCard";
 import MonitorDetail from "./MonitorDetail";
 import MonitorForm, { EMPTY_FORM, type MonitorFormData } from "./MonitorForm";
 import { LOCAL_TZ } from "../Jobs/schedule";
+import { monitorSchedule } from "./shared";
 import MonitorRow from "./MonitorRow";
 import MonitorsCleanupDialog from "./MonitorsCleanupDialog";
 import StatusPageDialog from "../../components/StatusPageDialog";
@@ -107,7 +108,7 @@ export default function Monitors() {
       expected_status: m.expected_status, keyword: m.keyword ?? "",
       headers_json: m.headers_json ?? "",
       timeout_sec: Math.round(m.timeout_ms / 1000),
-      interval_min: Math.round(m.interval_seconds / 60),
+      schedule: monitorSchedule(m),
       fail_threshold: m.fail_threshold,
       enabled: m.enabled ?? 1,
       pause_start: m.pause_start ?? "", pause_end: m.pause_end ?? "",
@@ -127,7 +128,7 @@ export default function Monitors() {
       keyword: rest.keyword.trim(),
       headers_json: rest.headers_json.trim(),
       timeout_ms: rest.timeout_sec * 1000,
-      interval_seconds: rest.interval_min * 60,
+      schedule_json: JSON.stringify(rest.schedule),
       pause_start: rest.pause_start || null,
       pause_end: rest.pause_end || null,
       timezone: rest.timezone || null,
@@ -215,7 +216,10 @@ export default function Monitors() {
   const detail = detailId === null ? null : (list ?? []).find(m => m.id === detailId) ?? null;
 
   // list 为 null（首屏加载中）时 filtered 是空数组，加载骨架屏由 list === null 分支负责
-  const filtered = (list ?? []).filter(m => matchesFilter(m, filter));
+  // 启用在前、停用沉底，组内 id 倒序；派生排序让启停开关一点就即时沉底/上浮（筛选结果内部同样排序）
+  const filtered = (list ?? [])
+    .filter(m => matchesFilter(m, filter))
+    .sort((a, b) => b.enabled - a.enabled || b.id - a.id);
 
   return (
     <div>
