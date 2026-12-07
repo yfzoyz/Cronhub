@@ -3,17 +3,19 @@
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  fetchLatestAppJsSha,
+  combineDirHash,
   fetchLatestCommit,
+  fetchRemoteDirHash,
   gitBlobSha,
   handleUpgradeApply,
   handleUpgradeCheck,
   handleVersion,
   hasContentUpdate,
   isValidSha,
-  readAppJsSha,
+  readLocalDirHash,
   readVersion,
   type UpgradeDeps,
 } from "./upgrade";
@@ -66,14 +68,46 @@ describe("gitBlobSha / hasContentUpdate", () => {
     expect(hasContentUpdate(null, "not-a-sha")).toBe(false);
   });
 
-  it("readAppJsSha 读本地 app.js 的 blob SHA，缺失返回 null", () => {
+  it("readLocalDirHash 只算程序文件：version.json、数据库与配置不参与", () => {
     const home = tmpHome();
     const appDir = makeAppDir(home);
-    expect(readAppJsSha(appDir)).toBe(gitBlobSha(Buffer.from("// fake app\n")));
+    const expected = combineDirHash([
+      { path: "dist-node/app.js", sha: gitBlobSha(Buffer.from("// fake app\n")) },
+      { path: "dist-node/public/index.html", sha: gitBlobSha(Buffer.from("<html/>\n")) },
+    ]);
+    expect(readLocalDirHash(appDir)).toBe(expected);
+    // version.json 内容变了（builtAt 每次构建都不同）也不影响哈希
+    writeFileSync(join(appDir, "version.json"), JSON.stringify({ commit: "b".repeat(40), builtAt: "2026-12-08T00:00:00Z" }));
+    expect(readLocalDirHash(appDir)).toBe(expected);
+    // 站点目录里的用户数据不参与比较
+    writeFileSync(join(appDir, "cronhub.db"), "fake db");
+    writeFileSync(join(appDir, "config.json"), "{}");
+    expect(readLocalDirHash(appDir)).toBe(expected);
+    // 只改前端文件 → 哈希变了
+    writeFileSync(join(appDir, "public", "index.html"), "<html>new</html>\n");
+    expect(readLocalDirHash(appDir)).not.toBe(expected);
+    // 空目录算不出哈希
     const empty = join(home, "empty");
     mkdirSync(empty, { recursive: true });
-    expect(readAppJsSha(empty)).toBe(null);
+    expect(readLocalDirHash(empty)).toBe(null);
     rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("combineDirHash", () => {
+  it("与顺序无关，只与内容有关", () => {
+    const a = [
+      { path: "dist-node/app.js", sha: "a".repeat(40) },
+      { path: "dist-node/public/index.html", sha: "b".repeat(40) },
+    ];
+    const b = [a[1], a[0]];
+    expect(combineDirHash(a)).toBe(combineDirHash(b));
+    expect(combineDirHash(a)).toBe(createHash("sha1").update(`dist-node/app.js ${"a".repeat(40)}\ndist-node/public/index.html ${"b".repeat(40)}`, "utf8").digest("hex"));
+    const c = [
+      { path: "dist-node/app.js", sha: "a".repeat(40) },
+      { path: "dist-node/public/index.html", sha: "c".repeat(40) },
+    ];
+    expect(combineDirHash(c)).not.toBe(combineDirHash(a));
   });
 });
 
@@ -113,18 +147,37 @@ describe("fetchLatestCommit", () => {
   });
 });
 
-describe("fetchLatestAppJsSha", () => {
-  it("解析 GitHub contents API 的 blob sha", async () => {
-    const sha = "d".repeat(40);
-    const fakeFetch = vi.fn(async () => new Response(JSON.stringify({ sha }), { status: 200 }));
-    await expect(fetchLatestAppJsSha(fakeFetch as unknown as typeof fetch)).resolves.toBe(sha);
+describe("fetchRemoteDirHash", () => {
+  const treeBody = {
+    tree: [
+      { path: "dist-node/app.js", sha: "a".repeat(40), type: "blob" },
+      { path: "dist-node/public/index.html", sha: "b".repeat(40), type: "blob" },
+      { path: "dist-node/version.json", sha: "c".repeat(40), type: "blob" },
+      { path: "dist-node/public", sha: "d".repeat(40), type: "tree" },
+      { path: "README.md", sha: "e".repeat(40), type: "blob" },
+      { path: "node/upgrade.ts", sha: "f".repeat(40), type: "blob" },
+    ],
+    truncated: false,
+  };
+  const expected = combineDirHash([
+    { path: "dist-node/app.js", sha: "a".repeat(40) },
+    { path: "dist-node/public/index.html", sha: "b".repeat(40) },
+  ]);
+
+  it("只取 dist-node/ 下的 blob，排除 version.json 与目录项", async () => {
+    const fakeFetch = vi.fn(async () => new Response(JSON.stringify(treeBody), { status: 200 }));
+    await expect(fetchRemoteDirHash(fakeFetch as unknown as typeof fetch)).resolves.toBe(expected);
   });
 
-  it("API 失败或返回异常时抛错", async () => {
+  it("API 失败 / 树被截断 / 树缺失 / 没有 dist-node 文件时抛错", async () => {
     const bad = vi.fn(async () => new Response("nope", { status: 500 }));
-    await expect(fetchLatestAppJsSha(bad as unknown as typeof fetch)).rejects.toThrow();
-    const noSha = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
-    await expect(fetchLatestAppJsSha(noSha as unknown as typeof fetch)).rejects.toThrow();
+    await expect(fetchRemoteDirHash(bad as unknown as typeof fetch)).rejects.toThrow();
+    const truncated = vi.fn(async () => new Response(JSON.stringify({ ...treeBody, truncated: true }), { status: 200 }));
+    await expect(fetchRemoteDirHash(truncated as unknown as typeof fetch)).rejects.toThrow(/截断/);
+    const noTree = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    await expect(fetchRemoteDirHash(noTree as unknown as typeof fetch)).rejects.toThrow();
+    const noDist = vi.fn(async () => new Response(JSON.stringify({ tree: [{ path: "README.md", sha: "e".repeat(40), type: "blob" }], truncated: false }), { status: 200 }));
+    await expect(fetchRemoteDirHash(noDist as unknown as typeof fetch)).rejects.toThrow(/dist-node/);
   });
 });
 
@@ -139,26 +192,47 @@ describe("handleVersion / handleUpgradeCheck", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("check：按 app.js 内容哈希判断，相同内容即使 commit 不同也不提示更新", async () => {
+  it("check：按 dist-node 整目录哈希判断，相同内容即使 commit 不同也不提示更新", async () => {
     const home = tmpHome();
     const appDir = makeAppDir(home, "a".repeat(40));
-    const localSha = gitBlobSha(Buffer.from("// fake app\n"));
-    // 远端 app.js 内容与本地一致，但远端 commit 不同 → 不提示更新
-    const stub = (commitSha: string, appJsSha: string) =>
+    const localHash = readLocalDirHash(appDir) as string;
+    const remoteTree = (appJsSha: string, indexSha: string, versionSha = "f".repeat(40)) => ({
+      tree: [
+        { path: "dist-node/app.js", sha: appJsSha, type: "blob" },
+        { path: "dist-node/public/index.html", sha: indexSha, type: "blob" },
+        { path: "dist-node/version.json", sha: versionSha, type: "blob" },
+      ],
+      truncated: false,
+    });
+    // 远端 dist-node 内容与本地一致，但远端 commit 不同 → 不提示更新
+    const stub = (commitSha: string, tree: unknown) =>
       vi.fn(async (url: string) =>
-        new Response(JSON.stringify({ sha: String(url).includes("contents") ? appJsSha : commitSha }), { status: 200 }));
+        new Response(JSON.stringify(String(url).includes("git/trees") ? tree : { sha: commitSha }), { status: 200 }));
+    const sameTree = remoteTree(gitBlobSha(Buffer.from("// fake app\n")), gitBlobSha(Buffer.from("<html/>\n")));
+    expect(combineDirHash([
+      { path: "dist-node/app.js", sha: gitBlobSha(Buffer.from("// fake app\n")) },
+      { path: "dist-node/public/index.html", sha: gitBlobSha(Buffer.from("<html/>\n")) },
+    ])).toBe(localHash);
     const r1 = await handleUpgradeCheck(
       new Request("http://x/api/upgrade/check"),
-      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), localSha) as unknown as typeof fetch }),
+      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), sameTree) as unknown as typeof fetch }),
     );
     const d1 = (await body(r1)).data as Record<string, unknown>;
     expect(d1).toMatchObject({ supported: true, current: "a".repeat(40), latest: "b".repeat(40), updateAvailable: false });
-    // 远端 app.js 内容不同 → 提示更新
+    // 只改前端文件（app.js 不变）→ 提示更新
+    const frontOnly = remoteTree(gitBlobSha(Buffer.from("// fake app\n")), gitBlobSha(Buffer.from("<html>new</html>\n")));
     const r2 = await handleUpgradeCheck(
       new Request("http://x/api/upgrade/check"),
-      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), "c".repeat(40)) as unknown as typeof fetch }),
+      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), frontOnly) as unknown as typeof fetch }),
     );
     expect(((await body(r2)).data as Record<string, unknown>).updateAvailable).toBe(true);
+    // 只改 version.json（builtAt）→ 不提示更新
+    const versionOnly = remoteTree(gitBlobSha(Buffer.from("// fake app\n")), gitBlobSha(Buffer.from("<html/>\n")), "0".repeat(40));
+    const r3 = await handleUpgradeCheck(
+      new Request("http://x/api/upgrade/check"),
+      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), versionOnly) as unknown as typeof fetch }),
+    );
+    expect(((await body(r3)).data as Record<string, unknown>).updateAvailable).toBe(false);
     rmSync(home, { recursive: true, force: true });
   });
 

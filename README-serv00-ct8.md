@@ -82,7 +82,7 @@ bash restore.sh --yes              # 跳过交互确认
 - 已是最新 → 直接显示当前版本。
 - 升级超时或失败 → 弹窗给出回滚方法：把备份目录里的 `app.js`、`public`、`version.json` 拷回站点目录，删 `cronhub.db-wal` / `cronhub.db-shm` 后 `devil www restart <域名>`。
 
-热升级不碰 `config.json` 与 `cronhub.db`（oneclick 只换程序文件），也不需要进 SSH；接口只允许已登录管理员调用。版本来源是构建时写入的 `dist-node/version.json`（git commit + 构建时间），与 GitHub 上 serv00-ct8 分支最新 commit 比较。
+热升级不碰 `config.json` 与 `cronhub.db`（oneclick 只换程序文件），也不需要进 SSH；接口只允许已登录管理员调用。是否更新按整个 `dist-node/` 目录的内容哈希判断（远端用 GitHub 树 API 取整棵树、本地遍历站点目录，都按 `path blob-sha` 清单算组合哈希，`version.json` 每次构建都变、排除在外）；commit 只做展示，不参与判断。
 
 ## 数据备份（外部触发，不用主机 crontab）
 
@@ -117,3 +117,24 @@ jobs:
 - Passenger 下进程可能被空闲回收：调度在进程内秒级进行，保活走外部（另一台 Cronhub 的心跳监控或外部 uptime 服务每分钟访问 `GET /api/auth/me`，期望 401）——主机 crontab 可能被管理员清理，不要依赖；即使进程被回收，下个请求拉起后漏跑任务只补发一次
 - 换 deploy key 时须同步重建同名 `.pub` 文件（ssh 优先用 `.pub` 里的公钥）
 - 备份包含 `config.json`（加密密钥 + 管理员密码），请用私库并只授权 deploy key
+
+## 更新记录（serv00-ct8 分支）
+
+只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
+
+- 2026-12-07 19:28 — 热升级的更新判断改按整个 `dist-node/` 目录的内容哈希：远端用 GitHub 树 API 取整棵树、本地遍历站点目录，都按 `path blob-sha` 清单算组合哈希（`version.json` 排除在外）；只改前端时 app.js 不变也能报出更新，内容没变时快照推送产生的新 commit 不再误报。
+- 2026-12-07 19:15 `f65ab42` — 热升级的更新判断先从 commit 比较改按 `app.js` 内容哈希（后被整目录哈希取代）；前端升级后轮询改为调检查接口等无更新。
+- 2026-12-07 19:01 `80a9152` — 网站内热升级：管理员菜单「退出登录」上方加「检查更新」，点开自动检查，有新版一键升级（先备份当前版本再后台跑 oneclick 升级重启，失败可回滚）；只在 Node 版显示，CF 版无接口不显示。
+- 2026-12-07 18:43 `c2d93e5` — 备份恢复脚本 `restore.sh`：从备份仓库最新备份或本地 tar 包恢复，恢复前自动把当前数据打回滚包，覆盖后删 WAL、重启并验证计数与接口 401。
+- 2026-12-07 18:08 `3357c58` — 安装/升级/卸载脚本：`oneclick.sh` 支持 `install` / `upgrade` 参数，新增 `uninstall.sh`（删前打包校验 db+config、精确匹配域名）。
+- 2026-12-07 18:07 `a916c7c` — 同步 main 新功能到本分支：监控日历式调度 + 停用沉底 + 长链接截断（合并 main `49c31d5`，测试 60/60）；另补 `4eaa804` 清理合并后残留的旧版 hashed 前端文件。
+- 2026-12-05 06:06 `fa2e83d` — 备份章节补 `backup.yml` workflow 全文示例。
+- 2026-12-05 06:00 `4142940` — 分支文档去掉 CF 部署方法，主介绍 serv00/ct8。
+- 2026-12-05 05:57 `30b7445` — `README-serv00-ct8` 补数据备份（外部触发）章节。
+- 2026-12-05 05:54 `a801d80` — oneclick 自更新防护：先复制到 /tmp 再执行，防 bash 错读跳段。
+- 2026-12-05 05:47 `7c1f506` — `/api/backup` 外部触发备份端点，备份不再用主机 crontab。
+- 2026-12-05 05:43 `630a79d` — 保活改外部监控（另一台 Cronhub 心跳监控），不再用主机 crontab。
+- 2026-12-05 05:29 `00b15d9` — oneclick 运行时 `package.json` 改 CJS 最小版，sed 改临时文件重写兼容 FreeBSD。
+- 2026-12-05 05:25 `93cff6e` — Node 版进程内秒级精确调度（interval 默认），crontab 仅保活。
+- 2026-12-05 05:21 `24f0c08` — README/WRITEBACK 更新为 serv00-ct8 分支双运行时说明。
+- 2026-12-05 05:13 `6a3abaf` — serv00/ct8 Node 运行时适配上线：node:sqlite 垫片 + 一键部署 + 预构建产物，服务端代码零改动。

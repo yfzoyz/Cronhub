@@ -7008,7 +7008,9 @@ var import_node_crypto = require("node:crypto");
 var SHA_RE = /^[0-9a-f]{7,40}$/;
 var GITHUB_BRANCH = "serv00-ct8";
 var GITHUB_COMMITS_URL = `https://api.github.com/repos/yfzoyz/Cronhub/commits/${GITHUB_BRANCH}`;
-var GITHUB_APPJS_URL = `https://api.github.com/repos/yfzoyz/Cronhub/contents/dist-node/app.js?ref=${GITHUB_BRANCH}`;
+var GITHUB_TREES_URL = `https://api.github.com/repos/yfzoyz/Cronhub/git/trees/${GITHUB_BRANCH}?recursive=1`;
+var DIST_NODE_PREFIX = "dist-node/";
+var EXCLUDED_FROM_HASH = "dist-node/version.json";
 function isValidSha(s) {
   return SHA_RE.test(s);
 }
@@ -7018,17 +7020,49 @@ function gitBlobSha(content) {
   h.update(content);
   return h.digest("hex");
 }
-function readAppJsSha(appDir2) {
-  try {
-    return gitBlobSha((0, import_node_fs.readFileSync)((0, import_node_path2.join)(appDir2, "app.js")));
-  } catch {
-    return null;
-  }
+function combineDirHash(entries) {
+  const lines = [...entries].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map((e) => `${e.path} ${e.sha}`).join("\n");
+  return (0, import_node_crypto.createHash)("sha1").update(lines, "utf8").digest("hex");
 }
-function hasContentUpdate(localSha, remoteSha) {
-  if (!remoteSha || !isValidSha(remoteSha)) return false;
-  if (!localSha) return true;
-  return localSha !== remoteSha;
+function readLocalDirHash(appDir2) {
+  const entries = [];
+  const walk = (dir, rel) => {
+    let names;
+    try {
+      names = (0, import_node_fs.readdirSync)(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const full2 = (0, import_node_path2.join)(dir, name);
+      const relPath = rel ? `${rel}/${name}` : name;
+      let st;
+      try {
+        st = (0, import_node_fs.statSync)(full2);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        walk(full2, relPath);
+      } else if (st.isFile()) {
+        if (relPath !== "app.js" && !relPath.startsWith("public/")) continue;
+        const remotePath = `${DIST_NODE_PREFIX}${relPath}`;
+        if (remotePath === EXCLUDED_FROM_HASH) continue;
+        try {
+          entries.push({ path: remotePath, sha: gitBlobSha((0, import_node_fs.readFileSync)(full2)) });
+        } catch {
+        }
+      }
+    }
+  };
+  walk(appDir2, "");
+  if (entries.length === 0) return null;
+  return combineDirHash(entries);
+}
+function hasContentUpdate(localHash, remoteHash) {
+  if (!remoteHash || !isValidSha(remoteHash)) return false;
+  if (!localHash) return true;
+  return localHash !== remoteHash;
 }
 function readVersion(appDir2) {
   try {
@@ -7050,15 +7084,24 @@ async function fetchLatestCommit(fetchFn = fetch) {
   if (typeof data.sha !== "string" || !isValidSha(data.sha)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
   return data.sha;
 }
-async function fetchLatestAppJsSha(fetchFn = fetch) {
-  const res = await fetchFn(GITHUB_APPJS_URL, {
+async function fetchRemoteDirHash(fetchFn = fetch) {
+  const res = await fetchFn(GITHUB_TREES_URL, {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(1e4)
   });
   if (!res.ok) throw new Error(`GitHub API ${res.status}`);
   const data = await res.json();
-  if (typeof data.sha !== "string" || !isValidSha(data.sha)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
-  return data.sha;
+  if (!Array.isArray(data.tree)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
+  if (data.truncated === true) throw new Error("GitHub \u6811\u88AB\u622A\u65AD\uFF0C\u65E0\u6CD5\u6BD4\u8F83");
+  const entries = [];
+  for (const e of data.tree) {
+    if (e.type !== "blob" || typeof e.path !== "string" || typeof e.sha !== "string") continue;
+    if (!e.path.startsWith(DIST_NODE_PREFIX) || e.path === EXCLUDED_FROM_HASH) continue;
+    if (!isValidSha(e.sha)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
+    entries.push({ path: e.path, sha: e.sha });
+  }
+  if (entries.length === 0) throw new Error("GitHub \u6811\u91CC\u6CA1\u6709 dist-node \u6587\u4EF6");
+  return combineDirHash(entries);
 }
 var jsonOk = (data, status = 200) => Response.json({ ok: true, data }, { status });
 var jsonErr = (error, status) => Response.json({ ok: false, error }, { status });
@@ -7070,16 +7113,16 @@ async function handleUpgradeCheck(req, deps) {
   if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
   const current = readVersion(deps.appDir).commit;
   try {
-    const [latest, remoteSha] = await Promise.all([
+    const [latest, remoteHash] = await Promise.all([
       // 最新 commit 只做展示，取失败不影响更新判断
       fetchLatestCommit(deps.fetchFn).catch(() => ""),
-      fetchLatestAppJsSha(deps.fetchFn)
+      fetchRemoteDirHash(deps.fetchFn)
     ]);
     return jsonOk({
       supported: true,
       current,
       latest,
-      updateAvailable: hasContentUpdate(readAppJsSha(deps.appDir), remoteSha)
+      updateAvailable: hasContentUpdate(readLocalDirHash(deps.appDir), remoteHash)
     });
   } catch (e) {
     return jsonOk({
