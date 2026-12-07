@@ -123,6 +123,7 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
+- 2026-12-07 20:50 `7bb797b`（main） — 手动发版工作流同时放了一份到 main（只有这一个文件，CF 代码没动），Actions 网页可点：Actions → Release（手动）→ Run workflow，填 tag 即可；分支选 main 或 serv00-ct8 都行，发行版永远建在 serv00-ct8 上。注意：推 main 触发了一次 deploy.yml 的 CF 部署（代码没变，只是重部署一次）。
 - 2026-12-07 20:44 `d8565ca` — 新增手动发版工作流 `.github/workflows/release.yml`：仅 `workflow_dispatch`，只能手动触发；输入发行版号（vX.Y.Z）与发行说明（留空自动生成），在 `serv00-ct8` 分支头上创建 GitHub Release。Actions 网页只列默认分支的工作流，分支上的这个看不到，触发走 API（助手侧已加 `dispatch-workflow` 命令）。
 - 2026-12-07 20:28 `0a1ad6a` — 安装脚本只留全新安装与卸载，备份/升级/恢复移出脚本：`oneclick.sh` 删 `install`/`upgrade`/`auto` 模式与 `BACKUP_REPO` 配置（无参数即安装，站点已存在拒绝；不再生成管理员密码与 `~/cronhub_admin_password.txt`），`restore.sh` 删除；站内热升级改内置步骤（git 拉取分支 + 拷程序文件 + 重启，不再调 `oneclick.sh upgrade`）。新增首次访问设置（`/setup`：设置新密码，或填仓库拉取备份恢复；未设置前登录一律拒绝）与站内「备份与恢复」面板（定时备份改内置定时、每天只一次、手动不占名额；恢复列出仓库最近 10 次与本地 tar 包，恢复前打回滚包）。测试 103/103、类型检查通过；本地冒烟验证了设置→登录→备份状态全流程，桩模拟验证了安装/拒绝覆盖/卸载。旧「本机备份」任务（派发 GitHub workflow 那条）请在验证新定时备份跑通后自行停用/删除。
 - 2026-12-07 19:50 `7bf9b38` — 升级弹窗已是最新时直接显示发行版号（如 v1.0.0）而不是构建 commit；有更新时最新版本显示发行版 tag。
