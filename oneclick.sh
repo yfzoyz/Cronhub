@@ -90,6 +90,7 @@ fi
 # --- 3. 部署文件 + 配置 ---
 mkdir -p "$APPDIR/src"
 cp "$SRC/dist-node/app.js" "$APPDIR/app.js"
+cp "$SRC/dist-node/version.json" "$APPDIR/version.json" 2>/dev/null || echo "警告: 分支里没有 version.json（旧构建），热升级将显示当前版本 dev"
 rm -rf "$APPDIR/public"
 cp -r "$SRC/dist-node/public" "$APPDIR/public"
 cp "$SRC/src/schema.sql" "$APPDIR/src/schema.sql"
@@ -111,7 +112,7 @@ elif grep -q '"SCHEDULER_MODE": *"cron"' config.json; then
 fi
 chmod 600 config.json
 chmod -R a+rX public
-chmod 644 app.js package.json 2>/dev/null || true
+chmod 644 app.js package.json version.json 2>/dev/null || true
 
 devil www restart "$DOMAIN"
 sleep 4

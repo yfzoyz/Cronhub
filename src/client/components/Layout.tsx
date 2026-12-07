@@ -4,7 +4,7 @@ import { get, post } from "../api";
 import type { Stats } from "../types";
 import { Menu } from "../ui";
 import {
-  BellRing, ChevronDown, HeartPulse, KeyRound, LayoutDashboard, LogOut, Menu as MenuIcon, ScrollText, Timer, UserRound, Users, Webhook, X,
+  BellRing, ChevronDown, HeartPulse, KeyRound, LayoutDashboard, LogOut, Menu as MenuIcon, RefreshCw, ScrollText, Timer, UserRound, Users, Webhook, X,
   type LucideIcon,
 } from "../ui/icons";
 import { cx, focusRing } from "../ui/styles";
@@ -17,6 +17,7 @@ import ThemeToggle from "./ThemeToggle";
 const NotifyDialog = lazy(() => import("./NotifyDialog"));
 const PasswordDialog = lazy(() => import("./PasswordDialog"));
 const TokensDialog = lazy(() => import("./TokensDialog"));
+const UpgradeDialog = lazy(() => import("./UpgradeDialog"));
 
 type Link = {
   to: string; label: string; end: boolean; Icon: LucideIcon;
@@ -72,7 +73,28 @@ export default function Layout() {
   const [pwOpen, setPwOpen] = useState(false);
   const [notifyOpen, setNotifyOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  // 热升级入口只在 Node 版显示：CF 版没有 /api/upgrade/check（404），
+  // 这里用原生 fetch 探测——不用 api.ts 的 get，404/401 时它会抛错或跳登录页。
+  const [upgradeSupported, setUpgradeSupported] = useState(false);
   const drawerRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/upgrade/check", { signal: AbortSignal.timeout(5_000) });
+        if (!res.ok) return;
+        const j = (await res.json().catch(() => null)) as { ok?: boolean; data?: { supported?: boolean } } | null;
+        if (alive && j?.ok && j.data?.supported) setUpgradeSupported(true);
+      } catch {
+        /* 无此接口或网络异常：不显示入口 */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // 路由切换就重新拉计数。alive 标记有两个作用：快速连切路由时先发后到的旧响应
   // 不会覆盖新响应（否则删掉一个任务再切页，徽章会退回删除前的值），
@@ -143,6 +165,9 @@ export default function Layout() {
           { label: "通知设置", icon: <BellRing className="size-3.5" />, onSelect: () => setNotifyOpen(true) },
           { label: "API 令牌", icon: <Webhook className="size-3.5" />, onSelect: () => setTokensOpen(true) },
           { label: "修改密码", icon: <KeyRound className="size-3.5" />, onSelect: () => setPwOpen(true) },
+          ...(upgradeSupported
+            ? [{ label: "检查更新", icon: <RefreshCw className="size-3.5" />, onSelect: () => setUpgradeOpen(true) }]
+            : []),
           { label: "退出登录", icon: <LogOut className="size-3.5" />, onSelect: () => void logout(), tone: "danger", separator: true },
         ]}
       />
@@ -215,6 +240,11 @@ export default function Layout() {
       <ErrorBoundary fallback={null}>
         <Suspense fallback={null}>
           {tokensOpen && <TokensDialog open onClose={() => setTokensOpen(false)} />}
+        </Suspense>
+      </ErrorBoundary>
+      <ErrorBoundary fallback={null}>
+        <Suspense fallback={null}>
+          {upgradeOpen && <UpgradeDialog open onClose={() => setUpgradeOpen(false)} />}
         </Suspense>
       </ErrorBoundary>
     </div>

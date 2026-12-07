@@ -74,6 +74,16 @@ bash restore.sh --yes              # 跳过交互确认
 - 恢复会覆盖当前 `config.json`：备份里的 `BACKUP_TOKEN` 与密钥会还原为备份时的值（备份后轮换过令牌时注意）；管理员密码以恢复后的数据库为准（备份时的密码）
 - 恢复目标站点必须已存在（先用 `oneclick.sh install` 建好同名站点）；恢复前当前数据会自动打回滚包，确认无误后再删
 
+### 网站内热升级（仅 Node 版）
+
+右上角管理员菜单 → 「退出登录」上面有一项「检查更新」（CF 版没有这个接口，菜单里不显示）。点开即自动检查：
+
+- 有新版本 → 点「立即升级」，服务端先把当前站点目录备份到 `~/cronhub-upgrade-backup/<时间戳>/`，再后台跑 `oneclick.sh upgrade` 并重启站点；页面每 3 秒轮询版本，最多等 120 秒，成功后显示新版本号。
+- 已是最新 → 直接显示当前版本。
+- 升级超时或失败 → 弹窗给出回滚方法：把备份目录里的 `app.js`、`public`、`version.json` 拷回站点目录，删 `cronhub.db-wal` / `cronhub.db-shm` 后 `devil www restart <域名>`。
+
+热升级不碰 `config.json` 与 `cronhub.db`（oneclick 只换程序文件），也不需要进 SSH；接口只允许已登录管理员调用。版本来源是构建时写入的 `dist-node/version.json`（git commit + 构建时间），与 GitHub 上 serv00-ct8 分支最新 commit 比较。
+
 ## 数据备份（外部触发，不用主机 crontab）
 
 `BACKUP_REPO=git@github.com:OWNER/REPO.git bash oneclick.sh` 会生成 deploy key（公钥打印出来，加到备份私库 Settings → Deploy keys 并勾选 Allow write access）、`~/backup.sh` 与 `BACKUP_TOKEN`（写入 `config.json` 并打印）。备份触发：在备份仓库建 GitHub Actions 定时 workflow（或任何外部 cron 服务）每日执行：

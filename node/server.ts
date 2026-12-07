@@ -11,11 +11,15 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
+import { basename, dirname } from "node:path";
 import { serve } from "@hono/node-server";
 import worker from "../src/worker";
+import { verifySessionToken } from "../src/server/crypto";
+import { getAuthState } from "../src/server/settings";
 import { D1Shim } from "./d1shim";
 import { makeAssets } from "./assets";
 import { makeRateLimiter } from "./ratelimit";
+import { handleUpgradeApply, handleUpgradeCheck, handleVersion, readVersion } from "./upgrade";
 
 const here =
   typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
@@ -89,15 +93,52 @@ const handleBackup = (req: Request): Promise<Response> => {
 };
 
 const port = Number(process.env.PORT ?? 3000);
+
+// ---- 热升级（仅 Node 版，见 node/upgrade.ts）----
+// 站点目录：生产上 app.js 与 version.json 同在站点根；源码直跑时用 dist-node/
+const appDir = existsSync(join(here, "version.json"))
+  ? here
+  : existsSync(join(root, "dist-node", "version.json"))
+    ? join(root, "dist-node")
+    : here;
+// 域名从站点路径 ~/domains/<域名>/public_nodejs 推导，传给 oneclick.sh
+//（不能靠 oneclick 默认的 $USER.ct8.pl，新站域名是 ct8.cronjob.loc.cc）
+const upgradeDomain = process.env.DOMAIN || basename(dirname(appDir));
+const homeDir = process.env.HOME || root;
+
+// 管理员会话校验（复用 Workers 版同一套会话 Cookie + epoch，与 requireAuth 一致）
+const isAdmin = async (req: Request): Promise<boolean> => {
+  const cookie = req.headers.get("cookie") || "";
+  let token = "";
+  for (const part of cookie.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === "session") token = rest.join("=");
+  }
+  if (!token) return false;
+  const { epoch } = await getAuthState(env as never);
+  return verifySessionToken(token, env.TOKEN_ENC_KEY, epoch);
+};
+const upgradeDeps = {
+  appDir,
+  home: homeDir,
+  domain: upgradeDomain,
+  isAdmin,
+  checkpoint: () => db.execSync("PRAGMA wal_checkpoint(TRUNCATE)"),
+};
+
 serve(
   {
     fetch: (req: Request) => {
-      if (new URL(req.url).pathname === "/api/backup") return handleBackup(req);
+      const p = new URL(req.url).pathname;
+      if (p === "/api/backup") return handleBackup(req);
+      if (p === "/api/version") return handleVersion(req, upgradeDeps);
+      if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
+      if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
       return worker.fetch(req, env as never, ctx as never);
     },
     port,
   },
-  (info) => console.log(`cronhub-node listening on :${info.port} (db=${dbPath})`),
+  (info) => console.log(`cronhub-node listening on :${info.port} (db=${dbPath}) version=${readVersion(appDir).commit}`),
 );
 
 if ((cfg("SCHEDULER_MODE") || "interval") === "interval") {

@@ -1,11 +1,12 @@
 "use strict";
 
 // node/server.ts
-var import_node_fs = require("node:fs");
-var import_node_path2 = require("node:path");
+var import_node_fs2 = require("node:fs");
+var import_node_path3 = require("node:path");
 var import_node_url = require("node:url");
-var import_node_child_process = require("node:child_process");
+var import_node_child_process2 = require("node:child_process");
 var import_node_crypto = require("node:crypto");
+var import_node_path4 = require("node:path");
 
 // node_modules/@hono/node-server/dist/constants-BLSFu_RU.mjs
 var X_ALREADY_SENT = "x-hono-already-sent";
@@ -6999,22 +7000,120 @@ function makeRateLimiter(limit = 5, windowMs = 6e4) {
   };
 }
 
+// node/upgrade.ts
+var import_node_fs = require("node:fs");
+var import_node_path2 = require("node:path");
+var import_node_child_process = require("node:child_process");
+var SHA_RE = /^[0-9a-f]{7,40}$/;
+var GITHUB_BRANCH = "serv00-ct8";
+var GITHUB_COMMITS_URL = `https://api.github.com/repos/yfzoyz/Cronhub/commits/${GITHUB_BRANCH}`;
+function isValidSha(s) {
+  return SHA_RE.test(s);
+}
+function hasUpdate(current, latest) {
+  if (!latest || !isValidSha(latest)) return false;
+  if (!current) return true;
+  return current !== latest;
+}
+function readVersion(appDir2) {
+  try {
+    const raw2 = JSON.parse((0, import_node_fs.readFileSync)((0, import_node_path2.join)(appDir2, "version.json"), "utf8"));
+    const commit = typeof raw2.commit === "string" && isValidSha(raw2.commit) ? raw2.commit : "dev";
+    const builtAt = typeof raw2.builtAt === "string" ? raw2.builtAt : null;
+    return { commit, builtAt };
+  } catch {
+    return { commit: "dev", builtAt: null };
+  }
+}
+async function fetchLatestCommit(fetchFn = fetch) {
+  const res = await fetchFn(GITHUB_COMMITS_URL, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
+    signal: AbortSignal.timeout(1e4)
+  });
+  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  const data = await res.json();
+  if (typeof data.sha !== "string" || !isValidSha(data.sha)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
+  return data.sha;
+}
+var jsonOk = (data, status = 200) => Response.json({ ok: true, data }, { status });
+var jsonErr = (error, status) => Response.json({ ok: false, error }, { status });
+async function handleVersion(req, deps) {
+  if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
+  return jsonOk(readVersion(deps.appDir));
+}
+async function handleUpgradeCheck(req, deps) {
+  if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
+  const current = readVersion(deps.appDir).commit;
+  try {
+    const latest = await fetchLatestCommit(deps.fetchFn);
+    return jsonOk({
+      supported: true,
+      current,
+      latest,
+      updateAvailable: hasUpdate(current, latest)
+    });
+  } catch (e) {
+    return jsonOk({
+      supported: true,
+      error: `\u68C0\u67E5\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u7F51\u7EDC\u5F02\u5E38"}`
+    });
+  }
+}
+var upgradeRunning = false;
+async function handleUpgradeApply(req, deps) {
+  if (upgradeRunning) return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
+  if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
+  if (upgradeRunning) return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
+  upgradeRunning = true;
+  try {
+    deps.checkpoint?.();
+    const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:]/g, "").replace("T", "-").split(".")[0];
+    const backupDir = (0, import_node_path2.join)(deps.home, "cronhub-upgrade-backup", ts);
+    if (backupDir === deps.appDir || backupDir.startsWith(`${deps.appDir}/`)) {
+      throw new Error("\u5907\u4EFD\u76EE\u5F55\u4E0D\u80FD\u5728\u7AD9\u70B9\u76EE\u5F55\u5185");
+    }
+    (0, import_node_fs.mkdirSync)(backupDir, { recursive: true });
+    (0, import_node_fs.cpSync)(deps.appDir, backupDir, { recursive: true });
+    const logPath = (0, import_node_path2.join)(backupDir, "upgrade.log");
+    const script = deps.oneclickPath ?? (0, import_node_path2.join)(deps.home, "cronhub-src", "oneclick.sh");
+    const srcDir = (0, import_node_path2.join)(deps.home, "cronhub-src");
+    const cmd = (0, import_node_fs.existsSync)(script) ? `bash "${script}" upgrade` : `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}" && bash "${srcDir}/oneclick.sh" upgrade`;
+    const logFd = (0, import_node_fs.openSync)(logPath, "a");
+    const child = (0, import_node_child_process.spawn)("bash", ["-c", cmd], {
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+      env: { ...process.env, DOMAIN: deps.domain, HOME: deps.home }
+    });
+    child.on("exit", () => {
+      upgradeRunning = false;
+    });
+    child.on("error", () => {
+      upgradeRunning = false;
+    });
+    child.unref();
+    return jsonOk({ upgrading: true, backupDir, current: readVersion(deps.appDir).commit });
+  } catch (e) {
+    upgradeRunning = false;
+    return jsonErr(`\u5347\u7EA7\u542F\u52A8\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
+  }
+}
+
 // node/server.ts
 var import_meta = {};
-var here = typeof __dirname !== "undefined" ? __dirname : (0, import_node_path2.dirname)((0, import_node_url.fileURLToPath)(import_meta.url));
-var root = (0, import_node_fs.existsSync)((0, import_node_path2.join)(here, "public")) ? here : (0, import_node_path2.join)(here, "..");
+var here = typeof __dirname !== "undefined" ? __dirname : (0, import_node_path4.dirname)((0, import_node_url.fileURLToPath)(import_meta.url));
+var root = (0, import_node_fs2.existsSync)((0, import_node_path3.join)(here, "public")) ? here : (0, import_node_path3.join)(here, "..");
 var fileCfg = {};
 try {
-  fileCfg = JSON.parse((0, import_node_fs.readFileSync)((0, import_node_path2.join)(root, "config.json"), "utf8"));
+  fileCfg = JSON.parse((0, import_node_fs2.readFileSync)((0, import_node_path3.join)(root, "config.json"), "utf8"));
 } catch {
 }
 var cfg = (k) => process.env[k] ?? fileCfg[k] ?? "";
-var dbPath = cfg("DB_PATH") || (0, import_node_path2.join)(root, "cronhub.db");
+var dbPath = cfg("DB_PATH") || (0, import_node_path3.join)(root, "cronhub.db");
 var db = new D1Shim(dbPath);
-db.execSync((0, import_node_fs.readFileSync)((0, import_node_path2.join)(root, "src/schema.sql"), "utf8"));
+db.execSync((0, import_node_fs2.readFileSync)((0, import_node_path3.join)(root, "src/schema.sql"), "utf8"));
 var env = {
   DB: db,
-  ASSETS: makeAssets((0, import_node_path2.join)(root, "public")),
+  ASSETS: makeAssets((0, import_node_path3.join)(root, "public")),
   RATE_LIMITER: makeRateLimiter(),
   ADMIN_PASSWORD: cfg("ADMIN_PASSWORD"),
   TOKEN_ENC_KEY: cfg("TOKEN_ENC_KEY")
@@ -7031,7 +7130,7 @@ var ctx = {
   }
 };
 var backupToken = cfg("BACKUP_TOKEN");
-var backupScript = cfg("BACKUP_SCRIPT") || (0, import_node_path2.join)(process.env.HOME || root, "backup.sh");
+var backupScript = cfg("BACKUP_SCRIPT") || (0, import_node_path3.join)(process.env.HOME || root, "backup.sh");
 var backupRunning = false;
 var tokenOk = (req) => {
   if (!backupToken) return false;
@@ -7049,7 +7148,7 @@ var handleBackup = (req) => {
     return Promise.resolve(Response.json({ ok: false, error: "backup already running" }, { status: 409 }));
   backupRunning = true;
   return new Promise((resolve) => {
-    (0, import_node_child_process.execFile)("bash", [backupScript], { timeout: 18e4, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+    (0, import_node_child_process2.execFile)("bash", [backupScript], { timeout: 18e4, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
       backupRunning = false;
       const out = `${stdout}
 ${stderr}`.trim().slice(-2e3);
@@ -7059,15 +7158,40 @@ ${stderr}`.trim().slice(-2e3);
   });
 };
 var port = Number(process.env.PORT ?? 3e3);
+var appDir = (0, import_node_fs2.existsSync)((0, import_node_path3.join)(here, "version.json")) ? here : (0, import_node_fs2.existsSync)((0, import_node_path3.join)(root, "dist-node", "version.json")) ? (0, import_node_path3.join)(root, "dist-node") : here;
+var upgradeDomain = process.env.DOMAIN || (0, import_node_path4.basename)((0, import_node_path4.dirname)(appDir));
+var homeDir = process.env.HOME || root;
+var isAdmin = async (req) => {
+  const cookie = req.headers.get("cookie") || "";
+  let token = "";
+  for (const part of cookie.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === "session") token = rest.join("=");
+  }
+  if (!token) return false;
+  const { epoch } = await getAuthState(env);
+  return verifySessionToken(token, env.TOKEN_ENC_KEY, epoch);
+};
+var upgradeDeps = {
+  appDir,
+  home: homeDir,
+  domain: upgradeDomain,
+  isAdmin,
+  checkpoint: () => db.execSync("PRAGMA wal_checkpoint(TRUNCATE)")
+};
 serve(
   {
     fetch: (req) => {
-      if (new URL(req.url).pathname === "/api/backup") return handleBackup(req);
+      const p = new URL(req.url).pathname;
+      if (p === "/api/backup") return handleBackup(req);
+      if (p === "/api/version") return handleVersion(req, upgradeDeps);
+      if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
+      if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
       return worker_default.fetch(req, env, ctx);
     },
     port
   },
-  (info) => console.log(`cronhub-node listening on :${info.port} (db=${dbPath})`)
+  (info) => console.log(`cronhub-node listening on :${info.port} (db=${dbPath}) version=${readVersion(appDir).commit}`)
 );
 if ((cfg("SCHEDULER_MODE") || "interval") === "interval") {
   const nextDue = async () => {
