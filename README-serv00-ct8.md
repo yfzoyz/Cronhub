@@ -33,7 +33,7 @@ bash oneclick.sh
 
 脚本会：选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）→ 建/改 Node.js 类型站点（Passenger）→ 拉分支预构建文件部署 → 生成 `config.json`（`SCHEDULER_MODE=interval`）与管理员密码（`~/cronhub_admin_password.txt`）→ 静态文件 a+rX → 重启冒烟 → 清理旧 trigger/保活 crontab（保活改外部监控，旧 cron 模式 config 会自动迁移）。幂等可重跑。
 
-## 安装 / 升级 / 卸载
+## 安装 / 升级 / 卸载 / 恢复
 
 安装与升级都用 `oneclick.sh`（不覆盖已有 `config.json`）：
 
@@ -55,10 +55,24 @@ bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clon
 
 卸载流程：核对 `devil www list` 确有该站点（精确匹配，域名不存在时直接退出、什么也不删）→ 打包 `~/domains/<域名>`（含 `cronhub.db`、`config.json`）为 `~/<域名>-backup-<时间戳>.tar.gz` 并校验包内容 → `devil www del <域名>` → 再核对站点已不在列表中。默认保留 `~/backup.sh`、备份仓库 clone、deploy key 与 `~/cronhub_admin_password.txt`，只在 `--remove-backup` 时删除；`~/cronhub-src`（分支源码）不受影响，可手动删除。
 
+恢复用 `restore.sh`（默认域名 `ct8.cronjob.loc.cc`，可用 `DOMAIN=` 指定；只恢复到已存在的站点）：
+
+```bash
+bash restore.sh                    # 从备份仓库 clone（~/cronhub-backup-repo）恢复最新备份
+bash restore.sh --from-tar ~/ct8.cronjob.loc.cc-backup-20261207-120000.tar.gz
+                                   # 从 uninstall 打的本地 tar 包恢复
+DOMAIN=xxx.ct8.pl bash restore.sh  # 恢复到指定域名站点
+bash restore.sh --yes              # 跳过交互确认
+```
+
+恢复流程：展示备份来源（仓库最新提交或包内文件清单）→ 交互确认（输入域名确认）→ 把当前站点的 `cronhub.db` + `config.json` 打包为 `~/cronhub-pre-restore-<时间戳>.tar.gz`（可回滚）→ 对当前库 WAL checkpoint → 覆盖 db 与 config（`config.json` 权限 600）→ 删 `-wal`/`-shm` → `devil www restart` → 验证（jobs/monitors 计数 + `GET /api/auth/me` 期望 401）。
+
 注意事项：
-- 卸载前确认 `DOMAIN=` 与实际安装域名一致；卸载后如需恢复，新建同名站点后把 tar 包里的 `cronhub.db` + `config.json` 放回站点目录并重启，或用备份私库里的文件恢复
+- 卸载前确认 `DOMAIN=` 与实际安装域名一致；卸载后如需恢复，新建同名站点后用 `restore.sh --from-tar` 恢复，或用备份私库恢复
 - `install` / `upgrade` 参数可与 `DOMAIN=`、`BACKUP_REPO=` 环境变量组合使用
 - 卸载只删 DevilWEB 站点，不动 Cloudflare DNS 记录与小黄云设置；如不再使用，DNS 记录需另行删除
+- 恢复会覆盖当前 `config.json`：备份里的 `BACKUP_TOKEN` 与密钥会还原为备份时的值（备份后轮换过令牌时注意）；管理员密码以恢复后的数据库为准（备份时的密码）
+- 恢复目标站点必须已存在（先用 `oneclick.sh install` 建好同名站点）；恢复前当前数据会自动打回滚包，确认无误后再删
 
 ## 数据备份（外部触发，不用主机 crontab）
 
@@ -68,7 +82,7 @@ bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clon
 curl -fsS -X POST -H "Authorization: Bearer $BACKUP_TOKEN" https://<域名>/api/backup
 ```
 
-`BACKUP_TOKEN` 存为仓库 Actions secret。手动验证同上；无令牌/错令牌返回 401，未配置令牌时端点 404。恢复：把私库里的 `cronhub.db` + `config.json` 放回站点目录重启即可。
+`BACKUP_TOKEN` 存为仓库 Actions secret。手动验证同上；无令牌/错令牌返回 401，未配置令牌时端点 404。恢复：用 `restore.sh`（从备份仓库或本地 tar 包恢复，自动打回滚包并验证），见上节。
 
 备份仓库的 workflow 示例（`.github/workflows/backup.yml`，每日 02:30 UTC ≈ 03:30 CET 触发）：
 
