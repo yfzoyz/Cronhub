@@ -10,6 +10,7 @@ import {
   buildUpgradeCommand,
   combineDirHash,
   fetchLatestRelease,
+  fetchReleaseTags,
   fetchRemoteDirHash,
   findLatestProgressFile,
   gitBlobSha,
@@ -22,6 +23,7 @@ import {
   readLocalDirHash,
   readUpgradeProgress,
   readVersion,
+  resolveCurrentDisplayVersion,
   UPGRADE_PROGRESS_STALE_MS,
   UPGRADE_STEPS,
   writeProgressFile,
@@ -326,6 +328,89 @@ describe("handleVersion / handleUpgradeCheck", () => {
     const d = (await body(r)).data as Record<string, unknown>;
     expect(d.supported).toBe(true);
     expect(typeof d.error).toBe("string");
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("resolveCurrentDisplayVersion（当前版本显示发行版号）", () => {
+  const treeFor = (appJs: string, index: string) => ({
+    tree: [
+      { path: "dist-node/app.js", sha: appJs, type: "blob" },
+      { path: "dist-node/public/index.html", sha: index, type: "blob" },
+      { path: "dist-node/version.json", sha: "f".repeat(40), type: "blob" },
+    ],
+    truncated: false,
+  });
+  // 本地内容 = v1.0.1 的树；最新发行版是 v1.0.2（前端改过，内容不同）
+  const localAppJs = gitBlobSha(Buffer.from("// fake app\n"));
+  const localIndex = gitBlobSha(Buffer.from("<html/>\n"));
+  const v101Tree = treeFor(localAppJs, localIndex);
+  const v102Tree = treeFor(localAppJs, gitBlobSha(Buffer.from("<html>new</html>\n")));
+  const localHash = combineDirHash([
+    { path: "dist-node/app.js", sha: localAppJs },
+    { path: "dist-node/public/index.html", sha: localIndex },
+  ]);
+  const stub = (trees: Record<string, unknown>) =>
+    vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.includes("releases/latest")) return new Response(JSON.stringify({ tag_name: "v1.0.2" }), { status: 200 });
+      if (u.includes("/releases?")) {
+        return new Response(JSON.stringify([{ tag_name: "v1.0.2" }, { tag_name: "v1.0.1" }, { tag_name: "v1.0.0" }]), { status: 200 });
+      }
+      const m = u.match(/git\/trees\/([^?]+)/);
+      const tree = m ? trees[decodeURIComponent(m[1])] : undefined;
+      if (!tree) return new Response("nope", { status: 404 });
+      return new Response(JSON.stringify(tree), { status: 200 });
+    });
+
+  it("本地与旧发行版一致时显示旧发行版号", async () => {
+    const f = stub({ "v1.0.2": v102Tree, "v1.0.1": v101Tree });
+    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", f as unknown as typeof fetch)).resolves.toBe("v1.0.1");
+  });
+
+  it("本地与最新发行版一致时显示最新发行版号", async () => {
+    const f = stub({ "v1.0.2": v101Tree, "v1.0.1": v101Tree });
+    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", f as unknown as typeof fetch)).resolves.toBe("v1.0.2");
+  });
+
+  it("本地与任何发行版都不一致时回退到构建 commit", async () => {
+    const f = stub({ "v1.0.2": v102Tree, "v1.0.1": v102Tree });
+    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", f as unknown as typeof fetch)).resolves.toBe("13ffdd8");
+  });
+
+  it("本地算不出哈希 / 列表取不到 / 某发行版树失败时都不抛错，回退显示", async () => {
+    await expect(resolveCurrentDisplayVersion(null, "13ffdd8", stub({}) as unknown as typeof fetch)).resolves.toBe("13ffdd8");
+    const listFail = vi.fn(async (url: string) => {
+      if (String(url).includes("/releases?")) return new Response("nope", { status: 500 });
+      return new Response(JSON.stringify(v101Tree), { status: 200 });
+    });
+    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", listFail as unknown as typeof fetch)).resolves.toBe("13ffdd8");
+    // v1.0.2 的树 500，跳过后在 v1.0.1 匹配上
+    const treeFail = vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.includes("/releases?")) {
+        return new Response(JSON.stringify([{ tag_name: "v1.0.2" }, { tag_name: "v1.0.1" }]), { status: 200 });
+      }
+      if (u.includes("git/trees/v1.0.2")) return new Response("nope", { status: 500 });
+      return new Response(JSON.stringify(v101Tree), { status: 200 });
+    });
+    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", treeFail as unknown as typeof fetch)).resolves.toBe("v1.0.1");
+  });
+
+  it("fetchReleaseTags：解析发行版列表，404 返回空数组", async () => {
+    const f = stub({});
+    await expect(fetchReleaseTags(f as unknown as typeof fetch)).resolves.toEqual(["v1.0.2", "v1.0.1", "v1.0.0"]);
+    const notFound = vi.fn(async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 }));
+    await expect(fetchReleaseTags(notFound as unknown as typeof fetch)).resolves.toEqual([]);
+  });
+
+  it("check：有更新时 current 显示已装的发行版号，latest 显示最新发行版", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home, "a".repeat(40));
+    const f = stub({ "v1.0.2": v102Tree, "v1.0.1": v101Tree });
+    const r = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), makeDeps(home, appDir, { fetchFn: f as unknown as typeof fetch }));
+    const d = (await body(r)).data as Record<string, unknown>;
+    expect(d).toMatchObject({ current: "v1.0.1", latest: "v1.0.2", updateAvailable: true });
     rmSync(home, { recursive: true, force: true });
   });
 });

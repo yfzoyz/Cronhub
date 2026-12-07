@@ -7045,6 +7045,8 @@ var import_node_crypto = require("node:crypto");
 var SHA_RE = /^[0-9a-f]{7,40}$/;
 var GITHUB_BRANCH = "serv00-ct8";
 var GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
+var GITHUB_RELEASES_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases?per_page=20";
+var MAX_RELEASES_TO_MATCH = 10;
 var treesUrl = (ref) => `https://api.github.com/repos/yfzoyz/Cronhub/git/trees/${encodeURIComponent(ref)}?recursive=1`;
 var DIST_NODE_PREFIX = "dist-node/";
 var EXCLUDED_FROM_HASH = "dist-node/version.json";
@@ -7191,6 +7193,36 @@ function readVersion(appDir2) {
     return { commit: "dev", builtAt: null };
   }
 }
+async function fetchReleaseTags(fetchFn = fetch) {
+  const res = await fetchFn(GITHUB_RELEASES_URL, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
+    signal: AbortSignal.timeout(1e4)
+  });
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  const data = await res.json();
+  if (!Array.isArray(data)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
+  const tags = [];
+  for (const e of data) {
+    if (typeof e.tag_name === "string" && e.tag_name) tags.push(e.tag_name);
+  }
+  return tags.slice(0, MAX_RELEASES_TO_MATCH);
+}
+async function resolveCurrentDisplayVersion(localHash, fallback, fetchFn = fetch) {
+  if (!localHash) return fallback;
+  try {
+    const tags = await fetchReleaseTags(fetchFn);
+    for (const tag of tags) {
+      try {
+        if (await fetchRemoteDirHash(fetchFn, tag) === localHash) return tag;
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+  }
+  return fallback;
+}
 async function fetchLatestRelease(fetchFn = fetch) {
   const res = await fetchFn(GITHUB_RELEASES_LATEST_URL, {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
@@ -7229,24 +7261,26 @@ async function handleVersion(req, deps) {
 }
 async function handleUpgradeCheck(req, deps) {
   if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
-  const current = readVersion(deps.appDir).commit;
+  const versionCommit = readVersion(deps.appDir).commit;
+  const localHash = readLocalDirHash(deps.appDir);
   try {
     const release = await fetchLatestRelease(deps.fetchFn);
     if (!release) {
       return jsonOk({
         supported: true,
-        current,
+        current: versionCommit,
         latest: "",
         updateAvailable: false,
         note: "\u6682\u65E0\u53D1\u884C\u7248"
       });
     }
     const remoteHash = await fetchRemoteDirHash(deps.fetchFn, release.tag);
+    const current = await resolveCurrentDisplayVersion(localHash, versionCommit, deps.fetchFn);
     return jsonOk({
       supported: true,
       current,
       latest: release.tag,
-      updateAvailable: hasContentUpdate(readLocalDirHash(deps.appDir), remoteHash)
+      updateAvailable: hasContentUpdate(localHash, remoteHash)
     });
   } catch (e) {
     return jsonOk({

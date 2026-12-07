@@ -26,6 +26,10 @@ export type CheckResult =
 const SHA_RE = /^[0-9a-f]{7,40}$/;
 export const GITHUB_BRANCH = "serv00-ct8";
 export const GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
+/** 发行版列表（最新在前），用来把本地内容哈希反查成发行版号。 */
+export const GITHUB_RELEASES_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases?per_page=20";
+/** 反查时最多比对的发行版数（够用了，列表很短）。 */
+export const MAX_RELEASES_TO_MATCH = 10;
 /** git/trees API 地址（ref 可以是分支名或发行版 tag）。 */
 export const treesUrl = (ref: string): string =>
   `https://api.github.com/repos/yfzoyz/Cronhub/git/trees/${encodeURIComponent(ref)}?recursive=1`;
@@ -241,6 +245,48 @@ export function readVersion(appDir: string): VersionInfo {
   }
 }
 
+/** 取发行版列表的 tag（最新在前）；列表取不到时返回空数组（调用方回退显示）。 */
+export async function fetchReleaseTags(fetchFn: typeof fetch = fetch): Promise<string[]> {
+  const res = await fetchFn(GITHUB_RELEASES_URL, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  const data = (await res.json()) as unknown;
+  if (!Array.isArray(data)) throw new Error("GitHub 返回异常");
+  const tags: string[] = [];
+  for (const e of data as Array<{ tag_name?: unknown }>) {
+    if (typeof e.tag_name === "string" && e.tag_name) tags.push(e.tag_name);
+  }
+  return tags.slice(0, MAX_RELEASES_TO_MATCH);
+}
+
+/** 把本地内容哈希反查成发行版号：逐个发行版算 dist-node 哈希，第一个
+ * 与本地相同的 tag 就是当前版本（如 v1.0.1）；都对不上（本地比所有发行版
+ * 都新，或列表取不到）时回退到 version.json 的构建 commit。升级判定本身
+ * 不走这里，只改“当前版本”的显示，失败时绝不让整个检查报错。 */
+export async function resolveCurrentDisplayVersion(
+  localHash: string | null,
+  fallback: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  if (!localHash) return fallback;
+  try {
+    const tags = await fetchReleaseTags(fetchFn);
+    for (const tag of tags) {
+      try {
+        if ((await fetchRemoteDirHash(fetchFn, tag)) === localHash) return tag;
+      } catch {
+        continue; // 某个发行版的树取不到就跳过，不拖垮整个检查
+      }
+    }
+  } catch {
+    // 列表取不到就回退显示，不报错
+  }
+  return fallback;
+}
+
 /** 取最新发行版的 tag；仓库还没有任何发行版时返回 null（404 不是错误）。
  * 只有正式发布的版本才算更新，小修小改的推送不触发。 */
 export async function fetchLatestRelease(fetchFn: typeof fetch = fetch): Promise<{ tag: string } | null> {
@@ -309,25 +355,29 @@ export async function handleVersion(req: Request, deps: UpgradeDeps): Promise<Re
 
 export async function handleUpgradeCheck(req: Request, deps: UpgradeDeps): Promise<Response> {
   if (!(await deps.isAdmin(req))) return jsonErr("未登录", 401);
-  const current = readVersion(deps.appDir).commit;
+  const versionCommit = readVersion(deps.appDir).commit;
+  const localHash = readLocalDirHash(deps.appDir);
   try {
     const release = await fetchLatestRelease(deps.fetchFn);
     if (!release) {
       // 还没有任何发行版：不算有更新，也不算错误，前端显示提示即可
       return jsonOk({
         supported: true,
-        current,
+        current: versionCommit,
         latest: "",
         updateAvailable: false,
         note: "暂无发行版",
       } satisfies CheckResult);
     }
     const remoteHash = await fetchRemoteDirHash(deps.fetchFn, release.tag);
+    // “当前版本”显示：本地内容与某个发行版一致时显示该发行版号（如 v1.0.1），
+    // 对不上时才回退到 version.json 的构建 commit；升级判定仍只看哈希
+    const current = await resolveCurrentDisplayVersion(localHash, versionCommit, deps.fetchFn);
     return jsonOk({
       supported: true,
       current,
       latest: release.tag,
-      updateAvailable: hasContentUpdate(readLocalDirHash(deps.appDir), remoteHash),
+      updateAvailable: hasContentUpdate(localHash, remoteHash),
     } satisfies CheckResult);
   } catch (e) {
     // GitHub 不可达时不 500：前端据此显示“检查失败”，菜单入口本身仍有效
