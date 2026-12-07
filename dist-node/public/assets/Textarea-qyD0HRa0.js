@@ -1,0 +1,1 @@
+import{j as e,b as o,J as t,M as x}from"./index-DMvUHEdM.js";function n({invalid:r,className:a,...s}){return e.jsx("textarea",{"aria-invalid":r||void 0,className:o(x,"resize-y",r&&t,a),...s})}export{n as T};

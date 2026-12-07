@@ -6609,7 +6609,7 @@ var MIGRATIONS = [
   {
     // 覆盖旧方案 1+2 两条迁移的合并版（发布前收敛为一条，避免无意义的版本分层）。
     // 若本地开发库在会话期间应用过中间版本（schema_migrations 里有旧 id 记录），
-    // 直接重置本地库（删 .wrangler/state 后 npm run db:local），不要为此追加新迁移。
+    // 直接重置本地库（删 ./cronhub.db 后重跑），不要为此追加新迁移。
     id: 1,
     name: "notify-fail-streak-timezone-channels",
     statements: [

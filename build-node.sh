@@ -4,11 +4,10 @@
 set -e
 cd "$(dirname "$0")"
 
-npm run build   # vite build -> dist/client（同时产出 Workers 版 dist/cronjob，忽略）
+npm run build   # vite build -> dist/client（客户端产物）
 npx esbuild node/server.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist-node/app.js
 rm -rf dist-node/public
 cp -r dist/client dist-node/public
-rm -f dist-node/public/_headers
 # 版本文件：热升级的当前版本来源（git commit + 构建时间）；无 git 时记 dev
 COMMIT=$(git rev-parse HEAD 2>/dev/null || echo dev)
 BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
