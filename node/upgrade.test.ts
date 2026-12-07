@@ -5,12 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  fetchLatestAppJsSha,
   fetchLatestCommit,
+  gitBlobSha,
   handleUpgradeApply,
   handleUpgradeCheck,
   handleVersion,
-  hasUpdate,
+  hasContentUpdate,
   isValidSha,
+  readAppJsSha,
   readVersion,
   type UpgradeDeps,
 } from "./upgrade";
@@ -45,30 +48,32 @@ async function body(res: Response): Promise<Record<string, unknown>> {
   return (await res.json()) as Record<string, unknown>;
 }
 
-describe("isValidSha / hasUpdate", () => {
-  it("识别合法 commit SHA", () => {
-    expect(isValidSha("a".repeat(40))).toBe(true);
-    expect(isValidSha("abc1234")).toBe(true);
-    expect(isValidSha("dev")).toBe(false);
-    expect(isValidSha("")).toBe(false);
-    expect(isValidSha("ABCDEF0")).toBe(false);
-    expect(isValidSha("z".repeat(40))).toBe(false);
+describe("gitBlobSha / hasContentUpdate", () => {
+  it("git blob SHA 与 git hash-object 一致", () => {
+    // printf 'hello\n' | git hash-object --stdin = ce013625030ba8dba906f756967f9e9ca394464a
+    expect(gitBlobSha(Buffer.from("hello\n"))).toBe("ce013625030ba8dba906f756967f9e9ca394464a");
+    expect(gitBlobSha(Buffer.from("hello world\n"))).toBe("3b18e512dba79e4c8300dd08aeb37f8e728b8dad");
   });
 
-  it("相同 commit 无更新，不同 commit 有更新", () => {
+  it("内容相同无更新，不同有更新，本地缺失视为可升级", () => {
     const a = "a".repeat(40);
     const b = "b".repeat(40);
-    expect(hasUpdate(a, a)).toBe(false);
-    expect(hasUpdate(a, b)).toBe(true);
-    // 无 version.json（current=dev）时有远端 commit 即视为可升级
-    expect(hasUpdate("dev", b)).toBe(true);
-    expect(hasUpdate("", b)).toBe(true);
+    expect(hasContentUpdate(a, a)).toBe(false);
+    expect(hasContentUpdate(a, b)).toBe(true);
+    expect(hasContentUpdate(null, b)).toBe(true);
+    expect(hasContentUpdate(a, "")).toBe(false);
+    expect(hasContentUpdate(a, "not-a-sha")).toBe(false);
+    expect(hasContentUpdate(null, "not-a-sha")).toBe(false);
   });
 
-  it("远端 commit 非法或缺失时不提示更新", () => {
-    expect(hasUpdate("a".repeat(40), "")).toBe(false);
-    expect(hasUpdate("a".repeat(40), "not-a-sha")).toBe(false);
-    expect(hasUpdate("dev", "not-a-sha")).toBe(false);
+  it("readAppJsSha 读本地 app.js 的 blob SHA，缺失返回 null", () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    expect(readAppJsSha(appDir)).toBe(gitBlobSha(Buffer.from("// fake app\n")));
+    const empty = join(home, "empty");
+    mkdirSync(empty, { recursive: true });
+    expect(readAppJsSha(empty)).toBe(null);
+    rmSync(home, { recursive: true, force: true });
   });
 });
 
@@ -108,6 +113,21 @@ describe("fetchLatestCommit", () => {
   });
 });
 
+describe("fetchLatestAppJsSha", () => {
+  it("解析 GitHub contents API 的 blob sha", async () => {
+    const sha = "d".repeat(40);
+    const fakeFetch = vi.fn(async () => new Response(JSON.stringify({ sha }), { status: 200 }));
+    await expect(fetchLatestAppJsSha(fakeFetch as unknown as typeof fetch)).resolves.toBe(sha);
+  });
+
+  it("API 失败或返回异常时抛错", async () => {
+    const bad = vi.fn(async () => new Response("nope", { status: 500 }));
+    await expect(fetchLatestAppJsSha(bad as unknown as typeof fetch)).rejects.toThrow();
+    const noSha = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    await expect(fetchLatestAppJsSha(noSha as unknown as typeof fetch)).rejects.toThrow();
+  });
+});
+
 describe("handleVersion / handleUpgradeCheck", () => {
   it("未登录返回 401", async () => {
     const home = tmpHome();
@@ -119,16 +139,26 @@ describe("handleVersion / handleUpgradeCheck", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("check：远端更新时 updateAvailable=true，相同则 false", async () => {
+  it("check：按 app.js 内容哈希判断，相同内容即使 commit 不同也不提示更新", async () => {
     const home = tmpHome();
     const appDir = makeAppDir(home, "a".repeat(40));
-    const newer = vi.fn(async () => new Response(JSON.stringify({ sha: "b".repeat(40) }), { status: 200 }));
-    const r1 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), makeDeps(home, appDir, { fetchFn: newer as unknown as typeof fetch }));
+    const localSha = gitBlobSha(Buffer.from("// fake app\n"));
+    // 远端 app.js 内容与本地一致，但远端 commit 不同 → 不提示更新
+    const stub = (commitSha: string, appJsSha: string) =>
+      vi.fn(async (url: string) =>
+        new Response(JSON.stringify({ sha: String(url).includes("contents") ? appJsSha : commitSha }), { status: 200 }));
+    const r1 = await handleUpgradeCheck(
+      new Request("http://x/api/upgrade/check"),
+      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), localSha) as unknown as typeof fetch }),
+    );
     const d1 = (await body(r1)).data as Record<string, unknown>;
-    expect(d1).toMatchObject({ supported: true, current: "a".repeat(40), latest: "b".repeat(40), updateAvailable: true });
-    const same = vi.fn(async () => new Response(JSON.stringify({ sha: "a".repeat(40) }), { status: 200 }));
-    const r2 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), makeDeps(home, appDir, { fetchFn: same as unknown as typeof fetch }));
-    expect(((await body(r2)).data as Record<string, unknown>).updateAvailable).toBe(false);
+    expect(d1).toMatchObject({ supported: true, current: "a".repeat(40), latest: "b".repeat(40), updateAvailable: false });
+    // 远端 app.js 内容不同 → 提示更新
+    const r2 = await handleUpgradeCheck(
+      new Request("http://x/api/upgrade/check"),
+      makeDeps(home, appDir, { fetchFn: stub("b".repeat(40), "c".repeat(40)) as unknown as typeof fetch }),
+    );
+    expect(((await body(r2)).data as Record<string, unknown>).updateAvailable).toBe(true);
     rmSync(home, { recursive: true, force: true });
   });
 

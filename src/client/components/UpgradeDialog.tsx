@@ -11,7 +11,6 @@ type CheckData = {
   updateAvailable: boolean;
   error?: string;
 };
-type VersionData = { commit: string; builtAt: string | null };
 type ApplyData = { upgrading: boolean; backupDir: string; current: string };
 
 type Status =
@@ -32,7 +31,7 @@ const POLL_MAX = 40;
 /**
  * 检查更新（仅 Node 版有入口，CF 版没有 /api/upgrade/check，菜单里不显示）。
  * 打开即自动检查；有新版本时一键升级，后台跑 oneclick.sh upgrade，
- * 轮询 /api/version 直到当前版本变成最新版。
+ * 轮询 /api/upgrade/check 直到显示无更新（按 app.js 内容哈希判断）。
  */
 export default function UpgradeDialog({ open, onClose }: Props) {
   const [status, setStatus] = useState<Status>("checking");
@@ -84,13 +83,16 @@ export default function UpgradeDialog({ open, onClose }: Props) {
       if (!alive.current) return;
       setBackupDir(r.backupDir);
       setStatus("upgrading");
-      // 新进程重启期间请求会失败（网络异常），那是正常的，等它起来
+      // 新进程重启期间请求会失败（网络异常），那是正常的，等它起来。
+      // 成功标准是再次检查显示无更新（按 app.js 内容哈希判断，不按 commit，
+      // 快照推送会让远端 commit 一直比本地构建 commit 新）。
       for (let i = 0; i < POLL_MAX; i++) {
         await sleep(POLL_MS);
         if (!alive.current) return;
         try {
-          const v = await get<VersionData>("/api/version");
-          if (v.commit === check.latest) {
+          const c = await get<CheckData>("/api/upgrade/check");
+          if (!c.error && !c.updateAvailable) {
+            setCheck(c);
             setStatus("done");
             return;
           }

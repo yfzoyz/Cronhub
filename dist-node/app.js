@@ -5,7 +5,7 @@ var import_node_fs2 = require("node:fs");
 var import_node_path3 = require("node:path");
 var import_node_url = require("node:url");
 var import_node_child_process2 = require("node:child_process");
-var import_node_crypto = require("node:crypto");
+var import_node_crypto2 = require("node:crypto");
 var import_node_path4 = require("node:path");
 
 // node_modules/@hono/node-server/dist/constants-BLSFu_RU.mjs
@@ -7004,16 +7004,31 @@ function makeRateLimiter(limit = 5, windowMs = 6e4) {
 var import_node_fs = require("node:fs");
 var import_node_path2 = require("node:path");
 var import_node_child_process = require("node:child_process");
+var import_node_crypto = require("node:crypto");
 var SHA_RE = /^[0-9a-f]{7,40}$/;
 var GITHUB_BRANCH = "serv00-ct8";
 var GITHUB_COMMITS_URL = `https://api.github.com/repos/yfzoyz/Cronhub/commits/${GITHUB_BRANCH}`;
+var GITHUB_APPJS_URL = `https://api.github.com/repos/yfzoyz/Cronhub/contents/dist-node/app.js?ref=${GITHUB_BRANCH}`;
 function isValidSha(s) {
   return SHA_RE.test(s);
 }
-function hasUpdate(current, latest) {
-  if (!latest || !isValidSha(latest)) return false;
-  if (!current) return true;
-  return current !== latest;
+function gitBlobSha(content) {
+  const h = (0, import_node_crypto.createHash)("sha1");
+  h.update(`blob ${content.length}\0`);
+  h.update(content);
+  return h.digest("hex");
+}
+function readAppJsSha(appDir2) {
+  try {
+    return gitBlobSha((0, import_node_fs.readFileSync)((0, import_node_path2.join)(appDir2, "app.js")));
+  } catch {
+    return null;
+  }
+}
+function hasContentUpdate(localSha, remoteSha) {
+  if (!remoteSha || !isValidSha(remoteSha)) return false;
+  if (!localSha) return true;
+  return localSha !== remoteSha;
 }
 function readVersion(appDir2) {
   try {
@@ -7035,6 +7050,16 @@ async function fetchLatestCommit(fetchFn = fetch) {
   if (typeof data.sha !== "string" || !isValidSha(data.sha)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
   return data.sha;
 }
+async function fetchLatestAppJsSha(fetchFn = fetch) {
+  const res = await fetchFn(GITHUB_APPJS_URL, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
+    signal: AbortSignal.timeout(1e4)
+  });
+  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  const data = await res.json();
+  if (typeof data.sha !== "string" || !isValidSha(data.sha)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
+  return data.sha;
+}
 var jsonOk = (data, status = 200) => Response.json({ ok: true, data }, { status });
 var jsonErr = (error, status) => Response.json({ ok: false, error }, { status });
 async function handleVersion(req, deps) {
@@ -7045,12 +7070,16 @@ async function handleUpgradeCheck(req, deps) {
   if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
   const current = readVersion(deps.appDir).commit;
   try {
-    const latest = await fetchLatestCommit(deps.fetchFn);
+    const [latest, remoteSha] = await Promise.all([
+      // 最新 commit 只做展示，取失败不影响更新判断
+      fetchLatestCommit(deps.fetchFn).catch(() => ""),
+      fetchLatestAppJsSha(deps.fetchFn)
+    ]);
     return jsonOk({
       supported: true,
       current,
       latest,
-      updateAvailable: hasUpdate(current, latest)
+      updateAvailable: hasContentUpdate(readAppJsSha(deps.appDir), remoteSha)
     });
   } catch (e) {
     return jsonOk({
@@ -7138,7 +7167,7 @@ var tokenOk = (req) => {
   const given = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token") || "";
   const a = Buffer.from(given);
   const b = Buffer.from(backupToken);
-  return a.length === b.length && (0, import_node_crypto.timingSafeEqual)(a, b);
+  return a.length === b.length && (0, import_node_crypto2.timingSafeEqual)(a, b);
 };
 var handleBackup = (req) => {
   if (!backupToken) return Promise.resolve(new Response("not found", { status: 404 }));
