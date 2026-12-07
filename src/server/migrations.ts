@@ -151,6 +151,20 @@ const MIGRATIONS: Migration[] = [
       "UPDATE monitors SET schedule_json = json_object('type','interval','mode','fixed','value', interval_seconds, 'unit','s') WHERE schedule_json IS NULL",
     ],
   },
+  {
+    // 心跳索引补 id 列：旧索引 (monitor_id, created_at DESC) 不能完全满足
+    // ORDER BY created_at DESC, id DESC，逐监控取最新 N 条与 last_status 仍需
+    // 排序（created_at 相同毫秒的行按 id 排），/beats 的 ROW_NUMBER() 全表
+    // 扫描更是指望不上它。新索引 (monitor_id, created_at DESC, id DESC) 让
+    // 这两类查询走索引查找只读 N 行。旧索引与新索引同名，CREATE IF NOT
+    // EXISTS 不会重建，必须先 DROP 再建。
+    id: 8,
+    name: "heartbeats-monitor-index-id",
+    statements: [
+      "DROP INDEX IF EXISTS idx_heartbeats_monitor",
+      `CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC, id DESC)`,
+    ],
+  },
 ];
 
 let migrated = false;

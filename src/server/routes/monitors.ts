@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { fetchLatestBeats } from "../beats";
 import { normalizeExpectedCodes, probeAndRecord } from "../monitor";
 import { isValidTimezone, validateSchedule } from "../schedule";
 import { assertChannelsExist } from "./jobs";
@@ -201,34 +202,64 @@ async function assertLinkJobsExist(env: Env, ids: Array<number | null>): Promise
   return missing.length ? `联动任务不存在（id: ${missing.join(", ")}），请重新选择` : null;
 }
 
+type ListStatsRow = {
+  monitor_id: number;
+  t24: number | null;
+  u24: number | null;
+  t7: number | null;
+  u7: number | null;
+  avg_latency_24h: number | null;
+};
+
 monitorRoutes.get("/", async (c) => {
   const now = Date.now();
-  const rows = await c.env.DB.prepare(
+  // 监控行 + 最近一条心跳：last_status/last_heartbeat_at 是
+  // ORDER BY created_at DESC, id DESC LIMIT 1 的索引查找（只读 1 行）。
+  const monRows = await c.env.DB.prepare(
     `SELECT m.*,
        jd.name AS on_down_job_name,
        ju.name AS on_up_job_name,
        (SELECT status FROM heartbeats h WHERE h.monitor_id=m.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_status,
-       (SELECT created_at FROM heartbeats h WHERE h.monitor_id=m.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_heartbeat_at,
-       (SELECT COUNT(*) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=?) AS hb_24h_total,
-       (SELECT COUNT(*) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=? AND h.status='up') AS hb_24h_up,
-       (SELECT COUNT(*) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=?) AS hb_7d_total,
-       (SELECT COUNT(*) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=? AND h.status='up') AS hb_7d_up,
-       (SELECT CAST(AVG(h.latency_ms) AS INTEGER) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=? AND h.status='up') AS avg_latency_24h
+       (SELECT created_at FROM heartbeats h WHERE h.monitor_id=m.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_heartbeat_at
      FROM monitors m
      LEFT JOIN jobs jd ON m.on_down_job_id=jd.id
      LEFT JOIN jobs ju ON m.on_up_job_id=ju.id
      ORDER BY m.enabled DESC, m.id DESC`,
-  )
-    .bind(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - DAY)
-    .all();
-  const list = (rows.results ?? []).map((r) => {
-    const row = r as Record<string, unknown>;
-    const total24 = (row.hb_24h_total as number) ?? 0;
-    const up24 = (row.hb_24h_up as number) ?? 0;
-    const total7d = (row.hb_7d_total as number) ?? 0;
-    const up7d = (row.hb_7d_up as number) ?? 0;
+  ).all();
+  const monitors = (monRows.results ?? []) as Array<Record<string, unknown>>;
+  // 24h/7d 统计：旧写法每监控 5 个条件 COUNT 子查询（24h/7d 各扫一遍窗口），
+  // 改成一条条件聚合 GROUP BY，只扫一次 7 天窗口（created_at>=? 有界，不随表长大）。
+  const statsById = new Map<number, ListStatsRow>();
+  const ids = monitors.map((m) => m.id as number);
+  if (ids.length > 0) {
+    const placeholders = ids.map(() => "?").join(",");
+    const statsRows = await c.env.DB.prepare(
+      `SELECT monitor_id,
+         SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
+         SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u24,
+         SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t7,
+         SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u7,
+         CAST(AVG(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS INTEGER) AS avg_latency_24h
+       FROM heartbeats WHERE monitor_id IN (${placeholders}) AND created_at>=?
+       GROUP BY monitor_id`,
+    )
+      .bind(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - DAY, ...ids, now - 7 * DAY)
+      .all<ListStatsRow>();
+    for (const s of statsRows.results ?? []) statsById.set(s.monitor_id, s);
+  }
+  const list = monitors.map((row) => {
+    const s = statsById.get(row.id as number);
+    const total24 = (s?.t24 as number) ?? 0;
+    const up24 = (s?.u24 as number) ?? 0;
+    const total7d = (s?.t7 as number) ?? 0;
+    const up7d = (s?.u7 as number) ?? 0;
     return {
       ...row,
+      hb_24h_total: total24,
+      hb_24h_up: up24,
+      hb_7d_total: total7d,
+      hb_7d_up: up7d,
+      avg_latency_24h: (s?.avg_latency_24h as number | null) ?? null,
       // 旧版数字（0 = 任意 2xx）统一规范为新字符串形式，前端表单直接可用
       expected_status: normalizeExpectedCodes(row.expected_status),
       // 无数据时为 null（前端隐藏，避免 0% 误读为「全部离线」）
@@ -239,35 +270,16 @@ monitorRoutes.get("/", async (c) => {
   return c.json({ ok: true, data: list });
 });
 
-// 各监控最近 N 次心跳（列表卡片条带用）：单条窗口函数查询取每监控前 N 条，
-// LEFT JOIN 保住无心跳监控的空数组；返回旧→新排序。
+// 各监控最近 N 次心跳（列表卡片条带用）：逐监控走索引 LIMIT 取最新 N 条，
+// 无心跳的监控返回空数组；返回旧→新排序。旧写法是单条 ROW_NUMBER() 窗口
+// 函数先扫整张 heartbeats 表再过滤，表越大越慢，见 beats.ts。
 monitorRoutes.get("/beats", async (c) => {
   const per = Math.min(100, Math.max(10, Number(c.req.query("per") ?? 40) || 40));
-  const rows = await c.env.DB.prepare(
-    `SELECT m.id AS monitor_id, h.id, h.created_at, h.status, h.http_status, h.latency_ms, h.error_message
-     FROM monitors m
-     LEFT JOIN (
-       SELECT id, monitor_id, created_at, status, http_status, latency_ms, error_message,
-              ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY created_at DESC, id DESC) AS rn
-       FROM heartbeats
-     ) h ON h.monitor_id = m.id AND h.rn <= ?
-     ORDER BY m.id, h.created_at ASC, h.id ASC`,
-  )
-    .bind(per)
-    .all<{ monitor_id: number; id: number | null; created_at: number | null; status: string | null; http_status: number | null; latency_ms: number | null; error_message: string | null }>();
+  const monitors = await c.env.DB.prepare("SELECT id FROM monitors").all<{ id: number }>();
+  const ids = (monitors.results ?? []).map((m) => m.id);
+  const beats = await fetchLatestBeats(c.env, ids, per);
   const out: Record<number, unknown[]> = {};
-  for (const r of rows.results ?? []) {
-    const list = out[r.monitor_id] ?? (out[r.monitor_id] = []);
-    if (r.id === null) continue; // 无心跳的监控：只留空数组
-    list.push({
-      id: r.id,
-      created_at: r.created_at,
-      status: r.status,
-      http_status: r.http_status,
-      latency_ms: r.latency_ms,
-      error_message: r.error_message,
-    });
-  }
+  for (const id of ids) out[id] = beats.get(id) ?? [];
   return c.json({ ok: true, data: out });
 });
 

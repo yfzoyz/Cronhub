@@ -5171,6 +5171,22 @@ jobRoutes.delete("/:id", async (c) => {
 });
 var jobs_default = jobRoutes;
 
+// src/server/beats.ts
+async function fetchLatestBeats(env2, monitorIds, per) {
+  const out = /* @__PURE__ */ new Map();
+  await Promise.all(
+    monitorIds.map(async (id) => {
+      const rows = await env2.DB.prepare(
+        `SELECT id, created_at, status, http_status, latency_ms, error_message
+         FROM heartbeats WHERE monitor_id=? ORDER BY created_at DESC, id DESC LIMIT ?`
+      ).bind(id, per).all();
+      const list = (rows.results ?? []).slice().sort((a, b) => a.created_at - b.created_at || a.id - b.id);
+      out.set(id, list);
+    })
+  );
+  return out;
+}
+
 // src/server/budget.ts
 var WAKE_FETCH_BUDGET = 40;
 var SubrequestBudget = class {
@@ -5792,30 +5808,47 @@ async function assertLinkJobsExist(env2, ids) {
 }
 monitorRoutes.get("/", async (c) => {
   const now = Date.now();
-  const rows = await c.env.DB.prepare(
+  const monRows = await c.env.DB.prepare(
     `SELECT m.*,
        jd.name AS on_down_job_name,
        ju.name AS on_up_job_name,
        (SELECT status FROM heartbeats h WHERE h.monitor_id=m.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_status,
-       (SELECT created_at FROM heartbeats h WHERE h.monitor_id=m.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_heartbeat_at,
-       (SELECT COUNT(*) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=?) AS hb_24h_total,
-       (SELECT COUNT(*) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=? AND h.status='up') AS hb_24h_up,
-       (SELECT COUNT(*) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=?) AS hb_7d_total,
-       (SELECT COUNT(*) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=? AND h.status='up') AS hb_7d_up,
-       (SELECT CAST(AVG(h.latency_ms) AS INTEGER) FROM heartbeats h WHERE h.monitor_id=m.id AND h.created_at>=? AND h.status='up') AS avg_latency_24h
+       (SELECT created_at FROM heartbeats h WHERE h.monitor_id=m.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_heartbeat_at
      FROM monitors m
      LEFT JOIN jobs jd ON m.on_down_job_id=jd.id
      LEFT JOIN jobs ju ON m.on_up_job_id=ju.id
      ORDER BY m.enabled DESC, m.id DESC`
-  ).bind(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - DAY).all();
-  const list = (rows.results ?? []).map((r) => {
-    const row = r;
-    const total24 = row.hb_24h_total ?? 0;
-    const up24 = row.hb_24h_up ?? 0;
-    const total7d = row.hb_7d_total ?? 0;
-    const up7d = row.hb_7d_up ?? 0;
+  ).all();
+  const monitors = monRows.results ?? [];
+  const statsById = /* @__PURE__ */ new Map();
+  const ids = monitors.map((m) => m.id);
+  if (ids.length > 0) {
+    const placeholders = ids.map(() => "?").join(",");
+    const statsRows = await c.env.DB.prepare(
+      `SELECT monitor_id,
+         SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
+         SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u24,
+         SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t7,
+         SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u7,
+         CAST(AVG(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS INTEGER) AS avg_latency_24h
+       FROM heartbeats WHERE monitor_id IN (${placeholders}) AND created_at>=?
+       GROUP BY monitor_id`
+    ).bind(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - DAY, ...ids, now - 7 * DAY).all();
+    for (const s of statsRows.results ?? []) statsById.set(s.monitor_id, s);
+  }
+  const list = monitors.map((row) => {
+    const s = statsById.get(row.id);
+    const total24 = s?.t24 ?? 0;
+    const up24 = s?.u24 ?? 0;
+    const total7d = s?.t7 ?? 0;
+    const up7d = s?.u7 ?? 0;
     return {
       ...row,
+      hb_24h_total: total24,
+      hb_24h_up: up24,
+      hb_7d_total: total7d,
+      hb_7d_up: up7d,
+      avg_latency_24h: s?.avg_latency_24h ?? null,
       // 旧版数字（0 = 任意 2xx）统一规范为新字符串形式，前端表单直接可用
       expected_status: normalizeExpectedCodes(row.expected_status),
       // 无数据时为 null（前端隐藏，避免 0% 误读为「全部离线」）
@@ -5827,29 +5860,11 @@ monitorRoutes.get("/", async (c) => {
 });
 monitorRoutes.get("/beats", async (c) => {
   const per = Math.min(100, Math.max(10, Number(c.req.query("per") ?? 40) || 40));
-  const rows = await c.env.DB.prepare(
-    `SELECT m.id AS monitor_id, h.id, h.created_at, h.status, h.http_status, h.latency_ms, h.error_message
-     FROM monitors m
-     LEFT JOIN (
-       SELECT id, monitor_id, created_at, status, http_status, latency_ms, error_message,
-              ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY created_at DESC, id DESC) AS rn
-       FROM heartbeats
-     ) h ON h.monitor_id = m.id AND h.rn <= ?
-     ORDER BY m.id, h.created_at ASC, h.id ASC`
-  ).bind(per).all();
+  const monitors = await c.env.DB.prepare("SELECT id FROM monitors").all();
+  const ids = (monitors.results ?? []).map((m) => m.id);
+  const beats = await fetchLatestBeats(c.env, ids, per);
   const out = {};
-  for (const r of rows.results ?? []) {
-    const list = out[r.monitor_id] ?? (out[r.monitor_id] = []);
-    if (r.id === null) continue;
-    list.push({
-      id: r.id,
-      created_at: r.created_at,
-      status: r.status,
-      http_status: r.http_status,
-      latency_ms: r.latency_ms,
-      error_message: r.error_message
-    });
-  }
+  for (const id of ids) out[id] = beats.get(id) ?? [];
   return c.json({ ok: true, data: out });
 });
 monitorRoutes.get("/retention", async (c) => {
@@ -6539,7 +6554,7 @@ statusRoutes.get("/:slug", async (c) => {
   const beatsById = /* @__PURE__ */ new Map();
   if (enabledIds.length > 0) {
     const placeholders = enabledIds.map(() => "?").join(",");
-    const [statsRows, beatRows] = await Promise.all([
+    const [statsRows, beats] = await Promise.all([
       c.env.DB.prepare(
         `SELECT monitor_id,
            SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
@@ -6551,24 +6566,11 @@ statusRoutes.get("/:slug", async (c) => {
          WHERE monitor_id IN (${placeholders}) AND created_at>=?
          GROUP BY monitor_id`
       ).bind(now - DAY2, now - DAY2, now - 7 * DAY2, now - 7 * DAY2, now - DAY2, ...enabledIds, now - 7 * DAY2).all(),
-      c.env.DB.prepare(
-        `SELECT monitor_id, id, created_at, status, http_status, latency_ms FROM (
-           SELECT monitor_id, id, created_at, status, http_status, latency_ms,
-                  ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY created_at DESC, id DESC) AS rn
-           FROM heartbeats
-           WHERE monitor_id IN (${placeholders})
-         ) WHERE rn <= ?`
-      ).bind(...enabledIds, BEATS).all()
+      // 心跳条带：逐监控走索引 LIMIT（见 beats.ts），不用 ROW_NUMBER() 全表扫描
+      fetchLatestBeats(c.env, enabledIds, BEATS)
     ]);
     for (const s of statsRows.results ?? []) statsById.set(s.monitor_id, s);
-    for (const b of beatRows.results ?? []) {
-      const list = beatsById.get(b.monitor_id) ?? [];
-      list.push(b);
-      beatsById.set(b.monitor_id, list);
-    }
-    for (const list of beatsById.values()) {
-      list.sort((a, b) => a.created_at - b.created_at || a.id - b.id);
-    }
+    for (const [id, list] of beats) beatsById.set(id, list);
   }
   const pct = (t, u) => Number(t) > 0 ? Math.round(Number(u) / Number(t) * 100) : null;
   const monitors = enabledIds.map((id) => {
@@ -6797,6 +6799,20 @@ var MIGRATIONS = [
     statements: [
       "ALTER TABLE monitors ADD COLUMN schedule_json TEXT",
       "UPDATE monitors SET schedule_json = json_object('type','interval','mode','fixed','value', interval_seconds, 'unit','s') WHERE schedule_json IS NULL"
+    ]
+  },
+  {
+    // 心跳索引补 id 列：旧索引 (monitor_id, created_at DESC) 不能完全满足
+    // ORDER BY created_at DESC, id DESC，逐监控取最新 N 条与 last_status 仍需
+    // 排序（created_at 相同毫秒的行按 id 排），/beats 的 ROW_NUMBER() 全表
+    // 扫描更是指望不上它。新索引 (monitor_id, created_at DESC, id DESC) 让
+    // 这两类查询走索引查找只读 N 行。旧索引与新索引同名，CREATE IF NOT
+    // EXISTS 不会重建，必须先 DROP 再建。
+    id: 8,
+    name: "heartbeats-monitor-index-id",
+    statements: [
+      "DROP INDEX IF EXISTS idx_heartbeats_monitor",
+      `CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC, id DESC)`
     ]
   }
 ];

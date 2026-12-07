@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS heartbeats (
   latency_ms INTEGER,
   error_message TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_heartbeats_time ON heartbeats(created_at);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (

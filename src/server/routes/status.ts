@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { fetchLatestBeats } from "../beats";
 import { getStatusPage } from "../settings";
 import type { Env, MonitorRow } from "../types";
 
@@ -17,7 +18,6 @@ type StatsRow = {
 };
 
 type BeatRow = {
-  monitor_id: number;
   id: number;
   created_at: number;
   status: string;
@@ -27,7 +27,7 @@ type BeatRow = {
 
 // 公开状态页数据：只暴露配置选中的启用中监控，地址/错误详情在服务端裁剪
 // （心跳保留状态码与耗时供悬停展示，error_message 不出库）。
-// 查询合并为 3 条（监控 IN 查询 + 条件聚合 + 窗口函数取每监控前 BEATS 条），
+// 查询合并为 3 条（监控 IN 查询 + 条件聚合 + 逐监控索引 LIMIT 取每监控前 BEATS 条），
 // 不再逐监控发查询；输出字段与顺序与逐监控版本一致。
 statusRoutes.get("/:slug", async (c) => {
   const cfg = await getStatusPage(c.env);
@@ -56,7 +56,7 @@ statusRoutes.get("/:slug", async (c) => {
   const beatsById = new Map<number, BeatRow[]>();
   if (enabledIds.length > 0) {
     const placeholders = enabledIds.map(() => "?").join(",");
-    const [statsRows, beatRows] = await Promise.all([
+    const [statsRows, beats] = await Promise.all([
       c.env.DB.prepare(
         `SELECT monitor_id,
            SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
@@ -70,27 +70,11 @@ statusRoutes.get("/:slug", async (c) => {
       )
         .bind(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - DAY, ...enabledIds, now - 7 * DAY)
         .all<StatsRow>(),
-      c.env.DB.prepare(
-        `SELECT monitor_id, id, created_at, status, http_status, latency_ms FROM (
-           SELECT monitor_id, id, created_at, status, http_status, latency_ms,
-                  ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY created_at DESC, id DESC) AS rn
-           FROM heartbeats
-           WHERE monitor_id IN (${placeholders})
-         ) WHERE rn <= ?`,
-      )
-        .bind(...enabledIds, BEATS)
-        .all<BeatRow>(),
+      // 心跳条带：逐监控走索引 LIMIT（见 beats.ts），不用 ROW_NUMBER() 全表扫描
+      fetchLatestBeats(c.env, enabledIds, BEATS),
     ]);
     for (const s of statsRows.results ?? []) statsById.set(s.monitor_id, s);
-    for (const b of beatRows.results ?? []) {
-      const list = beatsById.get(b.monitor_id) ?? [];
-      list.push(b);
-      beatsById.set(b.monitor_id, list);
-    }
-    // 窗口按新→旧取前 BEATS 条，输出旧→新（与逐监控版 reverse() 同序）
-    for (const list of beatsById.values()) {
-      list.sort((a, b) => a.created_at - b.created_at || a.id - b.id);
-    }
+    for (const [id, list] of beats) beatsById.set(id, list);
   }
 
   const pct = (t: unknown, u: unknown) => (Number(t) > 0 ? Math.round((Number(u) / Number(t)) * 100) : null);
