@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errText, get } from "../../api";
 import type { Schedule } from "../../types";
 import { Input, Segmented, Select, cx } from "../../ui";
 import { TimezoneSelect } from "../../ui/TimezoneSelect";
+import { createPreviewSeq } from "../../utils/previewSeq";
 import { fmtTimeTz, relativeTime } from "../../utils/time";
 import { EMPTY_SCHEDULE, timezoneOptions } from "./schedule";
 
@@ -35,6 +36,10 @@ function Divider() {
 export default function ScheduleEditor({ value, onChange, timezone, onTimezoneChange, onError, types }: Props) {
   const [preview, setPreview] = useState<{ ms: number; text: string }[]>([]);
   const [err, setErr] = useState("");
+  // 预览请求序号守卫（见 utils/previewSeq）：防抖计时器只能取消未发出的
+  // 请求，发出后无法取消；旧响应晚到时直接丢弃，不覆盖新规则的预览。
+  // useRef 的初始值每轮渲染都会求值，但只有第一次的会被保留。
+  const seqRef = useRef(createPreviewSeq());
   const tabs = types ? TABS.filter(t => types.includes(t.type)) : TABS;
 
   // 预览与展示统一用「生效时区」：cron 任务显示所选时区的墙上时间（旧任务空值 = UTC），
@@ -50,16 +55,20 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
       onError(null);
       return;
     }
+    const seq = seqRef.current;
+    const id = seq.next();
     const t = setTimeout(async () => {
       try {
         const tzParam = effTz ? `&tz=${encodeURIComponent(effTz)}` : "";
         const data = await get<{ times: number[] }>(
           `/api/cron/preview?rule=${encodeURIComponent(key)}${tzParam}`,
         );
+        if (!seq.isCurrent(id)) return; // 旧响应晚到：丢弃，不覆盖新规则的预览
         setPreview(data.times.map(ms => ({ ms, text: fmtTimeTz(ms, effTz || null) })));
         setErr("");
         onError(null);
       } catch (e) {
+        if (!seq.isCurrent(id)) return; // 旧请求的报错不清除新规则的预览
         setPreview([]);
         setErr(errText(e));
         onError(errText(e));
