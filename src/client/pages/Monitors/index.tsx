@@ -216,7 +216,10 @@ export default function Monitors() {
   const detail = detailId === null ? null : (list ?? []).find(m => m.id === detailId) ?? null;
 
   // list 为 null（首屏加载中）时 filtered 是空数组，加载骨架屏由 list === null 分支负责
-  const filtered = (list ?? []).filter(m => matchesFilter(m, filter));
+  // 启用在前、停用沉底，组内 id 倒序；派生排序让启停开关一点就即时沉底/上浮（筛选结果内部同样排序）
+  const filtered = (list ?? [])
+    .filter(m => matchesFilter(m, filter))
+    .sort((a, b) => b.enabled - a.enabled || b.id - a.id);
 
   return (
     <div>
