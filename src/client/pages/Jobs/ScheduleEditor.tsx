@@ -14,6 +14,8 @@ type Props = {
   onTimezoneChange: (tz: string) => void;
   /** 把 /api/cron/preview 的报错上报给表单，用于禁用保存按钮 */
   onError: (msg: string | null) => void;
+  /** 允许的调度类型；缺省全部三种（任务表单用）。监控只开放 interval + cron。 */
+  types?: Array<Schedule["type"]>;
 };
 
 const TABS: { type: Schedule["type"]; label: string }[] = [
@@ -30,9 +32,10 @@ function Divider() {
   return <div aria-hidden className="w-px shrink-0 bg-border" />;
 }
 
-export default function ScheduleEditor({ value, onChange, timezone, onTimezoneChange, onError }: Props) {
+export default function ScheduleEditor({ value, onChange, timezone, onTimezoneChange, onError, types }: Props) {
   const [preview, setPreview] = useState<{ ms: number; text: string }[]>([]);
   const [err, setErr] = useState("");
+  const tabs = types ? TABS.filter(t => types.includes(t.type)) : TABS;
 
   // 预览与展示统一用「生效时区」：cron 任务显示所选时区的墙上时间（旧任务空值 = UTC），
   // 不再换算成本机时间——选了什么时区就看到什么时间，选择才明确。
@@ -73,7 +76,7 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
         <Segmented
           label="调度类型"
           value={value.type}
-          options={TABS.map(t => ({ value: t.type, label: t.label }))}
+          options={tabs.map(t => ({ value: t.type, label: t.label }))}
           onChange={type => onChange(
             type === "cron" ? { type: "cron", expr: "30 3 * * *" }
               : type === "script" ? { type: "script", fallback_hours: 24 }
@@ -174,10 +177,11 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
           <Divider />
           <div className="w-24 shrink-0">
             <Select bare aria-label="间隔单位" value={value.unit ?? "m"}
-              onChange={e => onChange({ ...value, unit: e.target.value as "m" | "h" | "d" })}>
+              onChange={e => onChange({ ...value, unit: e.target.value as "m" | "h" | "d" | "s" })}>
               <option value="m">分钟</option>
               <option value="h">小时</option>
               <option value="d">天</option>
+              <option value="s">秒</option>
             </Select>
           </div>
         </div>

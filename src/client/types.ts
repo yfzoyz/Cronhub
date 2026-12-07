@@ -42,7 +42,7 @@ export type Schedule = {
   value?: number;
   min?: number;
   max?: number;
-  unit?: "m" | "h" | "d";
+  unit?: "m" | "h" | "d" | "s";
   /** 脚本回写类型：回写缺失时的兜底间隔（小时） */
   fallback_hours?: number;
 };
@@ -107,6 +107,8 @@ export type Monitor = {
   headers_json: string | null;
   timeout_ms: number;
   interval_seconds: number;
+  /** 探测调度规则（cron / interval JSON）；NULL = 回落到 interval_seconds */
+  schedule_json: string | null;
   enabled: number;
   notify: number;
   notify_channel_ids: string | null;

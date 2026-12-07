@@ -1,6 +1,6 @@
 import { nextCronTime, parseCron } from "./cron";
 
-export type Unit = "m" | "h" | "d";
+export type Unit = "m" | "h" | "d" | "s";
 export type ScheduleRule =
   | { type: "cron"; expr: string }
   | { type: "interval"; mode: "fixed"; value: number; unit: Unit }
@@ -11,7 +11,7 @@ export type ScheduleRule =
   // 崩溃/未配置）时按兜底间隔再次触发，永不断链。
   | { type: "script"; fallback_hours: number };
 
-export const UNIT_MS: Record<Unit, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
+export const UNIT_MS: Record<Unit, number> = { m: 60_000, h: 3_600_000, d: 86_400_000, s: 1_000 };
 
 /** IANA 时区名是否可用（运行时全 ICU 下等价于该时区是否存在） */
 export function isValidTimezone(tz: string): boolean {
@@ -40,10 +40,13 @@ export function validateSchedule(input: unknown): { ok: true; rule: ScheduleRule
   }
   if (r.type === "interval") {
     const unit = r.unit as Unit;
-    if (!UNIT_MS[unit]) return { ok: false, error: "间隔单位必须是 m / h / d" };
+    if (!UNIT_MS[unit]) return { ok: false, error: "间隔单位必须是 m / h / d / s" };
     if (r.mode === "fixed") {
       const value = Number(r.value);
-      if (!Number.isInteger(value) || value < 1 || value > 1000) return { ok: false, error: "间隔值必须是 1-1000 的整数" };
+      // 秒级上限 86400（一天）：监控迁移回填用 value=interval_seconds（60-86400）
+      // 的秒级规则；分/时/天沿用旧上限 1000。
+      const max = unit === "s" ? 86400 : 1000;
+      if (!Number.isInteger(value) || value < 1 || value > max) return { ok: false, error: `间隔值必须是 1-${max} 的整数` };
       return { ok: true, rule: { type: "interval", mode: "fixed", value, unit } };
     }
     if (r.mode === "random") {
@@ -71,7 +74,7 @@ export function computeNextRun(rule: ScheduleRule, plannedAt: number, rand: () =
   return plannedAt + (rule.min + rand() * (rule.max - rule.min)) * ms;
 }
 
-const UNIT_NAME: Record<Unit, string> = { m: "分钟", h: "小时", d: "天" };
+const UNIT_NAME: Record<Unit, string> = { m: "分钟", h: "小时", d: "天", s: "秒" };
 
 export function describeSchedule(rule: ScheduleRule): string {
   if (rule.type === "script") return "脚本回写";

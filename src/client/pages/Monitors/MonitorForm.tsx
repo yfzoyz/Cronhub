@@ -1,8 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { LOCAL_TZ, timezoneOptions } from "../Jobs/schedule";
-import { CHANNEL_TYPE_LABEL, type Channel, type Job } from "../../types";
+import ScheduleEditor from "../Jobs/ScheduleEditor";
+import { CHANNEL_TYPE_LABEL, type Channel, type Job, type Schedule } from "../../types";
 import { Badge, Button, Checkbox, cx, Drawer, Field, Input, Segmented, Select, Switch, Textarea, useDrawerClose } from "../../ui";
 import { validateHeadersJson, validateKeyword, validateMonitorUrl, validateName, validateTriggerUrl } from "../../utils/validate";
+
+/** 新建监控的默认调度：固定间隔 5 分钟（与旧版 interval_seconds 默认 300 秒一致） */
+export const EMPTY_MONITOR_SCHEDULE: Schedule = { type: "interval", mode: "fixed", value: 5, unit: "m" };
 
 export type MonitorFormData = {
   id?: number;
@@ -13,9 +17,10 @@ export type MonitorFormData = {
   expected_status: string;
   keyword: string;
   headers_json: string;
-  /** 表单以秒/分钟为单位，提交时换算回 ms/seconds */
+  /** 超时以秒为单位，提交时换算回 ms */
   timeout_sec: number;
-  interval_min: number;
+  /** 探测调度（cron / interval；script 不开放） */
+  schedule: Schedule;
   fail_threshold: number;
   /** 启用状态：1 = 启用，0 = 停用（停用后不探测，可在列表「已停用」筛选里看到） */
   enabled: number;
@@ -37,18 +42,18 @@ export type MonitorFormData = {
 
 export const EMPTY_FORM: MonitorFormData = {
   name: "", url: "", method: "GET", expected_status: "200-299", keyword: "",
-  headers_json: "", timeout_sec: 10, interval_min: 5, fail_threshold: 1,
+  headers_json: "", timeout_sec: 10, schedule: EMPTY_MONITOR_SCHEDULE, fail_threshold: 1,
   enabled: 1,
   notify: 0, channelIds: null, on_down_job_id: 0, on_up_job_id: 0,
   on_down_url: "", on_up_url: "",
   pause_start: "", pause_end: "", timezone: LOCAL_TZ,
 };
 
-type Key = "name" | "url" | "keyword" | "timeout_sec" | "interval_min" | "fail_threshold" | "headers_json" | "expected_status" | "pause" | "on_down_url" | "on_up_url";
+type Key = "name" | "url" | "keyword" | "timeout_sec" | "fail_threshold" | "headers_json" | "expected_status" | "pause" | "on_down_url" | "on_up_url";
 
 const ALL_TOUCHED: Record<Key, boolean> = {
   name: true, url: true, keyword: true, timeout_sec: true,
-  interval_min: true, fail_threshold: true, headers_json: true, expected_status: true,
+  fail_threshold: true, headers_json: true, expected_status: true,
   pause: true, on_down_url: true, on_up_url: true,
 };
 
@@ -89,7 +94,6 @@ function validate(f: MonitorFormData): Record<Key, string | null> {
     url: validateMonitorUrl(f.url),
     keyword: validateKeyword(f.keyword),
     timeout_sec: intIn(f.timeout_sec, 1, 30),
-    interval_min: intIn(f.interval_min, 1, 1440),
     fail_threshold: intIn(f.fail_threshold, 1, 10),
     headers_json: validateHeadersJson(f.headers_json),
     expected_status: validateCodes(f.expected_status),
@@ -138,9 +142,11 @@ export default function MonitorForm({
   open, form, jobs, channels, busy, dirty, onChange, onClose, onSubmit,
 }: Props) {
   const [touched, setTouched] = useState<Partial<Record<Key, boolean>>>({});
+  // 调度预览报错（cron 表达式非法等）由 ScheduleEditor 上报，保存时一并拦截
+  const [schedErr, setSchedErr] = useState<string | null>(null);
 
   const errors = validate(form);
-  const blocked = Object.values(errors).some(Boolean);
+  const blocked = Object.values(errors).some(Boolean) || !!schedErr;
   const set = (patch: Partial<MonitorFormData>) => onChange({ ...form, ...patch });
   const touch = (k: Key) => () => setTouched(t => ({ ...t, [k]: true }));
   const err = (k: Key) => (touched[k] ? errors[k] : null);
@@ -154,7 +160,7 @@ export default function MonitorForm({
   function submit(e: React.FormEvent) {
     e.preventDefault();
     setTouched(ALL_TOUCHED);
-    if (blocked || notifyError) return;
+    if (blocked || notifyError || schedErr) return;
     onSubmit();
   }
 
@@ -212,19 +218,12 @@ export default function MonitorForm({
         </Group>
 
         <Group title="探测设置">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <Field label="超时（秒）" error={err("timeout_sec")}>
               {({ id, describedBy }) => (
                 <Input id={id} aria-describedby={describedBy} invalid={!!err("timeout_sec")}
                   type="number" min={1} max={30} value={form.timeout_sec} onBlur={touch("timeout_sec")}
                   onChange={e => set({ timeout_sec: Number(e.target.value) })} />
-              )}
-            </Field>
-            <Field label="间隔（分钟）" hint="平台每分钟唤醒" error={err("interval_min")}>
-              {({ id, describedBy }) => (
-                <Input id={id} aria-describedby={describedBy} invalid={!!err("interval_min")}
-                  type="number" min={1} max={1440} value={form.interval_min} onBlur={touch("interval_min")}
-                  onChange={e => set({ interval_min: Number(e.target.value) })} />
               )}
             </Field>
             <Field label="失败阈值" hint="连续失败 N 次才判定离线，防止瞬时抖动误报" error={err("fail_threshold")}>
@@ -235,6 +234,14 @@ export default function MonitorForm({
               )}
             </Field>
           </div>
+          <Field label="探测调度" hint="固定/随机间隔或 cron 表达式；cron 按下方时区算墙上时间">
+            {() => (
+              <ScheduleEditor value={form.schedule} timezone={form.timezone}
+                onTimezoneChange={tz => set({ timezone: tz })}
+                onError={setSchedErr} types={["interval", "cron"]}
+                onChange={schedule => set({ schedule })} />
+            )}
+          </Field>
           <Field label="暂停时段（可选）" hint="窗口内跳过探测，不产生心跳与告警；支持跨天（如 22:00 至 06:00）" error={err("pause")}>
             {({ id }) => (
               <div className={cx(

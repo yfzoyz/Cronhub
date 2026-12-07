@@ -3,7 +3,7 @@ import { fmtCronExprTz } from "../../utils/time";
 
 export const EMPTY_SCHEDULE: Schedule = { type: "interval", mode: "fixed", value: 45, unit: "m" };
 
-const UNIT_NAME: Record<string, string> = { m: "分钟", h: "小时", d: "天" };
+const UNIT_NAME: Record<string, string> = { m: "分钟", h: "小时", d: "天", s: "秒" };
 
 /** 本机时区（新建任务时区下拉的默认值） */
 export const LOCAL_TZ: string = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";

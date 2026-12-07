@@ -62,6 +62,8 @@ export type MonitorRow = {
   headers_json: string | null;
   timeout_ms: number;
   interval_seconds: number;
+  /** 探测调度规则（cron / interval JSON）；NULL = 回落到 interval_seconds（旧监控迁移前） */
+  schedule_json: string | null;
   enabled: number;
   /** 状态变化推送开关：1 = 推送，0 = 静默 */
   notify: number;

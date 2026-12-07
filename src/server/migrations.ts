@@ -139,6 +139,18 @@ const MIGRATIONS: Migration[] = [
       "ALTER TABLE monitors ADD COLUMN on_up_url TEXT",
     ],
   },
+  {
+    // 监控日历式调度：schedule_json（cron / interval，与任务共用 schedule.ts
+    // 规则；script 不支持）。timezone 列已存在（id 4 暂停时段），直接复用为
+    // cron 生效时区。回填：现有监控按 interval_seconds 生成等价固定间隔
+    // （单位 s），探测节律与之前完全一致。
+    id: 7,
+    name: "monitor-schedule-json",
+    statements: [
+      "ALTER TABLE monitors ADD COLUMN schedule_json TEXT",
+      "UPDATE monitors SET schedule_json = json_object('type','interval','mode','fixed','value', interval_seconds, 'unit','s') WHERE schedule_json IS NULL",
+    ],
+  },
 ];
 
 let migrated = false;

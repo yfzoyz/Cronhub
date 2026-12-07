@@ -13,6 +13,7 @@ import MonitorCard from "./MonitorCard";
 import MonitorDetail from "./MonitorDetail";
 import MonitorForm, { EMPTY_FORM, type MonitorFormData } from "./MonitorForm";
 import { LOCAL_TZ } from "../Jobs/schedule";
+import { monitorSchedule } from "./shared";
 import MonitorRow from "./MonitorRow";
 import MonitorsCleanupDialog from "./MonitorsCleanupDialog";
 import StatusPageDialog from "../../components/StatusPageDialog";
@@ -107,7 +108,7 @@ export default function Monitors() {
       expected_status: m.expected_status, keyword: m.keyword ?? "",
       headers_json: m.headers_json ?? "",
       timeout_sec: Math.round(m.timeout_ms / 1000),
-      interval_min: Math.round(m.interval_seconds / 60),
+      schedule: monitorSchedule(m),
       fail_threshold: m.fail_threshold,
       enabled: m.enabled ?? 1,
       pause_start: m.pause_start ?? "", pause_end: m.pause_end ?? "",
@@ -127,7 +128,7 @@ export default function Monitors() {
       keyword: rest.keyword.trim(),
       headers_json: rest.headers_json.trim(),
       timeout_ms: rest.timeout_sec * 1000,
-      interval_seconds: rest.interval_min * 60,
+      schedule_json: JSON.stringify(rest.schedule),
       pause_start: rest.pause_start || null,
       pause_end: rest.pause_end || null,
       timezone: rest.timezone || null,

@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS monitors (
   headers_json TEXT,
   timeout_ms INTEGER NOT NULL DEFAULT 10000,
   interval_seconds INTEGER NOT NULL DEFAULT 300,
+  -- 探测调度规则（cron / interval JSON，与任务共用 schedule.ts；NULL = 回落到 interval_seconds）
+  schedule_json TEXT,
   enabled INTEGER NOT NULL DEFAULT 1,
   notify INTEGER NOT NULL DEFAULT 0,
   notify_channel_ids TEXT,

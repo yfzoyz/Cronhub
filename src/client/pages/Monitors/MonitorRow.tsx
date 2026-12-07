@@ -5,7 +5,7 @@ import type { Heartbeat, Monitor } from "../../types";
 import { relativeTime } from "../../utils/time";
 import { safeHttpUrl } from "../../utils/url";
 import HeartbeatBar from "../../ui/HeartbeatBar";
-import { statusBadge } from "./shared";
+import { describeMonitorSchedule, statusBadge } from "./shared";
 
 type Props = {
   monitor: Monitor;
@@ -52,7 +52,7 @@ export default function MonitorRow({ monitor: m, beats, probing, onToggle, onPro
         )}
       </td>
       <td className="p-3 text-xs whitespace-nowrap">
-        <div className="text-fg-muted">每 {Math.round(m.interval_seconds / 60)} 分钟</div>
+        <div className="text-fg-muted">{describeMonitorSchedule(m)}</div>
         {m.enabled === 1 ? (
           <div className="mt-0.5 tabular-nums text-fg-muted">
             下次 <span className="text-fg-subtle">{relativeTime(m.next_run_at)}</span>

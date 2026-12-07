@@ -10,6 +10,7 @@ import {
   getSetting,
 } from "./settings";
 import { checkPublicUrl, isDangerousHeader } from "./ssrf";
+import { computeNextRun, validateSchedule } from "./schedule";
 import type { Env, MonitorRow } from "./types";
 
 /** 单轮探测并发度：单探测最坏 30s 超时，并发 5 压住 cron 触发的墙钟窗口。 */
@@ -440,6 +441,36 @@ function monitorNotifyTargets(monitor: MonitorRow, channels: ChannelRow[]): Chan
   }
 }
 
+/** 下次探测时间的三种结论：ok=按规则算出；invalid=schedule_json 损坏；
+ * fallback=schedule_json 为 NULL，用旧 interval_seconds 回落。 */
+export type NextProbe =
+  | { kind: "ok"; nextRunAt: number }
+  | { kind: "invalid" }
+  | { kind: "fallback" };
+
+/**
+ * 按 schedule_json 算下次探测时间（与任务调度同规则，cron 按 monitor.timezone
+ * 算墙上时间；script 不支持，视为损坏）。算出的时间仍在过去（停机/漏跑积压）
+ * 时从 now 重算快进，本轮立即补探一次，之后恢复正常节奏。
+ */
+export function nextProbeAt(
+  monitor: Pick<MonitorRow, "schedule_json" | "next_run_at" | "timezone">,
+  now: number,
+): NextProbe {
+  if (!monitor.schedule_json) return { kind: "fallback" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(monitor.schedule_json);
+  } catch {
+    return { kind: "invalid" };
+  }
+  const v = validateSchedule(parsed);
+  if (!v.ok || v.rule.type === "script") return { kind: "invalid" };
+  let next = computeNextRun(v.rule, monitor.next_run_at, Math.random, monitor.timezone ?? undefined);
+  if (next <= now) next = computeNextRun(v.rule, now, Math.random, monitor.timezone ?? undefined);
+  return { kind: "ok", nextRunAt: next };
+}
+
 export async function runDueMonitors(
   env: Env,
   now: number = Date.now(),
@@ -475,13 +506,28 @@ export async function runDueMonitors(
         }
         return;
       }
+      // 调度规则：schedule_json 为准；损坏 → next_run_at 推进 +30 分钟降温、
+      // 本轮跳过探测（复用乐观锁，不与并发认领冲突）；NULL → 回落 interval_seconds。
+      const probe = nextProbeAt(monitor, now);
+      let newNext: number;
+      if (probe.kind === "invalid") {
+        await env.DB.prepare(
+          "UPDATE monitors SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1",
+        )
+          .bind(now + 30 * 60_000, now, monitor.id, monitor.next_run_at)
+          .run();
+        return;
+      }
+      newNext = probe.kind === "ok"
+        ? probe.nextRunAt
+        : now + monitor.interval_seconds * 1000;
       // 预算预占须在认领之前：耗尽时跳过本轮且不落库（保持到期，下分钟再探）
       if (budget && !budget.tryAcquire()) return;
       // 乐观锁认领：先推进 next_run_at 再探测，多 isolate 并发时只有一个实例执行
       const claim = await env.DB.prepare(
         "UPDATE monitors SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1",
       )
-        .bind(now + monitor.interval_seconds * 1000, now, monitor.id, monitor.next_run_at)
+        .bind(newNext, now, monitor.id, monitor.next_run_at)
         .run();
       if ((claim.meta.changes ?? 0) !== 1) return;
 

@@ -4,7 +4,7 @@ import type { Heartbeat, Monitor } from "../../types";
 import { relativeTime } from "../../utils/time";
 import { linkUrlLabel, safeHttpUrl } from "../../utils/url";
 import HeartbeatBar from "../../ui/HeartbeatBar";
-import { statusBadge } from "./shared";
+import { describeMonitorSchedule, statusBadge } from "./shared";
 
 type Props = {
   monitor: Monitor;
@@ -54,7 +54,7 @@ export default function MonitorCard({ monitor: m, beats, probing, onToggle, onPr
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-muted">
         <span className="inline-flex items-center gap-1.5 tabular-nums">
-          <Timer className="size-3.5 shrink-0" aria-hidden />每 {Math.round(m.interval_seconds / 60)} 分钟
+          <Timer className="size-3.5 shrink-0" aria-hidden />{describeMonitorSchedule(m)}
         </span>
         {m.pause_start && m.pause_end && (
           <span className="text-fg-subtle">暂停 {m.pause_start}–{m.pause_end}</span>
