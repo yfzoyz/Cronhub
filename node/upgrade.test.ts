@@ -4,20 +4,27 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildUpgradeCommand,
   combineDirHash,
   fetchLatestRelease,
   fetchRemoteDirHash,
+  findLatestProgressFile,
   gitBlobSha,
   handleUpgradeApply,
   handleUpgradeCheck,
+  handleUpgradeProgress,
   handleVersion,
   hasContentUpdate,
   isValidSha,
   readLocalDirHash,
+  readUpgradeProgress,
   readVersion,
+  UPGRADE_PROGRESS_STALE_MS,
+  UPGRADE_STEPS,
+  writeProgressFile,
   type UpgradeDeps,
 } from "./upgrade";
 
@@ -375,7 +382,7 @@ describe("handleUpgradeApply", () => {
     writeFileSync(join(srcDir, "dist-node", "version.json"), JSON.stringify({ commit: "b".repeat(40), builtAt: "2026-12-08T00:00:00Z" }));
     writeFileSync(join(srcDir, "dist-node", "public", "index.html"), "<html>new</html>\n");
     writeFileSync(join(srcDir, "src", "schema.sql"), "-- new schema\n");
-    const deps = makeDeps(home, appDir, { spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` } });
+    const deps = makeDeps(home, appDir, { verifyUrl: "", spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` } });
     const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), deps);
     expect(res.status).toBe(200);
     const data = (await body(res)).data as Record<string, unknown>;
@@ -401,11 +408,285 @@ describe("handleUpgradeApply", () => {
     const appDir = makeAppDir(home);
     mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
     const bin = fakeBin(home, "sleep 2");
-    const deps = makeDeps(home, appDir, { spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` } });
+    const deps = makeDeps(home, appDir, { verifyUrl: "", spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` } });
     const req = () => new Request("http://x/api/upgrade/apply", { method: "POST" });
     const [r1, r2] = await Promise.all([handleUpgradeApply(req(), deps), handleUpgradeApply(req(), deps)]);
     expect([r1.status, r2.status].sort()).toEqual([200, 409]);
     await sleep(2500);
     rmSync(home, { recursive: true, force: true });
   }, 15_000);
+
+  it("启动时在备份目录写初始进度：前两步完成，当前步骤是拉取代码", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    // fake git 故意睡 3 秒：apply 返回后脚本还在拉取阶段，初始进度可断言
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), "#!/bin/bash\nsleep 3\n");
+    writeFileSync(join(bin, "devil"), "#!/bin/bash\nexit 0\n");
+    chmodSync(join(bin, "git"), 0o755);
+    chmodSync(join(bin, "devil"), 0o755);
+    const srcDir = join(home, "cronhub-src");
+    mkdirSync(join(srcDir, ".git"), { recursive: true });
+    mkdirSync(join(srcDir, "dist-node", "public"), { recursive: true });
+    mkdirSync(join(srcDir, "src"), { recursive: true });
+    writeFileSync(join(srcDir, "dist-node", "app.js"), "// new app\n");
+    writeFileSync(join(srcDir, "dist-node", "version.json"), JSON.stringify({ commit: "b".repeat(40), builtAt: "2026-12-08T00:00:00Z" }));
+    writeFileSync(join(srcDir, "dist-node", "public", "index.html"), "<html>new</html>\n");
+    writeFileSync(join(srcDir, "src", "schema.sql"), "-- new schema\n");
+    const deps = makeDeps(home, appDir, { verifyUrl: "", spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` } });
+    const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), deps);
+    expect(res.status).toBe(200);
+    const data = (await body(res)).data as Record<string, unknown>;
+    const pf = join(data.backupDir as string, "progress.json");
+    const initial = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+    expect(initial.status).toBe("running");
+    expect(initial.stepIndex).toBe(2);
+    expect(initial.step).toBe("拉取代码");
+    expect(initial.totalSteps).toBe(6);
+    // 脚本跑完：进度走到 done
+    for (let i = 0; i < 100; i++) {
+      const cur = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+      if (cur.status === "done") break;
+      await sleep(100);
+    }
+    const done = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+    expect(done.status).toBe("done");
+    expect(done.stepIndex).toBe(6);
+    expect(done.step).toBe("完成");
+    await sleep(300);
+    rmSync(home, { recursive: true, force: true });
+  }, 15_000);
+
+  it("进度文件显示 running 且新鲜时，第二次 apply 返回 409（重启后内存标记已丢也能拦住）", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const dir = join(home, "cronhub-upgrade-backup", "20261207-100000");
+    mkdirSync(dir, { recursive: true });
+    const now = new Date().toISOString();
+    writeProgressFile(join(dir, "progress.json"), {
+      status: "running",
+      stepIndex: 4,
+      totalSteps: 6,
+      step: "重启服务",
+      error: "",
+      startedAt: now,
+      updatedAt: now,
+      backupDir: dir,
+    });
+    const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), makeDeps(home, appDir));
+    expect(res.status).toBe(409);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("验证上线：首页返回 200 时进度走到 done", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const marker = join(home, "restarted.txt");
+    const bin = fakeBin(home, `echo "restarted $*" > "${marker}"`);
+    const srcDir = join(home, "cronhub-src");
+    mkdirSync(join(srcDir, ".git"), { recursive: true });
+    mkdirSync(join(srcDir, "dist-node", "public"), { recursive: true });
+    mkdirSync(join(srcDir, "src"), { recursive: true });
+    writeFileSync(join(srcDir, "dist-node", "app.js"), "// new app\n");
+    writeFileSync(join(srcDir, "dist-node", "version.json"), JSON.stringify({ commit: "b".repeat(40), builtAt: "2026-12-08T00:00:00Z" }));
+    writeFileSync(join(srcDir, "dist-node", "public", "index.html"), "<html>new</html>\n");
+    writeFileSync(join(srcDir, "src", "schema.sql"), "-- new schema\n");
+    const server = createServer((_req, res) => {
+      res.writeHead(200);
+      res.end("ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const deps = makeDeps(home, appDir, {
+      verifyUrl: `http://127.0.0.1:${port}/`,
+      spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), deps);
+    expect(res.status).toBe(200);
+    const data = (await body(res)).data as Record<string, unknown>;
+    const pf = join(data.backupDir as string, "progress.json");
+    for (let i = 0; i < 100; i++) {
+      const cur = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+      if (cur.status === "done") break;
+      await sleep(100);
+    }
+    const done = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+    expect(done.status).toBe("done");
+    expect(done.stepIndex).toBe(6);
+    expect(existsSync(marker)).toBe(true);
+    expect(readFileSync(join(appDir, "app.js"), "utf8")).toBe("// new app\n");
+    server.close();
+    await sleep(300);
+    rmSync(home, { recursive: true, force: true });
+  }, 15_000);
+
+  it("验证上线：首页一直不通时进度报 failed（不卡住）", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const bin = fakeBin(home, "exit 0");
+    const srcDir = join(home, "cronhub-src");
+    mkdirSync(join(srcDir, ".git"), { recursive: true });
+    mkdirSync(join(srcDir, "dist-node", "public"), { recursive: true });
+    mkdirSync(join(srcDir, "src"), { recursive: true });
+    writeFileSync(join(srcDir, "dist-node", "app.js"), "// new app\n");
+    writeFileSync(join(srcDir, "dist-node", "version.json"), JSON.stringify({ commit: "b".repeat(40), builtAt: "2026-12-08T00:00:00Z" }));
+    writeFileSync(join(srcDir, "dist-node", "public", "index.html"), "<html>new</html>\n");
+    writeFileSync(join(srcDir, "src", "schema.sql"), "-- new schema\n");
+    const deps = makeDeps(home, appDir, {
+      verifyUrl: "http://127.0.0.1:1/",
+      spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), deps);
+    expect(res.status).toBe(200);
+    const data = (await body(res)).data as Record<string, unknown>;
+    const pf = join(data.backupDir as string, "progress.json");
+    // 验证循环最多 15 次重试（每次 curl 立即拒连 + 睡 1 秒），约 15 秒后报 failed
+    for (let i = 0; i < 200; i++) {
+      const cur = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+      if (cur.status === "failed") break;
+      await sleep(100);
+    }
+    const failed = JSON.parse(readFileSync(pf, "utf8")) as Record<string, unknown>;
+    expect(failed.status).toBe("failed");
+    expect(failed.step).toBe("验证上线");
+    expect(String(failed.error)).toMatch(/验证上线失败/);
+    await sleep(300);
+    rmSync(home, { recursive: true, force: true });
+  }, 40_000);
+});
+
+describe("升级进度（进度文件与接口）", () => {
+  it("没有升级过时返回 idle", () => {
+    const home = tmpHome();
+    expect(readUpgradeProgress(home)).toMatchObject({
+      status: "idle",
+      stepIndex: 0,
+      totalSteps: 6,
+      steps: [...UPGRADE_STEPS],
+    });
+    expect(findLatestProgressFile(home)).toBe(null);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("writeProgressFile 写入后能读回；只认含 progress.json 的最新备份目录", () => {
+    const home = tmpHome();
+    const base = join(home, "cronhub-upgrade-backup");
+    const oldDir = join(base, "20261207-100000");
+    const newDir = join(base, "20261207-110000");
+    mkdirSync(oldDir, { recursive: true });
+    mkdirSync(newDir, { recursive: true });
+    // 更新的空备份目录（没有 progress.json）不影响查找
+    mkdirSync(join(base, "20261207-120000"), { recursive: true });
+    const now = new Date().toISOString();
+    writeProgressFile(join(newDir, "progress.json"), {
+      status: "running",
+      stepIndex: 3,
+      totalSteps: 6,
+      step: "复制文件",
+      error: "",
+      startedAt: now,
+      updatedAt: now,
+      backupDir: newDir,
+    });
+    expect(findLatestProgressFile(home)).toBe(join(newDir, "progress.json"));
+    expect(readUpgradeProgress(home)).toMatchObject({
+      status: "running",
+      stepIndex: 3,
+      step: "复制文件",
+      backupDir: newDir,
+    });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("running 超过 10 分钟没更新视为已中断，报 failed", () => {
+    const home = tmpHome();
+    const dir = join(home, "cronhub-upgrade-backup", "20261207-100000");
+    mkdirSync(dir, { recursive: true });
+    const stale = new Date(Date.now() - UPGRADE_PROGRESS_STALE_MS - 60_000).toISOString();
+    writeProgressFile(join(dir, "progress.json"), {
+      status: "running",
+      stepIndex: 4,
+      totalSteps: 6,
+      step: "重启服务",
+      error: "",
+      startedAt: stale,
+      updatedAt: stale,
+      backupDir: dir,
+    });
+    const p = readUpgradeProgress(home);
+    expect(p.status).toBe("failed");
+    expect(p.error).toMatch(/10 分钟/);
+    expect(p.step).toBe("重启服务");
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("进度文件损坏时报 failed，不抛错", () => {
+    const home = tmpHome();
+    const dir = join(home, "cronhub-upgrade-backup", "20261207-100000");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "progress.json"), "{bad json");
+    const p = readUpgradeProgress(home);
+    expect(p.status).toBe("failed");
+    expect(p.error).toMatch(/损坏/);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("handleUpgradeProgress：未登录 401；没有进度时返回 idle", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const noAuth = makeDeps(home, appDir, { isAdmin: async () => false });
+    expect((await handleUpgradeProgress(new Request("http://x/api/upgrade/progress"), noAuth)).status).toBe(401);
+    const res = await handleUpgradeProgress(new Request("http://x/api/upgrade/progress"), makeDeps(home, appDir));
+    expect(res.status).toBe(200);
+    expect(((await body(res)).data as Record<string, unknown>).status).toBe("idle");
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("buildUpgradeCommand（带进度上报）", () => {
+  it("传 progressFile 时含进度函数、步骤打点、失败守卫与验证步骤", () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
+    const progressFile = join(home, "cronhub-upgrade-backup", "20261207-100000", "progress.json");
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir), progressFile);
+    expect(cmd).toContain(`PROGRESS_FILE="${progressFile}"`);
+    expect(cmd).toContain(`VERIFY_URL="https://test.ct8.pl/"`);
+    expect(cmd).toContain("progress() {");
+    expect(cmd).toContain('fail() { progress "$1" failed');
+    expect(cmd).toContain('progress 2 running "拉取代码"');
+    expect(cmd).toContain('fail 2 "拉取代码" "拉取代码失败"');
+    expect(cmd).toContain('progress 3 running "复制文件"');
+    expect(cmd).toContain('progress 4 running "重启服务"');
+    expect(cmd).toContain('progress 5 running "验证上线"');
+    expect(cmd).toContain("curl -sk -o /dev/null -w '%{http_code}'");
+    expect(cmd).toContain('fail 5 "验证上线"');
+    expect(cmd).toContain('progress 6 done "完成"');
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("不传 progressFile 时不含任何进度代码（旧命令原样）", () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir));
+    expect(cmd).not.toContain("PROGRESS_FILE");
+    expect(cmd).not.toContain("progress()");
+    expect(cmd).not.toContain("fail()");
+    expect(cmd).not.toContain("curl");
+    expect(cmd).toContain("git fetch --depth 1 origin serv00-ct8");
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("verifyUrl 为空时跳过验证步骤", () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir, { verifyUrl: "" }), join(home, "p.json"));
+    expect(cmd).not.toContain("curl");
+    expect(cmd).not.toContain('progress 5 running "验证上线"');
+    expect(cmd).toContain('progress 6 done "完成"');
+    rmSync(home, { recursive: true, force: true });
+  });
 });

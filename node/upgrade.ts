@@ -13,8 +13,8 @@
 // 注意：升级不再调 oneclick.sh（oneclick 只做全新安装）；升级步骤
 // 由 buildUpgradeCommand 拼装（git 拉取分支 + 拷文件 + devil 重启），
 // 测试覆盖命令内容。
-import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 
@@ -33,6 +33,129 @@ export const treesUrl = (ref: string): string =>
 export const DIST_NODE_PREFIX = "dist-node/";
 /** 每次构建都会变（builtAt），不参与内容比较。 */
 export const EXCLUDED_FROM_HASH = "dist-node/version.json";
+
+/** 一键升级的步骤（前后端共用同一份顺序；前端进度条按此渲染）。 */
+export const UPGRADE_STEPS = [
+  "备份数据库",
+  "备份站点目录",
+  "拉取代码",
+  "复制文件",
+  "重启服务",
+  "验证上线",
+] as const;
+
+export type UpgradeProgressStatus = "idle" | "running" | "done" | "failed";
+
+export type UpgradeProgress = {
+  status: UpgradeProgressStatus;
+  /** 已完成步数（0..totalSteps） */
+  stepIndex: number;
+  totalSteps: number;
+  /** 当前步骤名；全部完成时为"完成" */
+  step: string;
+  steps: string[];
+  error: string;
+  startedAt: string | null;
+  updatedAt: string | null;
+  /** 进度文件所在的升级备份目录（没有进度时为 null） */
+  backupDir: string | null;
+};
+
+/** running 状态超过这么久没有更新，视为升级进程已中断（不等它一辈子）。 */
+export const UPGRADE_PROGRESS_STALE_MS = 10 * 60 * 1000;
+
+/** 写进度文件（Node 侧：升级启动时写初始状态；bash 侧用同格式覆盖更新）。 */
+export function writeProgressFile(
+  file: string,
+  state: Omit<UpgradeProgress, "steps" | "backupDir"> & { steps?: string[]; backupDir?: string | null },
+): void {
+  const full: UpgradeProgress = { steps: [...UPGRADE_STEPS], backupDir: null, ...state };
+  writeFileSync(file, `${JSON.stringify(full)}\n`, "utf8");
+}
+
+/** 找到最新的升级进度文件：备份目录按时间戳命名，字典序即时间序；
+ * 只认含有 progress.json 的目录（旧的手动备份目录里没有）。 */
+export function findLatestProgressFile(home: string): string | null {
+  const base = join(home, "cronhub-upgrade-backup");
+  let names: string[];
+  try {
+    names = readdirSync(base);
+  } catch {
+    return null;
+  }
+  const dirs = names
+    .filter((n) => {
+      try {
+        return statSync(join(base, n)).isDirectory();
+      } catch {
+        return false;
+      }
+    })
+    .sort()
+    .reverse();
+  for (const d of dirs) {
+    const p = join(base, d, "progress.json");
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+/** 读最新一次升级的进度（状态在磁盘上，服务重启后照样能读到）。
+ * 没有升级过返回 idle；running 但超过 10 分钟没更新视为已中断，报 failed。 */
+export function readUpgradeProgress(home: string): UpgradeProgress {
+  const idle: UpgradeProgress = {
+    status: "idle",
+    stepIndex: 0,
+    totalSteps: UPGRADE_STEPS.length,
+    step: "",
+    steps: [...UPGRADE_STEPS],
+    error: "",
+    startedAt: null,
+    updatedAt: null,
+    backupDir: null,
+  };
+  const file = findLatestProgressFile(home);
+  if (!file) return idle;
+  const backupDir = dirname(file);
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const status =
+      raw.status === "running" || raw.status === "done" || raw.status === "failed" ? raw.status : "failed";
+    const stepIndex =
+      typeof raw.stepIndex === "number" && Number.isFinite(raw.stepIndex)
+        ? Math.max(0, Math.min(UPGRADE_STEPS.length, Math.floor(raw.stepIndex)))
+        : 0;
+    const updatedAt = typeof raw.updatedAt === "string" ? raw.updatedAt : null;
+    const startedAt = typeof raw.startedAt === "string" ? raw.startedAt : null;
+    const error = typeof raw.error === "string" ? raw.error : "";
+    const step =
+      typeof raw.step === "string" && raw.step
+        ? raw.step
+        : stepIndex >= UPGRADE_STEPS.length
+          ? "完成"
+          : (UPGRADE_STEPS[stepIndex] ?? "");
+    let out: UpgradeProgress = {
+      status,
+      stepIndex,
+      totalSteps: UPGRADE_STEPS.length,
+      step,
+      steps: [...UPGRADE_STEPS],
+      error,
+      startedAt,
+      updatedAt,
+      backupDir,
+    };
+    if (status === "running") {
+      const t = updatedAt ? Date.parse(updatedAt) : NaN;
+      if (Number.isNaN(t) || Date.now() - t > UPGRADE_PROGRESS_STALE_MS) {
+        out = { ...out, status: "failed", error: "升级过程超过 10 分钟没有进展，可能已中断" };
+      }
+    }
+    return out;
+  } catch {
+    return { ...idle, status: "failed", error: "进度文件损坏，无法读取", backupDir };
+  }
+}
 
 export function isValidSha(s: string): boolean {
   return SHA_RE.test(s);
@@ -170,6 +293,8 @@ export type UpgradeDeps = {
   fetchFn?: typeof fetch;
   /** 测试注入：spawn 实现（默认 node:child_process 的 spawn） */
   spawnImpl?: typeof spawn;
+  /** 测试注入：验证上线用的地址（默认 https://<domain>/）；传 "" 跳过验证 */
+  verifyUrl?: string;
   /** 测试注入：附加到升级子进程的环境变量（如 fake git/devil 的 PATH） */
   spawnEnv?: NodeJS.ProcessEnv;
 };
@@ -215,46 +340,95 @@ export async function handleUpgradeCheck(req: Request, deps: UpgradeDeps): Promi
 
 let upgradeRunning = false;
 
+/** 升级进度查询（仅管理员）：最新一次升级的步骤状态；没有升级过返回 idle。 */
+export async function handleUpgradeProgress(req: Request, deps: UpgradeDeps): Promise<Response> {
+  if (!(await deps.isAdmin(req))) return jsonErr("未登录", 401);
+  return jsonOk(readUpgradeProgress(deps.home));
+}
+
 /**
  * 内置升级命令（oneclick.sh 只做全新安装，升级不再经过它）：
  * 拉取 ~/cronhub-src 到 serv00-ct8（没有就 clone）→ 拷 dist-node 的
  * app.js、version.json、public/、src/schema.sql 到站点目录 → 权限
- * → devil www restart。只换程序文件，不碰 config.json 与 cronhub.db。
+ * → devil www restart → 验证首页 200。只换程序文件，不碰 config.json 与 cronhub.db。
+ * 传了 progressFile 时，关键步骤前后往进度文件写状态（见 progress()/fail()），
+ * 服务重启后新进程照样能读到；不传时保持原来的纯命令。
  */
-export function buildUpgradeCommand(deps: UpgradeDeps): string {
+export function buildUpgradeCommand(deps: UpgradeDeps, progressFile?: string): string {
   const srcDir = join(deps.home, "cronhub-src");
+  // 验证上线用的地址：默认站点的 https 首页；传空字符串时跳过验证（单元测试用）。
+  const verifyUrl = deps.verifyUrl === undefined ? `https://${deps.domain}/` : deps.verifyUrl;
   const lines: string[] = ["set -e"];
+  // progress <已完成步数> <running|done|failed> <当前步骤名> <错误文本>：
+  // 错误文本只用固定文案（无引号/反斜杠/换行），printf 直接写 JSON 是安全的。
+  if (progressFile) {
+    lines.push(
+      `PROGRESS_FILE="${progressFile}"`,
+      `VERIFY_URL="${verifyUrl}"`,
+      `progress() { local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{"status":"%s","stepIndex":%s,"totalSteps":6,"step":"%s","error":"%s","updatedAt":"%s"}\\n' "$2" "$1" "$3" "$4" "$now" > "$PROGRESS_FILE.tmp" && mv "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" || true; }`,
+      `fail() { progress "$1" failed "$2" "$3" || true; exit 1; }`,
+    );
+  }
+  // 有进度文件时在关键步骤前后打点；没有时不产生空行（保持旧命令原样）。
+  const mark = (idx: number, status: "running" | "done", step: string): void => {
+    if (progressFile) lines.push(`progress ${idx} ${status} "${step}" "" || true`);
+  };
+  const guard = (idx: number, step: string, err: string): string =>
+    progressFile ? ` || fail ${idx} "${step}" "${err}"` : "";
+  mark(2, "running", "拉取代码");
   if (!existsSync(join(srcDir, ".git"))) {
     lines.push(
-      `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}"`,
+      `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}"${guard(2, "拉取代码", "拉取代码失败")}`,
     );
   } else {
     lines.push(
-      `cd "${srcDir}" && git fetch --depth 1 origin ${GITHUB_BRANCH} && git reset --hard origin/${GITHUB_BRANCH}`,
+      `cd "${srcDir}" && git fetch --depth 1 origin ${GITHUB_BRANCH} && git reset --hard origin/${GITHUB_BRANCH}${guard(2, "拉取代码", "拉取代码失败")}`,
     );
   }
-  lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "分支里没有 dist-node/app.js"; exit 1; }`);
-  lines.push(`mkdir -p "${deps.appDir}/src"`);
-  lines.push(`cp "${srcDir}/dist-node/app.js" "${deps.appDir}/app.js"`);
+  if (progressFile) {
+    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || fail 2 "拉取代码" "分支里没有 dist-node/app.js"`);
+  } else {
+    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "分支里没有 dist-node/app.js"; exit 1; }`);
+  }
+  mark(3, "running", "复制文件");
+  lines.push(`mkdir -p "${deps.appDir}/src"${guard(3, "复制文件", "复制文件失败")}`);
+  lines.push(`cp "${srcDir}/dist-node/app.js" "${deps.appDir}/app.js"${guard(3, "复制文件", "复制文件失败")}`);
   lines.push(
     `cp "${srcDir}/dist-node/version.json" "${deps.appDir}/version.json" 2>/dev/null || echo "警告: 分支里没有 version.json（旧构建）"`,
   );
-  lines.push(`rm -rf "${deps.appDir}/public"`);
-  lines.push(`cp -r "${srcDir}/dist-node/public" "${deps.appDir}/public"`);
-  lines.push(`cp "${srcDir}/src/schema.sql" "${deps.appDir}/src/schema.sql"`);
-  lines.push(`chmod -R a+rX "${deps.appDir}/public"`);
-  lines.push(`chmod 644 "${deps.appDir}/app.js" "${deps.appDir}/version.json"`);
-  lines.push(`devil www restart "${deps.domain}"`);
+  lines.push(`rm -rf "${deps.appDir}/public"${guard(3, "复制文件", "复制文件失败")}`);
+  lines.push(`cp -r "${srcDir}/dist-node/public" "${deps.appDir}/public"${guard(3, "复制文件", "复制文件失败")}`);
+  lines.push(`cp "${srcDir}/src/schema.sql" "${deps.appDir}/src/schema.sql"${guard(3, "复制文件", "复制文件失败")}`);
+  lines.push(`chmod -R a+rX "${deps.appDir}/public"${guard(3, "复制文件", "复制文件失败")}`);
+  lines.push(`chmod 644 "${deps.appDir}/app.js" "${deps.appDir}/version.json"${guard(3, "复制文件", "复制文件失败")}`);
+  mark(4, "running", "重启服务");
+  lines.push(`devil www restart "${deps.domain}"${guard(4, "重启服务", "重启服务失败")}`);
+  if (progressFile) {
+    if (verifyUrl) {
+      mark(5, "running", "验证上线");
+      lines.push(`code="000"`);
+      lines.push(
+        `for i in $(seq 1 15); do code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 "$VERIFY_URL" 2>/dev/null || echo "000"); [ "$code" = "200" ] && break; sleep 1; done`,
+      );
+      lines.push(`[ "$code" = "200" ] || fail 5 "验证上线" "验证上线失败：首页返回 $code"`);
+    }
+    mark(6, "done", "完成");
+  }
   return lines.join("\n");
 }
 
 /** 一键升级：先备份当前站点目录，再 detached 后台跑内置升级命令，
  * 立即返回 {upgrading:true}。命令末尾会 devil www restart，旧进程被
- * 新进程取代；前端轮询 /api/upgrade/check 直到 updateAvailable 变成 false。 */
+ * 新进程取代；进度写在备份目录的 progress.json 里，前端轮询
+ * /api/upgrade/progress 看步骤，不再只靠 /api/upgrade/check 的
+ * updateAvailable 判定成败（站上代码比最新发行版新时它永远是 true，
+ * 之前会让已完成的升级误报失败）。 */
 export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promise<Response> {
   if (upgradeRunning) return jsonErr("升级已在进行中", 409);
   if (!(await deps.isAdmin(req))) return jsonErr("未登录", 401);
   if (upgradeRunning) return jsonErr("升级已在进行中", 409);
+  // 服务重启后内存标记会丢：再看进度文件，running 且新鲜说明上一次升级还没跑完
+  if (readUpgradeProgress(deps.home).status === "running") return jsonErr("升级已在进行中", 409);
   upgradeRunning = true;
   try {
     deps.checkpoint?.();
@@ -265,8 +439,22 @@ export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promi
     }
     mkdirSync(backupDir, { recursive: true });
     cpSync(deps.appDir, backupDir, { recursive: true });
+    // 进度文件：前两步（备份数据库、备份站点目录）已在上面同步做完，写在备份目录里，
+    // 服务重启后新进程照样能读到
+    const progressFile = join(backupDir, "progress.json");
+    const nowIso = new Date().toISOString();
+    writeProgressFile(progressFile, {
+      status: "running",
+      stepIndex: 2,
+      totalSteps: UPGRADE_STEPS.length,
+      step: UPGRADE_STEPS[2],
+      error: "",
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      backupDir,
+    });
     const logPath = join(backupDir, "upgrade.log");
-    const cmd = buildUpgradeCommand(deps);
+    const cmd = buildUpgradeCommand(deps, progressFile);
     const logFd = openSync(logPath, "a");
     const spawnFn = deps.spawnImpl ?? spawn;
     const child = spawnFn("bash", ["-c", cmd], {

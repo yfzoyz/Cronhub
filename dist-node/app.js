@@ -7032,6 +7032,86 @@ var GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/re
 var treesUrl = (ref) => `https://api.github.com/repos/yfzoyz/Cronhub/git/trees/${encodeURIComponent(ref)}?recursive=1`;
 var DIST_NODE_PREFIX = "dist-node/";
 var EXCLUDED_FROM_HASH = "dist-node/version.json";
+var UPGRADE_STEPS = [
+  "\u5907\u4EFD\u6570\u636E\u5E93",
+  "\u5907\u4EFD\u7AD9\u70B9\u76EE\u5F55",
+  "\u62C9\u53D6\u4EE3\u7801",
+  "\u590D\u5236\u6587\u4EF6",
+  "\u91CD\u542F\u670D\u52A1",
+  "\u9A8C\u8BC1\u4E0A\u7EBF"
+];
+var UPGRADE_PROGRESS_STALE_MS = 10 * 60 * 1e3;
+function writeProgressFile(file, state) {
+  const full2 = { steps: [...UPGRADE_STEPS], backupDir: null, ...state };
+  (0, import_node_fs.writeFileSync)(file, `${JSON.stringify(full2)}
+`, "utf8");
+}
+function findLatestProgressFile(home) {
+  const base = (0, import_node_path2.join)(home, "cronhub-upgrade-backup");
+  let names;
+  try {
+    names = (0, import_node_fs.readdirSync)(base);
+  } catch {
+    return null;
+  }
+  const dirs = names.filter((n) => {
+    try {
+      return (0, import_node_fs.statSync)((0, import_node_path2.join)(base, n)).isDirectory();
+    } catch {
+      return false;
+    }
+  }).sort().reverse();
+  for (const d of dirs) {
+    const p = (0, import_node_path2.join)(base, d, "progress.json");
+    if ((0, import_node_fs.existsSync)(p)) return p;
+  }
+  return null;
+}
+function readUpgradeProgress(home) {
+  const idle = {
+    status: "idle",
+    stepIndex: 0,
+    totalSteps: UPGRADE_STEPS.length,
+    step: "",
+    steps: [...UPGRADE_STEPS],
+    error: "",
+    startedAt: null,
+    updatedAt: null,
+    backupDir: null
+  };
+  const file = findLatestProgressFile(home);
+  if (!file) return idle;
+  const backupDir = (0, import_node_path2.dirname)(file);
+  try {
+    const raw2 = JSON.parse((0, import_node_fs.readFileSync)(file, "utf8"));
+    const status = raw2.status === "running" || raw2.status === "done" || raw2.status === "failed" ? raw2.status : "failed";
+    const stepIndex = typeof raw2.stepIndex === "number" && Number.isFinite(raw2.stepIndex) ? Math.max(0, Math.min(UPGRADE_STEPS.length, Math.floor(raw2.stepIndex))) : 0;
+    const updatedAt = typeof raw2.updatedAt === "string" ? raw2.updatedAt : null;
+    const startedAt = typeof raw2.startedAt === "string" ? raw2.startedAt : null;
+    const error = typeof raw2.error === "string" ? raw2.error : "";
+    const step = typeof raw2.step === "string" && raw2.step ? raw2.step : stepIndex >= UPGRADE_STEPS.length ? "\u5B8C\u6210" : UPGRADE_STEPS[stepIndex] ?? "";
+    let out = {
+      status,
+      stepIndex,
+      totalSteps: UPGRADE_STEPS.length,
+      step,
+      steps: [...UPGRADE_STEPS],
+      error,
+      startedAt,
+      updatedAt,
+      backupDir
+    };
+    if (status === "running") {
+      const t = updatedAt ? Date.parse(updatedAt) : NaN;
+      if (Number.isNaN(t) || Date.now() - t > UPGRADE_PROGRESS_STALE_MS) {
+        out = { ...out, status: "failed", error: "\u5347\u7EA7\u8FC7\u7A0B\u8D85\u8FC7 10 \u5206\u949F\u6CA1\u6709\u8FDB\u5C55\uFF0C\u53EF\u80FD\u5DF2\u4E2D\u65AD" };
+      }
+    }
+    return out;
+  } catch {
+    return { ...idle, status: "failed", error: "\u8FDB\u5EA6\u6587\u4EF6\u635F\u574F\uFF0C\u65E0\u6CD5\u8BFB\u53D6", backupDir };
+  }
+}
 function isValidSha(s) {
   return SHA_RE.test(s);
 }
@@ -7160,36 +7240,72 @@ async function handleUpgradeCheck(req, deps) {
   }
 }
 var upgradeRunning = false;
-function buildUpgradeCommand(deps) {
+async function handleUpgradeProgress(req, deps) {
+  if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
+  return jsonOk(readUpgradeProgress(deps.home));
+}
+function buildUpgradeCommand(deps, progressFile) {
   const srcDir = (0, import_node_path2.join)(deps.home, "cronhub-src");
+  const verifyUrl = deps.verifyUrl === void 0 ? `https://${deps.domain}/` : deps.verifyUrl;
   const lines = ["set -e"];
+  if (progressFile) {
+    lines.push(
+      `PROGRESS_FILE="${progressFile}"`,
+      `VERIFY_URL="${verifyUrl}"`,
+      `progress() { local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{"status":"%s","stepIndex":%s,"totalSteps":6,"step":"%s","error":"%s","updatedAt":"%s"}\\n' "$2" "$1" "$3" "$4" "$now" > "$PROGRESS_FILE.tmp" && mv "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" || true; }`,
+      `fail() { progress "$1" failed "$2" "$3" || true; exit 1; }`
+    );
+  }
+  const mark = (idx, status, step) => {
+    if (progressFile) lines.push(`progress ${idx} ${status} "${step}" "" || true`);
+  };
+  const guard = (idx, step, err) => progressFile ? ` || fail ${idx} "${step}" "${err}"` : "";
+  mark(2, "running", "\u62C9\u53D6\u4EE3\u7801");
   if (!(0, import_node_fs.existsSync)((0, import_node_path2.join)(srcDir, ".git"))) {
     lines.push(
-      `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}"`
+      `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}"${guard(2, "\u62C9\u53D6\u4EE3\u7801", "\u62C9\u53D6\u4EE3\u7801\u5931\u8D25")}`
     );
   } else {
     lines.push(
-      `cd "${srcDir}" && git fetch --depth 1 origin ${GITHUB_BRANCH} && git reset --hard origin/${GITHUB_BRANCH}`
+      `cd "${srcDir}" && git fetch --depth 1 origin ${GITHUB_BRANCH} && git reset --hard origin/${GITHUB_BRANCH}${guard(2, "\u62C9\u53D6\u4EE3\u7801", "\u62C9\u53D6\u4EE3\u7801\u5931\u8D25")}`
     );
   }
-  lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "\u5206\u652F\u91CC\u6CA1\u6709 dist-node/app.js"; exit 1; }`);
-  lines.push(`mkdir -p "${deps.appDir}/src"`);
-  lines.push(`cp "${srcDir}/dist-node/app.js" "${deps.appDir}/app.js"`);
+  if (progressFile) {
+    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || fail 2 "\u62C9\u53D6\u4EE3\u7801" "\u5206\u652F\u91CC\u6CA1\u6709 dist-node/app.js"`);
+  } else {
+    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "\u5206\u652F\u91CC\u6CA1\u6709 dist-node/app.js"; exit 1; }`);
+  }
+  mark(3, "running", "\u590D\u5236\u6587\u4EF6");
+  lines.push(`mkdir -p "${deps.appDir}/src"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
+  lines.push(`cp "${srcDir}/dist-node/app.js" "${deps.appDir}/app.js"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
   lines.push(
     `cp "${srcDir}/dist-node/version.json" "${deps.appDir}/version.json" 2>/dev/null || echo "\u8B66\u544A: \u5206\u652F\u91CC\u6CA1\u6709 version.json\uFF08\u65E7\u6784\u5EFA\uFF09"`
   );
-  lines.push(`rm -rf "${deps.appDir}/public"`);
-  lines.push(`cp -r "${srcDir}/dist-node/public" "${deps.appDir}/public"`);
-  lines.push(`cp "${srcDir}/src/schema.sql" "${deps.appDir}/src/schema.sql"`);
-  lines.push(`chmod -R a+rX "${deps.appDir}/public"`);
-  lines.push(`chmod 644 "${deps.appDir}/app.js" "${deps.appDir}/version.json"`);
-  lines.push(`devil www restart "${deps.domain}"`);
+  lines.push(`rm -rf "${deps.appDir}/public"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
+  lines.push(`cp -r "${srcDir}/dist-node/public" "${deps.appDir}/public"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
+  lines.push(`cp "${srcDir}/src/schema.sql" "${deps.appDir}/src/schema.sql"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
+  lines.push(`chmod -R a+rX "${deps.appDir}/public"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
+  lines.push(`chmod 644 "${deps.appDir}/app.js" "${deps.appDir}/version.json"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
+  mark(4, "running", "\u91CD\u542F\u670D\u52A1");
+  lines.push(`devil www restart "${deps.domain}"${guard(4, "\u91CD\u542F\u670D\u52A1", "\u91CD\u542F\u670D\u52A1\u5931\u8D25")}`);
+  if (progressFile) {
+    if (verifyUrl) {
+      mark(5, "running", "\u9A8C\u8BC1\u4E0A\u7EBF");
+      lines.push(`code="000"`);
+      lines.push(
+        `for i in $(seq 1 15); do code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 "$VERIFY_URL" 2>/dev/null || echo "000"); [ "$code" = "200" ] && break; sleep 1; done`
+      );
+      lines.push(`[ "$code" = "200" ] || fail 5 "\u9A8C\u8BC1\u4E0A\u7EBF" "\u9A8C\u8BC1\u4E0A\u7EBF\u5931\u8D25\uFF1A\u9996\u9875\u8FD4\u56DE $code"`);
+    }
+    mark(6, "done", "\u5B8C\u6210");
+  }
   return lines.join("\n");
 }
 async function handleUpgradeApply(req, deps) {
   if (upgradeRunning) return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
   if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
   if (upgradeRunning) return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
+  if (readUpgradeProgress(deps.home).status === "running") return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
   upgradeRunning = true;
   try {
     deps.checkpoint?.();
@@ -7200,8 +7316,20 @@ async function handleUpgradeApply(req, deps) {
     }
     (0, import_node_fs.mkdirSync)(backupDir, { recursive: true });
     (0, import_node_fs.cpSync)(deps.appDir, backupDir, { recursive: true });
+    const progressFile = (0, import_node_path2.join)(backupDir, "progress.json");
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    writeProgressFile(progressFile, {
+      status: "running",
+      stepIndex: 2,
+      totalSteps: UPGRADE_STEPS.length,
+      step: UPGRADE_STEPS[2],
+      error: "",
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      backupDir
+    });
     const logPath = (0, import_node_path2.join)(backupDir, "upgrade.log");
-    const cmd = buildUpgradeCommand(deps);
+    const cmd = buildUpgradeCommand(deps, progressFile);
     const logFd = (0, import_node_fs.openSync)(logPath, "a");
     const spawnFn = deps.spawnImpl ?? import_node_child_process.spawn;
     const child = spawnFn("bash", ["-c", cmd], {
@@ -8233,6 +8361,7 @@ serve(
       if (p === "/api/version") return handleVersion(req, upgradeDeps);
       if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
       if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
+      if (p === "/api/upgrade/progress") return handleUpgradeProgress(req, upgradeDeps);
       return worker_default.fetch(req, env, ctx);
     },
     port

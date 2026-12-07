@@ -27,7 +27,7 @@ import { getAuthState, getSetting, KEY_PASSWORD_HASH, setSetting } from "../src/
 import { D1Shim } from "./d1shim";
 import { makeAssets } from "./assets";
 import { makeRateLimiter } from "./ratelimit";
-import { handleUpgradeApply, handleUpgradeCheck, handleVersion, readVersion } from "./upgrade";
+import { handleUpgradeApply, handleUpgradeCheck, handleUpgradeProgress, handleVersion, readVersion } from "./upgrade";
 import {
   ensureCurrentBackupScript,
   handleBackupAdmin,
@@ -222,6 +222,7 @@ serve(
       if (p === "/api/version") return handleVersion(req, upgradeDeps);
       if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
       if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
+      if (p === "/api/upgrade/progress") return handleUpgradeProgress(req, upgradeDeps);
       return worker.fetch(req, env as never, ctx as never);
     },
     port,
