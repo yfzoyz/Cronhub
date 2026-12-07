@@ -7243,25 +7243,6 @@ var DEFAULT_BACKUP_TIMEZONE = "Asia/Shanghai";
 var BACKUP_TIMEOUT_MS = 18e4;
 var BACKUP_ZIP_RE = /^Cronhub-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/;
 var MAX_BACKUPS = 5;
-function beijingParts(d) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23"
-  }).formatToParts(d);
-  const out = {};
-  for (const p of parts) out[p.type] = p.value;
-  return out;
-}
-function beijingIso(d) {
-  const p = beijingParts(d);
-  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}+08:00`;
-}
 function zipNameToIso(name) {
   const m = /^Cronhub-(\d{4})-(\d{2})-(\d{2})-(\d{2})-(\d{2})-(\d{2})\.zip$/.exec(name);
   if (!m) return null;
@@ -7364,6 +7345,13 @@ function parseBackupRepo(repo) {
   if (!name) return null;
   return { owner, name, sshUrl: `git@github.com:${owner}/${name}.git`, httpsUrl: `https://github.com/${owner}/${name}.git` };
 }
+function extractRepoFromScript(content) {
+  const m = /(git@github\.com:[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git|https:\/\/github\.com\/[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git)/.exec(
+    content
+  );
+  if (!m) return null;
+  return parseBackupRepo(m[1]);
+}
 function defaultKeyRunner(file, args) {
   const out = (0, import_node_child_process2.execFileSync)(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   return { stdout: typeof out === "string" ? out : "" };
@@ -7462,7 +7450,9 @@ done
 [ -n "$NODE" ] || NODE=$(command -v node || echo node)
 $NODE -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close()" "$APPDIR/cronhub.db" || true
 # \u5907\u4EFD\u662F\u5355\u4E2A zip\uFF1ACronhub-<\u5317\u4EAC\u65F6\u95F4>.zip\uFF0C\u91CC\u9762\u53EA\u6709\u6839\u76EE\u5F55\u7684 cronhub.db \u4E0E config.json
-NAME="Cronhub-$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S).zip"
+# \u65F6\u95F4\u53EA\u53D6\u4E00\u6B21\uFF1A\u6587\u4EF6\u540D\u4E0E\u4ED3\u5E93 README \u91CC\u7684\u65F6\u95F4\u662F\u540C\u4E00\u65F6\u523B
+TS=$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S)
+NAME="Cronhub-$TS.zip"
 ${buildZipPackSnippet('"$APPDIR/cronhub.db"', '"$APPDIR/config.json"', '"$NAME"')}
 # \u53EA\u7559\u6700\u65B0 ${MAX_BACKUPS} \u4E2A zip\uFF0C\u5220\u66F4\u65E7\u7684\uFF1B\u65E7\u683C\u5F0F\u6563\u6587\u4EF6\u4E00\u5E76\u5220\u6389
 COUNT=$(ls Cronhub-*.zip 2>/dev/null | wc -l)
@@ -7470,16 +7460,36 @@ if [ "$COUNT" -gt ${MAX_BACKUPS} ]; then
   ls Cronhub-*.zip | sort | head -n $((COUNT - ${MAX_BACKUPS})) | while IFS= read -r OLD; do rm -f -- "$OLD"; done
 fi
 rm -f cronhub.db config.json
+# \u4ED3\u5E93 README \u4E0E zip \u5728\u540C\u4E00\u6B21\u63D0\u4EA4\u91CC\u66F4\u65B0\uFF08\u5907\u4EFD\u5931\u8D25\u65F6 set -e \u5DF2\u63D0\u524D\u9000\u51FA\uFF0C\u4E0D\u4F1A\u5199\u5230\u5B83\uFF09
+SIZE=$(du -h "$NAME" | cut -f1)
+SHOW_DATE=$(printf '%s' "$TS" | cut -d- -f1-3)
+SHOW_TIME=$(printf '%s' "$TS" | cut -d- -f4-6 | tr '-' ':')
+{
+  printf '%s
+' "Cronhub \u5907\u4EFD" "\u6700\u65B0\u5907\u4EFD: $NAME" "\u5907\u4EFD\u65F6\u95F4: $SHOW_DATE $SHOW_TIME" "\u6587\u4EF6\u5927\u5C0F: $SIZE"
+} > README.md
 git add -A
 git -c user.name="ct8-backup" -c user.email="backup@ct8.local" commit -m "backup $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)" || exit 0
 ${pushCmd}
 `;
 }
 async function ensureCurrentBackupScript(store2, deps) {
+  const p = deps.backupScript ?? (0, import_node_path3.join)(deps.home, "backup.sh");
+  let cur = "";
+  try {
+    cur = (0, import_node_fs2.readFileSync)(p, "utf8");
+  } catch {
+  }
   const repo = await store2.get(KEY_BACKUP_REPO) ?? readLiveConfig(deps.configPath).BACKUP_REPO ?? null;
-  if (!repo) return;
-  const parsed = parseBackupRepo(repo);
-  if (!parsed) return;
+  let parsed = repo ? parseBackupRepo(repo) : null;
+  if (!parsed) {
+    parsed = cur ? extractRepoFromScript(cur) : null;
+    if (!parsed) return;
+    await store2.set(KEY_BACKUP_REPO, parsed.sshUrl);
+    const cfg2 = readLiveConfig(deps.configPath);
+    cfg2.BACKUP_REPO = parsed.sshUrl;
+    writeLiveConfig(deps.configPath, cfg2);
+  }
   const branch = await store2.get(KEY_BACKUP_BRANCH) ?? readLiveConfig(deps.configPath).BACKUP_BRANCH ?? "";
   const content = buildBackupScriptContent({
     appDir: deps.appDir,
@@ -7487,12 +7497,6 @@ async function ensureCurrentBackupScript(store2, deps) {
     backupRepo: parsed.sshUrl,
     branch
   });
-  const p = deps.backupScript ?? (0, import_node_path3.join)(deps.home, "backup.sh");
-  let cur = "";
-  try {
-    cur = (0, import_node_fs2.readFileSync)(p, "utf8");
-  } catch {
-  }
   if (cur !== content) {
     (0, import_node_fs2.writeFileSync)(p, content, "utf8");
     (0, import_node_fs2.chmodSync)(p, 493);
@@ -7696,12 +7700,11 @@ async function readBackupStatus(store2, deps) {
 }
 function listRepoBackups(dir) {
   const zips = [];
-  let legacy = null;
   let names = [];
   try {
     names = (0, import_node_fs2.readdirSync)(dir);
   } catch {
-    return { zips, legacy };
+    return { zips };
   }
   for (const name of names) {
     if (!BACKUP_ZIP_RE.test(name)) continue;
@@ -7713,18 +7716,10 @@ function listRepoBackups(dir) {
     }
   }
   zips.sort((a, b) => a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
-  if ((0, import_node_fs2.existsSync)((0, import_node_path3.join)(dir, "cronhub.db")) && (0, import_node_fs2.existsSync)((0, import_node_path3.join)(dir, "config.json"))) {
-    let date = "";
-    try {
-      date = beijingIso(new Date((0, import_node_fs2.statSync)((0, import_node_path3.join)(dir, "cronhub.db")).mtimeMs));
-    } catch {
-    }
-    legacy = { date };
-  }
-  return { zips: zips.slice(0, MAX_BACKUPS), legacy };
+  return { zips: zips.slice(0, MAX_BACKUPS) };
 }
 async function listBackups(deps) {
-  const { zips, legacy } = listRepoBackups(backupRepoDir(deps));
+  const { zips } = listRepoBackups(backupRepoDir(deps));
   const tars = [];
   try {
     for (const name of (0, import_node_fs2.readdirSync)(deps.home)) {
@@ -7738,11 +7733,11 @@ async function listBackups(deps) {
   } catch {
   }
   tars.sort((a, b) => b.mtime - a.mtime);
-  return { zips, legacy, tars };
+  return { zips, tars };
 }
 function validateRestoreTarget(sel) {
-  const { file, tar, legacy } = sel;
-  const count = (file ? 1 : 0) + (tar ? 1 : 0) + (legacy ? 1 : 0);
+  const { file, tar } = sel;
+  const count = (file ? 1 : 0) + (tar ? 1 : 0);
   if (count !== 1) throw new Error("\u8BF7\u9009\u62E9\u4E00\u4E2A\u5907\u4EFD");
   if (file && !BACKUP_ZIP_RE.test(file)) throw new Error("\u5907\u4EFD\u6587\u4EF6\u540D\u683C\u5F0F\u4E0D\u5BF9");
   if (tar) {
@@ -7750,7 +7745,7 @@ function validateRestoreTarget(sel) {
       throw new Error("\u5907\u4EFD\u5305\u8DEF\u5F84\u4E0D\u5408\u6CD5");
     }
   }
-  return { file, tar, legacy };
+  return { file, tar };
 }
 async function syncBackupRepo(repo, deps, branch = "") {
   const parsed = parseBackupRepo(repo);
@@ -7829,13 +7824,6 @@ async function restoreBackup(_store, deps, sel, opts = {}) {
     } finally {
       (0, import_node_fs2.rmSync)(tmp, { recursive: true, force: true });
     }
-  } else if (target.legacy) {
-    const dir = backupRepoDir(deps);
-    const r = await shell(
-      `git -C ${shellQuote(dir)} show HEAD:cronhub.db > ${shellQuote(dbPath2)} && git -C ${shellQuote(dir)} show HEAD:config.json > ${shellQuote(cfgPath)}`,
-      gitSshEnv(deps.home)
-    );
-    if (!r.ok) throw new Error("\u4ECE\u5907\u4EFD\u4ED3\u5E93\u53D6\u6587\u4EF6\u5931\u8D25");
   } else {
     const tarPath = (0, import_node_path3.join)(deps.home, target.tar);
     if (!(0, import_node_fs2.existsSync)(tarPath)) throw new Error("\u5907\u4EFD\u5305\u4E0D\u5B58\u5728");
@@ -7958,16 +7946,18 @@ async function handleBackupAdmin(req, admin) {
     if (!body) return jsonErr2("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61", 400);
     const file = typeof body.file === "string" ? body.file : void 0;
     const tar = typeof body.tar === "string" ? body.tar : void 0;
-    const legacy = body.legacy === true ? true : void 0;
+    if (body.legacy !== void 0 || file === "legacy") {
+      return jsonErr2("\u65E7\u683C\u5F0F\u5907\u4EFD\u5DF2\u4E0D\u518D\u652F\u6301\uFF0C\u8BF7\u7528 zip \u683C\u5F0F\u5907\u4EFD\u6062\u590D", 400);
+    }
     try {
-      if (file || legacy) {
+      if (file) {
         const repo = await store2.get(KEY_BACKUP_REPO) ?? readLiveConfig(deps.configPath).BACKUP_REPO ?? "";
         const branch = await store2.get(KEY_BACKUP_BRANCH) ?? readLiveConfig(deps.configPath).BACKUP_BRANCH ?? "";
         if (repo && branch) {
           await syncBackupRepo(repo, { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec }, branch);
         }
       }
-      const r = await restoreBackup(store2, deps, { file, tar, legacy });
+      const r = await restoreBackup(store2, deps, { file, tar });
       return jsonOk2(r);
     } catch (e) {
       return jsonErr2(`\u6062\u590D\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
@@ -8031,7 +8021,7 @@ async function handleSetupBackups(req, deps) {
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF08\u5982 yfzoyz/cronhub-ct8-backup\uFF09\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
+    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
   }
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
   if (!isValidBackupBranch(branch)) return jsonErr3("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9", 400);
@@ -8039,8 +8029,8 @@ async function handleSetupBackups(req, deps) {
   try {
     ensureDeployKey(backupDeps2.home, deps.keyRunner);
     await syncBackupRepo(parsed.sshUrl, { home: backupDeps2.home, backupDir: backupRepoDir(backupDeps2), exec: deps.exec }, branch);
-    const { zips, legacy } = listRepoBackups(backupRepoDir(backupDeps2));
-    return jsonOk3({ zips, legacy, branch });
+    const { zips } = listRepoBackups(backupRepoDir(backupDeps2));
+    return jsonOk3({ zips, branch });
   } catch (e) {
     return jsonErr3(`\u62C9\u53D6\u5907\u4EFD\u5217\u8868\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
   }
@@ -8052,7 +8042,7 @@ async function handleSetupRestore(req, deps) {
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF08\u5982 yfzoyz/cronhub-ct8-backup\uFF09\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
+    return jsonErr3("\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B \u8D26\u53F7/\u4ED3\u5E93\uFF0C\u4E5F\u53EF\u586B\u5B8C\u6574 git \u5730\u5740", 400);
   }
   const fileRaw = body && typeof body.file === "string" ? body.file.trim() : "";
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
@@ -8061,20 +8051,15 @@ async function handleSetupRestore(req, deps) {
   try {
     ensureDeployKey(backupDeps2.home, deps.keyRunner);
     await syncBackupRepo(parsed.sshUrl, { home: backupDeps2.home, backupDir: backupRepoDir(backupDeps2), exec: deps.exec }, branch);
-    const { zips, legacy } = listRepoBackups(backupRepoDir(backupDeps2));
+    const { zips } = listRepoBackups(backupRepoDir(backupDeps2));
     let sel;
-    if (fileRaw === "legacy") {
-      if (!legacy) return jsonErr3("\u4ED3\u5E93\u91CC\u6CA1\u6709\u65E7\u683C\u5F0F\u5907\u4EFD", 400);
-      sel = { legacy: true };
-    } else if (fileRaw) {
+    if (fileRaw) {
       if (!BACKUP_ZIP_RE.test(fileRaw) || !zips.some((z) => z.name === fileRaw)) {
         return jsonErr3("\u9009\u4E2D\u7684\u5907\u4EFD\u4E0D\u5B58\u5728", 400);
       }
       sel = { file: fileRaw };
     } else if (zips.length > 0) {
       sel = { file: zips[0].name };
-    } else if (legacy) {
-      sel = { legacy: true };
     } else {
       return jsonErr3("\u4ED3\u5E93\u91CC\u6CA1\u6709\u53EF\u6062\u590D\u7684\u5907\u4EFD", 400);
     }

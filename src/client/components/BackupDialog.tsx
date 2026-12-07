@@ -24,9 +24,8 @@ type BackupStatusData = {
 };
 
 type ZipEntry = { name: string; size: number; date: string };
-type LegacyEntry = { date: string };
 type TarEntry = { name: string; mtime: number; size: number };
-type BackupListData = { zips: ZipEntry[]; legacy: LegacyEntry | null; tars: TarEntry[] };
+type BackupListData = { zips: ZipEntry[]; tars: TarEntry[] };
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const POLL_MS = 3_000;
@@ -179,7 +178,7 @@ export default function BackupDialog({ open, onClose }: Props) {
 
   // 恢复后站点重启：先等到一次请求失败（重启中），再等到恢复响应，就刷新页面
   // （恢复后密码可能变了，旧登录会失效，刷新后去登录页）。
-  async function restore(sel: { file?: string; tar?: string; legacy?: boolean }, label: string) {
+  async function restore(sel: { file?: string; tar?: string }, label: string) {
     const ok = await confirm({
       title: "确定要恢复这个备份吗？",
       description: `将恢复到 ${label}。任务、监控、配置和密码都会回到备份那天的样子；恢复前现在的数据会自动留一份回滚包。`,
@@ -262,9 +261,9 @@ export default function BackupDialog({ open, onClose }: Props) {
 
         <section className="space-y-3 border-t border-border pt-4">
           <h3 className="font-medium">备份仓库</h3>
-          <Field label="仓库地址" hint="填 账号/仓库，如 yfzoyz/cronhub-ct8-backup，也可填完整 git 地址；填好后点上面的“保存设置”">
+          <Field label="仓库地址" hint="填 账号/仓库，也可填完整 git 地址；填好后点上面的“保存设置”">
             {({ id, describedBy }) => (
-              <Input id={id} autoComplete="off" placeholder="yfzoyz/cronhub-ct8-backup"
+              <Input id={id} autoComplete="off" placeholder="账号/仓库"
                 aria-describedby={describedBy} value={repo} onChange={e => setRepo(e.target.value)} />
             )}
           </Field>
@@ -293,7 +292,7 @@ export default function BackupDialog({ open, onClose }: Props) {
         <section className="space-y-3 border-t border-border pt-4">
           <h3 className="font-medium">恢复备份</h3>
           {!list && <p className="text-fg-muted">正在读取备份列表…</p>}
-          {list && list.zips.length === 0 && !list.legacy && list.tars.length === 0 && (
+          {list && list.zips.length === 0 && list.tars.length === 0 && (
             <p className="text-fg-muted">还没有可恢复的备份。</p>
           )}
           {list && list.zips.length > 0 && (
@@ -308,18 +307,6 @@ export default function BackupDialog({ open, onClose }: Props) {
                   <Button variant="secondary" loading={busy} onClick={() => void restore({ file: z.name }, z.name)}>恢复</Button>
                 </div>
               ))}
-            </div>
-          )}
-          {list && list.legacy && (
-            <div className="space-y-2">
-              <p className="text-fg-muted">旧格式备份：</p>
-              <div className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate">
-                  旧格式备份（cronhub.db + config.json，最新一次）
-                  {list.legacy.date && <span className="text-fg-muted"> · {list.legacy.date.replace("T", " ").replace("+08:00", " 北京时间")}</span>}
-                </span>
-                <Button variant="secondary" loading={busy} onClick={() => void restore({ legacy: true }, "旧格式备份")}>恢复</Button>
-              </div>
             </div>
           )}
           {list && list.tars.length > 0 && (

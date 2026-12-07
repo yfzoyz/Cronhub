@@ -100,11 +100,11 @@ describe("parseBackupRepo", () => {
   });
 
   it("简写 账号/仓库：归一化成 SSH 地址", () => {
-    expect(parseBackupRepo("yfzoyz/cronhub-ct8-backup")).toMatchObject({
-      owner: "yfzoyz",
-      name: "cronhub-ct8-backup",
-      sshUrl: "git@github.com:yfzoyz/cronhub-ct8-backup.git",
-      httpsUrl: "https://github.com/yfzoyz/cronhub-ct8-backup.git",
+    expect(parseBackupRepo("octocat/hello-world")).toMatchObject({
+      owner: "octocat",
+      name: "hello-world",
+      sshUrl: "git@github.com:octocat/hello-world.git",
+      httpsUrl: "https://github.com/octocat/hello-world.git",
     });
     // 前后空格容忍、末尾多余的 .git 去掉
     expect(parseBackupRepo("  oyz6/my-repo  ")).toMatchObject({
@@ -121,15 +121,15 @@ describe("parseBackupRepo", () => {
 
   it("非法简写被拒", () => {
     expect(parseBackupRepo("/cronhub-ct8-backup")).toBe(null); // 空账号
-    expect(parseBackupRepo("yfzoyz/")).toBe(null); // 空仓库
-    expect(parseBackupRepo("yfzoyz/cronhub-ct8-backup/extra")).toBe(null); // 多余斜杠
-    expect(parseBackupRepo("yfzoyz/my repo")).toBe(null); // 空格
-    expect(parseBackupRepo("yfzoyz/..")).toBe(null); // .. 段
+    expect(parseBackupRepo("octocat/")).toBe(null); // 空仓库
+    expect(parseBackupRepo("octocat/hello-world/extra")).toBe(null); // 多余斜杠
+    expect(parseBackupRepo("octocat/my repo")).toBe(null); // 空格
+    expect(parseBackupRepo("octocat/..")).toBe(null); // .. 段
     expect(parseBackupRepo("a..b/repo")).toBe(null); // 账号含 ..
-    expect(parseBackupRepo("yfzoyz/re..po")).toBe(null); // 仓库含 ..
-    expect(parseBackupRepo("github.com/yfzoyz/repo")).toBe(null); // 带主机头
-    expect(parseBackupRepo("yfzoyz")).toBe(null); // 只有一段
-    expect(parseBackupRepo("git@github.com:yfzoyz/repo")).toBe(null); // SSH 缺 .git 仍拒绝
+    expect(parseBackupRepo("octocat/re..po")).toBe(null); // 仓库含 ..
+    expect(parseBackupRepo("github.com/octocat/repo")).toBe(null); // 带主机头
+    expect(parseBackupRepo("octocat")).toBe(null); // 只有一段
+    expect(parseBackupRepo("git@github.com:octocat/repo")).toBe(null); // SSH 缺 .git 仍拒绝
   });
 });
 
@@ -176,7 +176,7 @@ describe("北京时间命名", () => {
 });
 
 describe("buildBackupScriptContent", () => {
-  it("模板：zip 格式、北京时间命名与提交、保留最新 5 个、删旧格式散文件", () => {
+  it("模板：zip 格式、北京时间命名与提交、保留最新 5 个、删旧格式散文件、写仓库 README", () => {
     const s = buildBackupScriptContent({
       appDir: "/home/u/domains/x/public_nodejs",
       backupDir: "/home/u/cronhub-backup-repo",
@@ -184,7 +184,9 @@ describe("buildBackupScriptContent", () => {
     });
     expect(s).toContain("git clone git@github.com:o/r.git");
     expect(s).toContain("wal_checkpoint(TRUNCATE)");
-    expect(s).toContain("Cronhub-$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S).zip");
+    // 时间只取一次：文件名与 README 里的时间是同一时刻
+    expect(s).toContain("TS=$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S)");
+    expect(s).toContain('NAME="Cronhub-$TS.zip"');
     expect(s).toContain("TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00");
     expect(s).toContain("zip -j");
     expect(s).toContain("python3 -");
@@ -193,6 +195,14 @@ describe("buildBackupScriptContent", () => {
     expect(s).toContain("rm -f cronhub.db config.json");
     expect(s).toContain("git push");
     expect(s).toContain("GIT_SSH_COMMAND");
+    // 仓库 README：四行，文件名/北京时间/真实大小，写在 git add 之前
+    expect(s).toContain('} > README.md');
+    expect(s).toContain('"Cronhub 备份"');
+    expect(s).toContain('"最新备份: $NAME"');
+    expect(s).toContain('"备份时间: $SHOW_DATE $SHOW_TIME"');
+    expect(s).toContain('"文件大小: $SIZE"');
+    expect(s).toContain('SIZE=$(du -h "$NAME" | cut -f1)');
+    expect(s.indexOf("} > README.md")).toBeLessThan(s.indexOf("git add -A"));
     expect(s).not.toContain('cp "$APPDIR/cronhub.db"');
     expect(s).not.toContain("date -u");
     expect(s).not.toContain("BACKUP_TOKEN");
@@ -331,6 +341,15 @@ describe("生成的 backup.sh 端到端（桩 git/node，真 zip）", () => {
     expect(names[names.length - 1]).toMatch(/^Cronhub-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/);
     expect(existsSync(join(repoDir, "cronhub.db"))).toBe(false);
     expect(existsSync(join(repoDir, "config.json"))).toBe(false);
+    // 仓库 README 与 zip 同一次生成：四行，文件名与时间是同一时刻
+    const readme = readFileSync(join(repoDir, "README.md"), "utf8").trim().split("\n");
+    expect(readme).toHaveLength(4);
+    expect(readme[0]).toBe("Cronhub 备份");
+    expect(readme[1]).toBe(`最新备份: ${names[names.length - 1]}`);
+    const stamp = names[names.length - 1].replace("Cronhub-", "").replace(".zip", "");
+    const [y, mo, d, h, mi, se] = stamp.split("-");
+    expect(readme[2]).toBe(`备份时间: ${y}-${mo}-${d} ${h}:${mi}:${se}`);
+    expect(readme[3]).toMatch(/^文件大小: \d+(\.\d+)?[KMGT]$/);
     const newest = join(repoDir, names[names.length - 1]);
     const content = execFileSync(
       "python3",
@@ -507,7 +526,7 @@ describe("ensureCurrentBackupScript（自迁移）", () => {
     const { store } = memStore({ backup_repo: "git@github.com:o/r.git" });
     await startBackup(store, deps, { daily: false, now: Date.now() });
     const script = readFileSync(join(home, "backup.sh"), "utf8");
-    expect(script).toContain("Cronhub-$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S).zip");
+    expect(script).toContain("Cronhub-$TS.zip");
     expect(script).not.toContain("echo old-format");
     const home2 = tmpHome();
     const deps2 = makeDeps(home2, { exec: okExec });
@@ -518,10 +537,32 @@ describe("ensureCurrentBackupScript（自迁移）", () => {
     rmSync(home, { recursive: true, force: true });
     rmSync(home2, { recursive: true, force: true });
   });
+
+  it("settings/config 都没配仓库时，从旧 backup.sh 里提取仓库地址再迁移", async () => {
+    _resetBackupLock();
+    const home = tmpHome();
+    const deps = makeDeps(home, { exec: okExec });
+    // 旧站点的 backup.sh：仓库地址只嵌在脚本里（22:20/22:22 当时的情形，
+    // 旧站 config 里没有 BACKUP_REPO，settings 里也没有 backup_repo）
+    writeFileSync(
+      join(home, "backup.sh"),
+      '#!/bin/bash\ngit clone git@github.com:o/r.git "$BK"\necho old-format\n',
+    );
+    const { store, map } = memStore();
+    await startBackup(store, deps, { daily: false, now: Date.now() });
+    const script = readFileSync(join(home, "backup.sh"), "utf8");
+    expect(script).toContain("Cronhub-$TS.zip");
+    expect(script).not.toContain("echo old-format");
+    // 提取到的地址记到 settings 与 config，面板能显示仓库地址
+    expect(map.get("backup_repo")).toBe("git@github.com:o/r.git");
+    const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
+    expect(cfg.BACKUP_REPO).toBe("git@github.com:o/r.git");
+    rmSync(home, { recursive: true, force: true });
+  });
 });
 
 describe("listBackups", () => {
-  it("列出 zip（倒序、最多 5 个）+ 旧格式兜底 + tar 包", async () => {
+  it("列出 zip（倒序、最多 5 个）+ tar 包；散文件不再列为备份", async () => {
     const home = tmpHome();
     const deps = makeDeps(home, { exec: okExec });
     const repoDir = join(home, "cronhub-backup-repo");
@@ -538,25 +579,22 @@ describe("listBackups", () => {
     ]) {
       writeFileSync(join(repoDir, n), "z");
     }
+    // 旧格式散文件还在树里也不再列出（备份脚本仍会在下次备份时删掉它们）
     writeFileSync(join(repoDir, "cronhub.db"), "old");
     writeFileSync(join(repoDir, "config.json"), "{}");
     writeFileSync(join(home, "ct8.cronjob.loc.cc-backup-20261207-120000.tar.gz"), "fake-tar");
-    const { zips, legacy, tars } = await listBackups(deps);
+    const { zips, tars } = await listBackups(deps);
     expect(zips).toHaveLength(5);
     expect(zips[0].name).toBe("Cronhub-2026-12-07-02-30-00.zip");
     expect(zips[0].date).toBe("2026-12-07T02:30:00+08:00");
     expect(zips.map((z) => z.name)).not.toContain("not-a-backup.zip");
-    expect(legacy).not.toBe(null);
     expect(tars).toHaveLength(1);
-    rmSync(join(repoDir, "cronhub.db"));
-    const again = await listBackups(deps);
-    expect(again.legacy).toBe(null);
     rmSync(home, { recursive: true, force: true });
   });
 
   it("listRepoBackups：空目录返回空列表", () => {
     const home = tmpHome();
-    expect(listRepoBackups(join(home, "no-such-dir"))).toEqual({ zips: [], legacy: null });
+    expect(listRepoBackups(join(home, "no-such-dir"))).toEqual({ zips: [] });
     rmSync(home, { recursive: true, force: true });
   });
 });
@@ -580,8 +618,9 @@ describe("restoreBackup", () => {
     await expect(restoreBackup(store, deps, { tar: "../evil.tar.gz" })).rejects.toThrow();
     await expect(restoreBackup(store, deps, { tar: "/tmp/x-backup-20261207-120000.tar.gz" })).rejects.toThrow();
     await expect(restoreBackup(store, deps, { tar: "x-backup-20261207-120000.tar.gz" })).rejects.toThrow(/不存在/);
+    await expect(restoreBackup(store, deps, { legacy: true } as never)).rejects.toThrow();
+    await expect(restoreBackup(store, deps, { file: "legacy" })).rejects.toThrow();
     expect(() => validateRestoreTarget({ file: "Cronhub-2026-12-07-02-30-00.zip" })).not.toThrow();
-    expect(() => validateRestoreTarget({ legacy: true })).not.toThrow();
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -618,28 +657,6 @@ describe("restoreBackup", () => {
     expect(list).toContain("config.json");
     // config 权限 600
     expect(statSync(join(deps.appDir, "config.json")).mode & 0o777).toBe(0o600);
-    rmSync(home, { recursive: true, force: true });
-  });
-
-  it("从旧格式散文件恢复（legacy）", async () => {
-    const home = tmpHome();
-    const deps = makeDeps(home);
-    const { store } = memStore();
-    writeFileSync(join(deps.appDir, "cronhub.db"), "old-db");
-    writeFileSync(join(deps.appDir, "config.json"), JSON.stringify({ ADMIN_PASSWORD: "old" }));
-    const repoDir = join(home, "cronhub-backup-repo");
-    mkdirSync(repoDir, { recursive: true });
-    git(repoDir, "init", "-q");
-    writeFileSync(join(repoDir, "cronhub.db"), "legacy-db");
-    writeFileSync(join(repoDir, "config.json"), JSON.stringify({ ADMIN_PASSWORD: "legacy" }));
-    git(repoDir, "add", "-A");
-    git(repoDir, "commit", "-qm", "backup 2026-12-06T02:30:00+08:00");
-    const restarted: string[] = [];
-    const r = await restoreBackup(store, { ...deps, restart: (d) => restarted.push(d) }, { legacy: true });
-    expect(r.restoring).toBe(true);
-    expect(readFileSync(join(deps.appDir, "cronhub.db"), "utf8")).toBe("legacy-db");
-    expect(readFileSync(join(deps.appDir, "config.json"), "utf8")).toContain("legacy");
-    expect(restarted).toEqual(["test.ct8.pl"]);
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -742,7 +759,7 @@ describe("buildBackupScriptContent（分支）", () => {
     expect(s).toContain('git pull --ff-only origin "$BRANCH"');
     expect(s).toContain('git push -u origin "$BRANCH"');
     // zip 逻辑不变
-    expect(s).toContain("Cronhub-$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S).zip");
+    expect(s).toContain("Cronhub-$TS.zip");
     expect(s).toContain("head -n $((COUNT - 5))");
     expect(s).toContain("rm -f cronhub.db config.json");
   });
@@ -828,6 +845,12 @@ exit 0
     expect(names[names.length - 1]).toMatch(/^Cronhub-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/);
     expect(existsSync(join(repoDir, "cronhub.db"))).toBe(false);
     expect(existsSync(join(repoDir, "config.json"))).toBe(false);
+    // 分支备份也同步写 README（文件在工作树里，自然按分支走）
+    const readme = readFileSync(join(repoDir, "README.md"), "utf8").trim().split("\n");
+    expect(readme).toHaveLength(4);
+    expect(readme[0]).toBe("Cronhub 备份");
+    expect(readme[1]).toBe(`最新备份: ${names[names.length - 1]}`);
+    expect(readme[3]).toMatch(/^文件大小: \d+(\.\d+)?[KMGT]$/);
     rmSync(home, { recursive: true, force: true });
     rmSync(bin, { recursive: true, force: true });
   });

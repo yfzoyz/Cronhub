@@ -94,8 +94,8 @@ export async function handleSetupBackupKey(_req: Request, deps: SetupDeps): Prom
   }
 }
 
-/** 拉取备份仓库的备份列表（供首次设置时选择）：zip（最新 5 个）+ 旧格式兜底项。
- * branch 可选，空 = 默认分支；仓库里既无 zip 又无旧格式文件时返回空列表
+/** 拉取备份仓库的备份列表（供首次设置时选择）：只列 zip（最新 5 个）。
+ * branch 可选，空 = 默认分支；仓库里没有 zip 时返回空列表
  * （前端显示“仓库里没有可恢复的备份”）。 */
 export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise<Response> {
   if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
@@ -104,7 +104,7 @@ export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr("仓库地址格式不对，填 账号/仓库（如 yfzoyz/cronhub-ct8-backup），也可填完整 git 地址", 400);
+    return jsonErr("仓库地址格式不对，填 账号/仓库，也可填完整 git 地址", 400);
   }
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
   if (!isValidBackupBranch(branch)) return jsonErr("备份分支名格式不对", 400);
@@ -112,8 +112,8 @@ export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise
   try {
     ensureDeployKey(backupDeps.home, deps.keyRunner);
     await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec }, branch);
-    const { zips, legacy } = listRepoBackups(backupRepoDir(backupDeps));
-    return jsonOk({ zips, legacy, branch });
+    const { zips } = listRepoBackups(backupRepoDir(backupDeps));
+    return jsonOk({ zips, branch });
   } catch (e) {
     return jsonErr(`拉取备份列表失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
   }
@@ -126,7 +126,7 @@ export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";
   const parsed = parseBackupRepo(repo);
   if (!parsed) {
-    return jsonErr("仓库地址格式不对，填 账号/仓库（如 yfzoyz/cronhub-ct8-backup），也可填完整 git 地址", 400);
+    return jsonErr("仓库地址格式不对，填 账号/仓库，也可填完整 git 地址", 400);
   }
   const fileRaw = body && typeof body.file === "string" ? body.file.trim() : "";
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
@@ -135,22 +135,17 @@ export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise
   try {
     ensureDeployKey(backupDeps.home, deps.keyRunner);
     await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec }, branch);
-    const { zips, legacy } = listRepoBackups(backupRepoDir(backupDeps));
-    // 选备份：file 是 zip 名或 "legacy"；不传默认最新一个 zip，没有 zip 就用
-    // 旧格式兜底；既无 zip 又无旧格式时明确报错。
-    let sel: { file?: string; legacy?: boolean };
-    if (fileRaw === "legacy") {
-      if (!legacy) return jsonErr("仓库里没有旧格式备份", 400);
-      sel = { legacy: true };
-    } else if (fileRaw) {
+    const { zips } = listRepoBackups(backupRepoDir(backupDeps));
+    // 选备份：file 是 zip 名；不传默认最新一个 zip；没有 zip 时明确报错。
+    // 旧格式已不再支持，file 传 "legacy" 同样按“选中的备份不存在”报 400。
+    let sel: { file?: string };
+    if (fileRaw) {
       if (!BACKUP_ZIP_RE.test(fileRaw) || !zips.some((z) => z.name === fileRaw)) {
         return jsonErr("选中的备份不存在", 400);
       }
       sel = { file: fileRaw };
     } else if (zips.length > 0) {
       sel = { file: zips[0].name };
-    } else if (legacy) {
-      sel = { legacy: true };
     } else {
       return jsonErr("仓库里没有可恢复的备份", 400);
     }

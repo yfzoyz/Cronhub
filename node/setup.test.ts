@@ -136,15 +136,11 @@ describe("handleSetupBackups", () => {
       return { stdout: "ssh-ed25519 AAAAC3FAKE cronhub-backup@ct8" };
     });
 
-  function makeRepo(home: string, zips: string[], legacy: boolean): void {
+  function makeRepo(home: string, zips: string[]): void {
     const repoDir = join(home, "cronhub-backup-repo");
     mkdirSync(repoDir, { recursive: true });
     mkdirSync(join(repoDir, ".git"), { recursive: true });
     for (const z of zips) writeFileSync(join(repoDir, z), "z");
-    if (legacy) {
-      writeFileSync(join(repoDir, "cronhub.db"), "old");
-      writeFileSync(join(repoDir, "config.json"), "{}");
-    }
   }
 
   it("非法仓库地址 400；已设置后 403", async () => {
@@ -167,31 +163,27 @@ describe("handleSetupBackups", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("返回 zip 列表 + 旧格式兜底；空仓库返回空列表", async () => {
+  it("返回 zip 列表；空仓库返回空列表", async () => {
     const home = tmpHome();
     const { store } = memStore();
-    makeRepo(home, ["Cronhub-2026-12-07-02-30-00.zip", "Cronhub-2026-12-01-02-30-00.zip"], true);
+    makeRepo(home, ["Cronhub-2026-12-07-02-30-00.zip", "Cronhub-2026-12-01-02-30-00.zip"]);
     const { deps } = makeSetup(home, store, { keyRunner: fakeRunner(), exec: async () => ({ ok: true, output: "" }) });
     const req = () =>
       new Request("http://x/api/setup/backups", { method: "POST", body: JSON.stringify({ repo: "git@github.com:o/r.git" }) });
     const res = await handleSetupBackups(req(), deps);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { data: { zips: Array<{ name: string }>; legacy: unknown } };
+    const body = (await res.json()) as { data: { zips: Array<{ name: string }> } };
     expect(body.data.zips.map((z) => z.name)).toEqual([
       "Cronhub-2026-12-07-02-30-00.zip",
       "Cronhub-2026-12-01-02-30-00.zip",
     ]);
-    expect(body.data.legacy).not.toBe(null);
-    // 空仓库：既无 zip 又无旧格式文件
+    // 空仓库：没有 zip
     rmSync(join(home, "cronhub-backup-repo", "Cronhub-2026-12-07-02-30-00.zip"));
     rmSync(join(home, "cronhub-backup-repo", "Cronhub-2026-12-01-02-30-00.zip"));
-    rmSync(join(home, "cronhub-backup-repo", "cronhub.db"));
-    rmSync(join(home, "cronhub-backup-repo", "config.json"));
     const res2 = await handleSetupBackups(req(), deps);
     expect(res2.status).toBe(200);
-    const body2 = (await res2.json()) as { data: { zips: unknown[]; legacy: unknown } };
+    const body2 = (await res2.json()) as { data: { zips: unknown[] } };
     expect(body2.data.zips).toEqual([]);
-    expect(body2.data.legacy).toBe(null);
     rmSync(home, { recursive: true, force: true });
   });
 });
@@ -210,8 +202,6 @@ describe("handleSetupRestore", () => {
       ["-c", "import zipfile;z=zipfile.ZipFile('Cronhub-2026-12-07-02-30-00.zip','w');z.writestr('cronhub.db','zip-db');z.writestr('config.json','{\"ADMIN_PASSWORD\":\"zip\"}')"],
       { cwd: repoDir },
     );
-    writeFileSync(join(repoDir, "cronhub.db"), "legacy-db");
-    writeFileSync(join(repoDir, "config.json"), JSON.stringify({ ADMIN_PASSWORD: "legacy" }));
     git(repoDir, "add", "-A");
     git(repoDir, "commit", "-qm", "backup 2026-12-07T02:30:00+08:00");
     return repoDir;
@@ -271,7 +261,7 @@ describe("handleSetupRestore", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("按 file 选 zip 恢复；不传 file 默认最新 zip；file=legacy 恢复旧格式", async () => {
+  it("按 file 选 zip 恢复；不传 file 默认最新 zip；file=legacy 报 400", async () => {
     const home = tmpHome();
     const { store } = memStore();
     makeBackupRepo(home);
@@ -290,11 +280,11 @@ describe("handleSetupRestore", () => {
     const r2 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git" }), deps);
     expect(r2.status).toBe(200);
     expect(readFileSync(join(appDir, "cronhub.db"), "utf8")).toBe("zip-db");
-    // legacy
+    // file=legacy：旧格式已不再支持，报 400 且不恢复
     writeFileSync(join(appDir, "cronhub.db"), "old-db");
     const r3 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git", file: "legacy" }), deps);
-    expect(r3.status).toBe(200);
-    expect(readFileSync(join(appDir, "cronhub.db"), "utf8")).toBe("legacy-db");
+    expect(r3.status).toBe(400);
+    expect(readFileSync(join(appDir, "cronhub.db"), "utf8")).toBe("old-db");
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -311,11 +301,9 @@ describe("handleSetupRestore", () => {
     );
     expect(r1.status).toBe(400);
     expect(((await r1.json()) as { error: string }).error).toContain("选中的备份不存在");
-    // 空仓库：删掉 zip 与散文件
+    // 空仓库：删掉 zip
     const repoDir = join(home, "cronhub-backup-repo");
     rmSync(join(repoDir, "Cronhub-2026-12-07-02-30-00.zip"));
-    rmSync(join(repoDir, "cronhub.db"));
-    rmSync(join(repoDir, "config.json"));
     const r2 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git" }), deps);
     expect(r2.status).toBe(400);
     expect(((await r2.json()) as { error: string }).error).toContain("仓库里没有可恢复的备份");

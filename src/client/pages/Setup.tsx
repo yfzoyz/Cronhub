@@ -13,7 +13,6 @@ type Mode = "password" | "restore";
 
 type SetupBackupList = {
   zips: Array<{ name: string; size: number; date: string }>;
-  legacy: { date: string } | null;
   branch: string;
 };
 
@@ -118,7 +117,6 @@ export default function Setup() {
       const r = await post<SetupBackupList>("/api/setup/backups", { repo: repo.trim(), branch: branch.trim() || undefined });
       setBackups(r);
       if (r.zips.length > 0) setSelected(r.zips[0].name);
-      else if (r.legacy) setSelected("legacy");
       else {
         setSelected("");
         setInfo("仓库里没有可恢复的备份。");
@@ -230,9 +228,9 @@ export default function Setup() {
             </form>
           ) : (
             <form onSubmit={submitRestore} className="space-y-4">
-              <Field label="备份仓库地址" hint="就是以前备份用的那个私库，填 账号/仓库，如 yfzoyz/cronhub-ct8-backup，也可填完整 git 地址" error={error || null}>
+              <Field label="备份仓库地址" hint="就是以前备份用的那个私库，填 账号/仓库，也可填完整 git 地址" error={error || null}>
                 {({ id, describedBy }) => (
-                  <Input id={id} autoFocus autoComplete="off" placeholder="yfzoyz/cronhub-ct8-backup"
+                  <Input id={id} autoFocus autoComplete="off" placeholder="账号/仓库"
                     aria-describedby={describedBy} invalid={!!error}
                     value={repo} onChange={e => setRepo(e.target.value)} />
                 )}
@@ -264,10 +262,10 @@ export default function Setup() {
                 <Button type="button" variant="secondary" loading={listBusy} onClick={() => void fetchBackups()}>
                   拉取备份列表
                 </Button>
-                {backups && backups.zips.length === 0 && !backups.legacy && (
+                {backups && backups.zips.length === 0 && (
                   <p className="text-sm text-fg-muted">仓库里没有可恢复的备份。</p>
                 )}
-                {backups && (backups.zips.length > 0 || backups.legacy) && (
+                {backups && backups.zips.length > 0 && (
                   <div className="space-y-2" role="radiogroup" aria-label="选择要恢复的备份">
                     <p className="text-sm text-fg-muted">分支：{backups.branch || "默认分支"}</p>
                     {backups.zips.map(z => (
@@ -280,13 +278,6 @@ export default function Setup() {
                         </span>
                       </label>
                     ))}
-                    {backups.legacy && (
-                      <label className="flex cursor-pointer items-center gap-2 text-sm">
-                        <input type="radio" name="setup-backup" value="legacy"
-                          checked={selected === "legacy"} onChange={() => setSelected("legacy")} />
-                        <span>旧格式备份（cronhub.db + config.json，最新一次）</span>
-                      </label>
-                    )}
                   </div>
                 )}
               </div>
