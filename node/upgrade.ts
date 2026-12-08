@@ -25,9 +25,9 @@ type CheckResult =
   | { supported: true; error: string };
 
 const SHA_RE = /^[0-9a-f]{7,40}$/;
-const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+$/;
+const RELEASE_TAG_RE = /^v\d+(?:\.\d+){2,3}$/;
 
-/** 发行版 tag 只认 vX.Y.Z：它会被拼进升级 bash 命令，必须先校验。 */
+/** 发行版 tag 只认 vX.Y.Z 或 vX.Y.Z.W：它会被拼进升级 bash 命令，必须先校验。 */
 export function isValidReleaseTag(tag: string): boolean {
   return RELEASE_TAG_RE.test(tag);
 }

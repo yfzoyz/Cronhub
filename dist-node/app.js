@@ -7015,7 +7015,7 @@ var import_node_path2 = require("node:path");
 var import_node_child_process = require("node:child_process");
 var import_node_crypto = require("node:crypto");
 var SHA_RE = /^[0-9a-f]{7,40}$/;
-var RELEASE_TAG_RE = /^v\d+\.\d+\.\d+$/;
+var RELEASE_TAG_RE = /^v\d+(?:\.\d+){2,3}$/;
 function isValidReleaseTag(tag) {
   return RELEASE_TAG_RE.test(tag);
 }

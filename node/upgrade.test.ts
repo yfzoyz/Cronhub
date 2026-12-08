@@ -574,10 +574,11 @@ describe("buildUpgradeCommand", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("发行版 tag 只认 vX.Y.Z，非法值不拼进 bash 命令", () => {
+  it("发行版 tag 只认 vX.Y.Z / vX.Y.Z.W，非法值不拼进 bash 命令", () => {
     const home = tmpHome();
     const appDir = makeAppDir(home);
     expect(isValidReleaseTag("v1.0.8")).toBe(true);
+    expect(isValidReleaseTag("v1.0.8.1")).toBe(true);
     expect(isValidReleaseTag("serv00-ct8")).toBe(false);
     expect(isValidReleaseTag("v1.0.8; rm -rf /")).toBe(false);
     expect(() => buildUpgradeCommand(makeDeps(home, appDir), undefined, "v1.0.8; rm -rf /")).toThrow(/发行版号不合法/);
