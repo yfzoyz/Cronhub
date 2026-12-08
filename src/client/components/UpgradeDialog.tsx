@@ -198,7 +198,8 @@ export default function UpgradeDialog({ open, onClose }: Props) {
             />
           </div>
           <p className="text-fg-muted">
-            当前步骤：{progress.step || "准备中…"}（{progress.stepIndex}/{progress.totalSteps} 步）
+            当前步骤：{progress.step || "准备中…"}（{progress.stepIndex}/{progress.totalSteps} 步，
+            {Math.round((progress.stepIndex / Math.max(1, progress.totalSteps)) * 100)}%）
           </p>
           <ul className="space-y-0.5">
             {progress.steps.map((s, i) => (
