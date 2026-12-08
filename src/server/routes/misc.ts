@@ -8,7 +8,11 @@ const miscRoutes = new Hono<{ Bindings: Env }>();
 miscRoutes.get("/stats", async (c) => {
   const dayStart = new Date();
   dayStart.setHours(0, 0, 0, 0);
-  const weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
+  const now = Date.now();
+  const weekAgo = now - 7 * 24 * 3600 * 1000;
+  const dayAgo = now - 24 * 3600 * 1000;
+  // runs 部分一条条件聚合只扫一次 7 天窗口（旧写法 5 个子查询重复扫
+  // 今日/24h/7d，Dashboard 每 30 秒自动刷新）；小表 count 保留子查询。
   const [row, heartbeat] = await Promise.all([
     c.env.DB.prepare(
       `SELECT
@@ -17,15 +21,16 @@ miscRoutes.get("/stats", async (c) => {
          (SELECT COUNT(*) FROM jobs WHERE enabled=1) AS enabled_jobs,
          (SELECT COUNT(*) FROM monitors) AS total_monitors,
          (SELECT COUNT(*) FROM monitors WHERE enabled=1 AND status='down') AS down_monitors,
-         (SELECT COUNT(*) FROM runs WHERE triggered_at>=?) AS today_runs,
-         (SELECT COUNT(*) FROM runs WHERE triggered_at>=? AND status='failed') AS failed_24h,
-         (SELECT COUNT(*) FROM runs WHERE triggered_at>=? AND status='success'
-            AND gh_state='done' AND COALESCE(gh_conclusion,'')!='success') AS gh_failed_24h,
-         (SELECT COUNT(*) FROM runs WHERE triggered_at>=? AND gh_state='done') AS gh_done_7d,
-         (SELECT COUNT(*) FROM runs WHERE triggered_at>=? AND gh_state='done'
-            AND gh_conclusion='success') AS gh_success_7d`,
+         COALESCE(SUM(CASE WHEN triggered_at>=? THEN 1 ELSE 0 END), 0) AS today_runs,
+         COALESCE(SUM(CASE WHEN triggered_at>=? AND status='failed' THEN 1 ELSE 0 END), 0) AS failed_24h,
+         COALESCE(SUM(CASE WHEN triggered_at>=? AND status='success'
+            AND gh_state='done' AND COALESCE(gh_conclusion,'')!='success' THEN 1 ELSE 0 END), 0) AS gh_failed_24h,
+         COALESCE(SUM(CASE WHEN gh_state='done' THEN 1 ELSE 0 END), 0) AS gh_done_7d,
+         COALESCE(SUM(CASE WHEN gh_state='done'
+            AND gh_conclusion='success' THEN 1 ELSE 0 END), 0) AS gh_success_7d
+       FROM runs WHERE triggered_at>=?`,
     )
-      .bind(dayStart.getTime(), Date.now() - 24 * 3600 * 1000, Date.now() - 24 * 3600 * 1000, weekAgo, weekAgo)
+      .bind(dayStart.getTime(), dayAgo, dayAgo, weekAgo)
       .first(),
     getSetting(c.env, KEY_SCHEDULER_HEARTBEAT),
   ]);

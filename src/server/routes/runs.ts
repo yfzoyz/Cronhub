@@ -15,31 +15,55 @@ const STATUS_FILTERS: Record<string, string> = {
   unknown: "(r.status='success' AND r.gh_state='unknown')",
 };
 
-/** Dashboard preview: one newest run per task, ordered by its latest trigger time. */
+type LatestRunRow = {
+  id: number;
+  job_id: number;
+  triggered_at: number;
+  source: string;
+  status: string;
+  http_status: number | null;
+  error_message: string | null;
+  gh_run_id: number | null;
+  gh_state: string | null;
+  gh_conclusion: string | null;
+  gh_run_url: string | null;
+  gh_completed_at: number | null;
+  job_name: string;
+};
+
+/**
+ * 每任务最新一条运行（Dashboard 预览 / 任务页卡片）。
+ * 逐 job 走 idx_runs_job 索引 LIMIT 1，不做 ROW_NUMBER() 全表扫描：
+ * 旧写法对全部保留 runs 算窗口函数只返回 10 行，Dashboard 每 30 秒
+ * 自动刷新，runs 越多烧得越多。limit 缺省 10（Dashboard），任务页传 100。
+ */
 runRoutes.get("/latest-by-job", async (c) => {
-  const rows = await c.env.DB.prepare(
-    `WITH ranked_runs AS (
-       SELECT r.*, ROW_NUMBER() OVER (
-         PARTITION BY r.job_id ORDER BY r.triggered_at DESC, r.id DESC
-       ) AS row_num
-       FROM runs r
-     )
-     SELECT latest.id, latest.job_id, latest.triggered_at, latest.source,
-       latest.status, latest.http_status, latest.error_message, latest.gh_run_id,
-       latest.gh_state, latest.gh_conclusion, latest.gh_run_url,
-       latest.gh_completed_at, j.name AS job_name
-     FROM ranked_runs latest
-     LEFT JOIN jobs j ON j.id=latest.job_id
-     WHERE latest.row_num=1
-     ORDER BY latest.triggered_at DESC, latest.id DESC
-     LIMIT 10`,
-  ).all();
-  return c.json({ ok: true, data: { rows: rows.results ?? [] } });
+  const limit = Math.min(100, Math.max(1, Number(c.req.query("limit") ?? 10) || 10));
+  const jobRows = await c.env.DB.prepare("SELECT id, name FROM jobs").all<{ id: number; name: string }>();
+  const jobs = jobRows.results ?? [];
+  const latest = await Promise.all(
+    jobs.map(async (job) => {
+      const row = await c.env.DB.prepare(
+        `SELECT id, job_id, triggered_at, source, status, http_status, error_message,
+                gh_run_id, gh_state, gh_conclusion, gh_run_url, gh_completed_at
+         FROM runs WHERE job_id=? ORDER BY triggered_at DESC, id DESC LIMIT 1`,
+      )
+        .bind(job.id)
+        .first<Omit<LatestRunRow, "job_name">>();
+      return row ? { ...row, job_name: job.name } : null;
+    }),
+  );
+  const rows = latest
+    .filter((r): r is LatestRunRow => r !== null)
+    .sort((a, b) => b.triggered_at - a.triggered_at || b.id - a.id)
+    .slice(0, limit);
+  return c.json({ ok: true, data: { rows } });
 });
 
 runRoutes.get("/", async (c) => {
   const jobId = Number(c.req.query("job_id") ?? 0);
-  const page = Math.max(1, Number(c.req.query("page") ?? 1) || 1);
+  // 页码封顶：OFFSET 越深扫描越多，自动刷新下防深分页烧读额度
+  const page = Math.min(200, Math.max(1, Number(c.req.query("page") ?? 1) || 1));
   // 旧链接可能带 gh= 参数（上一版的两段式筛选），按同语义迁移
   const statusKey = c.req.query("status") ?? c.req.query("gh") ?? "";
   const statusCond = Object.hasOwn(STATUS_FILTERS, statusKey) ? STATUS_FILTERS[statusKey] : undefined;
@@ -50,15 +74,20 @@ runRoutes.get("/", async (c) => {
   if (statusCond) conds.push(statusCond);
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
 
-  const cnt = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM runs r ${where}`)
-    .bind(...binds)
-    .first<{ cnt: number }>();
+  // count=0：自动刷新只取当前页行，不重算总数（COUNT(*) 要扫全部匹配行，
+  // 每 30 秒一次纯属烧额度）；总数只在首屏/筛选/翻页时算。
+  const withCount = c.req.query("count") !== "0";
+  const cnt = withCount
+    ? await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM runs r ${where}`)
+        .bind(...binds)
+        .first<{ cnt: number }>()
+    : null;
   const rows = await c.env.DB.prepare(
-    `SELECT r.*, j.name AS job_name FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC LIMIT ? OFFSET ?`,
+    `SELECT r.*, j.name AS job_name FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC, r.id DESC LIMIT ? OFFSET ?`,
   )
     .bind(...binds, PAGE_SIZE, offset)
     .all();
-  return c.json({ ok: true, data: { total: cnt?.cnt ?? 0, page, rows: rows.results ?? [] } });
+  return c.json({ ok: true, data: { total: cnt?.cnt ?? null, page, rows: rows.results ?? [] } });
 });
 
 runRoutes.get("/retention", async (c) => {

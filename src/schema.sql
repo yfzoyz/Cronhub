@@ -49,9 +49,10 @@ CREATE TABLE IF NOT EXISTS runs (
   gh_run_url TEXT,
   gh_completed_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id, triggered_at DESC);
-CREATE INDEX IF NOT EXISTS idx_runs_gh_pending ON runs(gh_state, triggered_at);
-CREATE INDEX IF NOT EXISTS idx_runs_time ON runs(triggered_at);
+CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id, triggered_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_gh_pending ON runs(gh_state, status, triggered_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_status_time ON runs(status, triggered_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_time ON runs(triggered_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -126,7 +127,7 @@ CREATE TABLE IF NOT EXISTS heartbeats (
   latency_ms INTEGER,
   error_message TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_heartbeats_time ON heartbeats(created_at);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (

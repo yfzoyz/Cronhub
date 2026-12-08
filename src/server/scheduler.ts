@@ -102,6 +102,8 @@ export async function runDueJobs(
   ctx?: WaitUntilHost,
   // 一次唤醒的共享子请求预算（见 budget.ts）；不传时行为与改造前一致
   budget?: SubrequestBudget,
+  // 调用方已读的通知渠道（整轮复用，省一次 D1 读）；不传时自己读
+  sharedChannels?: ChannelRow[],
 ): Promise<{ triggered: number; failed: number }> {
   // 心跳：写在本轮扫描之前——即使中途被杀也已落库，仪表盘据此展示调度器
   // 是否存活。写失败不影响本轮调度，下轮再写。
@@ -111,10 +113,12 @@ export async function runDueJobs(
 
   // 告警配置整轮读一次：渠道未配置时，计数与自动停用照常进行，只是不发消息。
   // D1 瞬时错误视同无渠道，不阻断调度。
-  let channels: ChannelRow[] = [];
-  try {
-    channels = await getChannels(env);
-  } catch { /* 视同无渠道 */ }
+  let channels: ChannelRow[] = sharedChannels ?? [];
+  if (!sharedChannels) {
+    try {
+      channels = await getChannels(env);
+    } catch { /* 视同无渠道 */ }
+  }
   const threshold = await getAutoPauseThreshold(env);
   const notifications: Array<{ channels: ChannelRow[]; payload: NotifyPayload }> = [];
   // PAT 失效按账号去重：同一失效账号的多个任务在同轮失败只推一条
@@ -265,6 +269,7 @@ export async function runDueJobs(
       await pollGhRuns(env, now, fetch, {
         waitUntil: ctx ? ctx.waitUntil.bind(ctx) : undefined,
         budget,
+        channels,
       });
     } catch { /* 追踪失败不影响调度 */ }
   })();
@@ -272,15 +277,20 @@ export async function runDueJobs(
   else await tail;
 
   // 自动清理：保留期可在界面配置（settings.runs_retention_days），缺省 90 天。
-  // 清理失败不影响本轮触发结果，下个周期会再试。
-  try {
-    const configured = Number(await getSetting(env, KEY_RUNS_RETENTION));
-    const retentionDays = Number.isFinite(configured) && configured > 0
-      ? configured
-      : DEFAULT_RUN_RETENTION_DAYS;
-    await env.DB.prepare("DELETE FROM runs WHERE triggered_at < ?")
-      .bind(now - retentionDays * 24 * 3600 * 1000)
-      .run();
-  } catch { /* 清理失败时忽略，5 分钟后重试 */ }
+  // 只在每小时第一分钟跑且单批封顶 10000 行：旧写法每分钟读一次保留期
+  // 设置 + 发一条 DELETE，积压时一次无界删除还会形成读/写尖峰。
+  if (Math.floor(now / 60_000) % 60 === 0) {
+    try {
+      const configured = Number(await getSetting(env, KEY_RUNS_RETENTION));
+      const retentionDays = Number.isFinite(configured) && configured > 0
+        ? configured
+        : DEFAULT_RUN_RETENTION_DAYS;
+      await env.DB.prepare(
+        "DELETE FROM runs WHERE id IN (SELECT id FROM runs WHERE triggered_at < ? ORDER BY triggered_at ASC LIMIT 10000)",
+      )
+        .bind(now - retentionDays * 24 * 3600 * 1000)
+        .run();
+    } catch { /* 清理失败时忽略，下小时重试 */ }
+  }
   return { triggered, failed };
 }

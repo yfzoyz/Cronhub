@@ -34,15 +34,14 @@ export async function getAuthState(env: Env): Promise<AuthState> {
   if (cache && Date.now() - cache.at < CACHE_TTL) {
     return { hash: cache.hash, epoch: cache.epoch };
   }
-  const [hashRow, epochRow] = await Promise.all([
-    env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(KEY_PASSWORD_HASH)
-      .first<{ value: string }>(),
-    env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(KEY_SESSION_EPOCH)
-      .first<{ value: string }>(),
-  ]);
+  // 两行一次查回（旧写法两条语句各查一行）
+  const rows = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN (?,?)")
+    .bind(KEY_PASSWORD_HASH, KEY_SESSION_EPOCH)
+    .all<{ key: string; value: string }>();
+  const byKey = new Map((rows.results ?? []).map((r) => [r.key, r.value]));
   const state: AuthState = {
-    hash: hashRow?.value ?? null,
-    epoch: Number(epochRow?.value ?? 0) || 0,
+    hash: byKey.get(KEY_PASSWORD_HASH) ?? null,
+    epoch: Number(byKey.get(KEY_SESSION_EPOCH) ?? 0) || 0,
   };
   cache = { ...state, at: Date.now() };
   return state;

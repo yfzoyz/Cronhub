@@ -35,14 +35,15 @@ export default function MonitorDetail({ monitor, onClose }: Props) {
   const [hasMore, setHasMore] = useState(false);
 
   async function load() {
-    const [s, recent, page1] = await Promise.all([
+    // 心跳只请求一次 limit+1：前 PAGE_SIZE 条既作条带也作第一页，
+    // 多出的一条只用来判断 hasMore（旧写法同数据请求两遍）
+    const [s, page1] = await Promise.all([
       get<MonitorStats>(`/api/monitors/${monitor.id}/stats`),
-      get<Heartbeat[]>(`/api/monitors/${monitor.id}/heartbeats?limit=${PAGE_SIZE}`),
       get<Heartbeat[]>(`/api/monitors/${monitor.id}/heartbeats?limit=${PAGE_SIZE + 1}`),
     ]);
     setStats(s);
-    // 接口按 id 倒序返回（新→旧）；条带需要旧→新（左旧右新，与列表卡片一致）
-    setBeats(recent.slice(0, PAGE_SIZE).reverse());
+    // 接口按时间倒序返回（新→旧）；条带需要旧→新（左旧右新，与列表卡片一致）
+    setBeats(page1.slice(0, PAGE_SIZE).reverse());
     setRows(page1.slice(0, PAGE_SIZE));
     setHasMore(page1.length > PAGE_SIZE);
   }

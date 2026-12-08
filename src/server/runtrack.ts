@@ -58,7 +58,7 @@ export async function pollGhRuns(
   env: Env,
   now: number = Date.now(),
   fetchFn: typeof fetch = fetch,
-  opts?: { waitUntil?: (p: Promise<unknown>) => void; budget?: SubrequestBudget },
+  opts?: { waitUntil?: (p: Promise<unknown>) => void; budget?: SubrequestBudget; channels?: ChannelRow[] },
 ): Promise<RunTrackResult> {
   const budget = opts?.budget;
   const cutoff = now - TRACK_WINDOW_MS;
@@ -103,10 +103,13 @@ export async function pollGhRuns(
       accounts.set(accountId, { token: await decryptText(account.token_encrypted, env.TOKEN_ENC_KEY), login: account.github_login });
     } catch { /* 解密失败：该账号本轮跳过，行保持原态下轮再试 */ }
   }
-  let channels: ChannelRow[] = [];
-  try {
-    channels = await env.DB.prepare("SELECT * FROM notify_channels ORDER BY id").all<ChannelRow>().then((r) => r.results ?? []);
-  } catch { /* 视同无渠道，只回填状态不发通知 */ }
+  // 渠道整轮读一次；调用方（调度器）已读过时直接复用，省一次 D1 读
+  let channels: ChannelRow[] = opts?.channels ?? [];
+  if (!opts?.channels) {
+    try {
+      channels = await env.DB.prepare("SELECT * FROM notify_channels ORDER BY id").all<ChannelRow>().then((r) => r.results ?? []);
+    } catch { /* 视同无渠道，只回填状态不发通知 */ }
+  }
 
   const notifications: Array<{ channels: ChannelRow[]; payload: NotifyPayload }> = [];
 
@@ -135,6 +138,9 @@ export async function pollGhRuns(
   // 本轮已认领的 gh_run_id：matchRun 选中后同步登记，防同批并发把同一条
   // GitHub run 绑给多条 runs 行（DB 占用查询看不到同批未落库的认领）。
   const claimedRunIds = new Set<number>();
+  // 同 repo 已占用 gh_run_id 集合整轮只查一次（Promise 合并并发），
+  // 不再每行重复扫同 repo 全部历史绑定记录。
+  const takenByRepo = new Map<string, Promise<Set<number>>>();
 
   // 有界并发逐行处理；行内异常消化，不影响其余行。
   async function processRow(row: (typeof rows)[number]): Promise<void> {
@@ -167,7 +173,7 @@ export async function pollGhRuns(
         }
         const list = await listPromise;
         if (!list) return; // GitHub 侧异常/预算耗尽：本轮跳过，下轮重试
-        current = await matchRun(row, list, env, now, claimedRunIds);
+        current = await matchRun(row, list, env, now, claimedRunIds, takenByRepo);
       }
 
       if (!current) return; // 没匹配到：保持 waiting，下轮再试（窗口内）
@@ -262,22 +268,31 @@ async function matchRun(
   // 本轮同批已认领集合：选中 best 后在任何 await 之前同步登记，
   // 防并发协程把同一条 run 重复绑给多行
   claimedRunIds: Set<number>,
+  takenByRepo: Map<string, Promise<Set<number>>>,
 ): Promise<WorkflowRunSummary | null> {
   const windowStart = row.triggered_at - CREATED_BEFORE_MS;
-  // 排除已占用：查同 repo 其他 runs 行已绑定的 gh_run_id。
-  let taken: Set<number>;
-  try {
-    const takenRows = await env.DB.prepare(
-      `SELECT DISTINCT r2.gh_run_id AS gid FROM runs r2
-       JOIN jobs j2 ON r2.job_id = j2.id
-       WHERE r2.gh_run_id IS NOT NULL AND j2.repo = ?`,
-    )
-      .bind(row.repo)
-      .all<{ gid: number }>();
-    taken = new Set((takenRows.results ?? []).map((r) => r.gid));
-  } catch {
-    taken = new Set(); // 查询失败时不做占用排除（宽松匹配优于放弃）
+  // 排除已占用：只查追踪窗口内（24h）同 repo 已绑定的 gh_run_id——
+  // 更早的绑定不可能与本轮候选 run 冲突（候选 created_at 在窗口内，
+  // 且超窗口的行已被置 unknown 停止追踪）。旧写法无时间界，扫全部历史。
+  let takenPromise = takenByRepo.get(row.repo);
+  if (!takenPromise) {
+    takenPromise = (async () => {
+      try {
+        const r = await env.DB.prepare(
+          `SELECT DISTINCT r2.gh_run_id AS gid FROM runs r2
+           JOIN jobs j2 ON r2.job_id = j2.id
+           WHERE r2.gh_run_id IS NOT NULL AND j2.repo = ? AND r2.triggered_at > ?`,
+        )
+          .bind(row.repo, now - TRACK_WINDOW_MS)
+          .all<{ gid: number }>();
+        return new Set((r.results ?? []).map((x) => x.gid));
+      } catch {
+        return new Set<number>(); // 查询失败时不做占用排除（宽松匹配优于放弃）
+      }
+    })();
+    takenByRepo.set(row.repo, takenPromise);
   }
+  const taken = await takenPromise;
 
   // workflow_dispatch 的 ref 为空时派发侧默认 main，匹配也按 main 对齐，
   // 否则会误绑其他分支 push 触发的 run。

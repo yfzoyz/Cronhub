@@ -477,6 +477,8 @@ export async function runDueMonitors(
   ctx?: WaitUntilHost,
   // 一次唤醒的共享子请求预算（见 budget.ts）；不传时行为与改造前一致
   budget?: SubrequestBudget,
+  // 调用方已读的通知渠道（整轮复用，省一次 D1 读）；不传时自己读
+  sharedChannels?: ChannelRow[],
 ): Promise<{ probed: number; down: number }> {
   const due = await env.DB.prepare(
     "SELECT * FROM monitors WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at ASC LIMIT ?",
@@ -486,10 +488,12 @@ export async function runDueMonitors(
   const rows = due.results ?? [];
 
   // 渠道读失败视同无渠道：照常探测，只是不发通知（同任务调度的取舍）
-  let channels: ChannelRow[] = [];
-  try {
-    channels = await getChannels(env);
-  } catch { /* 视同无渠道 */ }
+  let channels: ChannelRow[] = sharedChannels ?? [];
+  if (!sharedChannels) {
+    try {
+      channels = await getChannels(env);
+    } catch { /* 视同无渠道 */ }
+  }
   const notifications: Array<{ channels: ChannelRow[]; payload: NotifyPayload }> = [];
 
   let probed = 0;
@@ -631,17 +635,22 @@ export async function runDueMonitors(
   if (ctx) ctx.waitUntil(tail);
   else await tail;
 
-  // 心跳保留期清理：每监控每天最多 1440 条（1 分钟粒度），默认 30 天。清理失败
-  // 不影响本轮探测结果，下个周期会再试。
-  try {
-    const configured = Number(await getSetting(env, KEY_HEARTBEATS_RETENTION));
-    const retentionDays = Number.isFinite(configured) && configured > 0
-      ? configured
-      : DEFAULT_HEARTBEAT_RETENTION_DAYS;
-    await env.DB.prepare("DELETE FROM heartbeats WHERE created_at < ?")
-      .bind(now - retentionDays * 24 * 3600 * 1000)
-      .run();
-  } catch { /* 清理失败时忽略，下轮重试 */ }
+  // 心跳保留期清理：每监控每天最多 1440 条（1 分钟粒度），默认 30 天。
+  // 只在每小时第一分钟跑且单批封顶 10000 行（同 runs 清理，防每分钟
+  // 空删 + 积压无界删除尖峰）。清理失败不影响本轮探测结果。
+  if (Math.floor(now / 60_000) % 60 === 0) {
+    try {
+      const configured = Number(await getSetting(env, KEY_HEARTBEATS_RETENTION));
+      const retentionDays = Number.isFinite(configured) && configured > 0
+        ? configured
+        : DEFAULT_HEARTBEAT_RETENTION_DAYS;
+      await env.DB.prepare(
+        "DELETE FROM heartbeats WHERE id IN (SELECT id FROM heartbeats WHERE created_at < ? ORDER BY created_at ASC LIMIT 10000)",
+      )
+        .bind(now - retentionDays * 24 * 3600 * 1000)
+        .run();
+    } catch { /* 清理失败时忽略，下小时重试 */ }
+  }
 
   return { probed, down };
 }

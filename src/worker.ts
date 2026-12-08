@@ -18,6 +18,7 @@ import { requireAuth } from "./server/middleware";
 import { runDueJobs } from "./server/scheduler";
 import { runDueMonitors } from "./server/monitor";
 import { ensureMigrated } from "./server/migrations";
+import { getChannels, type ChannelRow } from "./server/notify";
 import type { Env } from "./server/types";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -80,7 +81,13 @@ export default {
     // 一次唤醒共享一个子请求预算：派发+追踪+探测+联动+通知的 fetch 总量
     // 封顶 WAKE_FETCH_BUDGET（40），给 D1 等留余量，防免费版 50 上限爆掉
     const budget = new SubrequestBudget(WAKE_FETCH_BUDGET);
-    await runDueJobs(env, Date.now(), ctx, budget);
-    await runDueMonitors(env, Date.now(), ctx, budget);
+    // 通知渠道整轮只读一次，任务/监控/追踪共用（旧写法每段各读一次）
+    let channels: ChannelRow[] = [];
+    try {
+      channels = await getChannels(env);
+    } catch { /* 视同无渠道 */ }
+    const now = Date.now();
+    await runDueJobs(env, now, ctx, budget, channels);
+    await runDueMonitors(env, now, ctx, budget, channels);
   },
 } satisfies ExportedHandler<Env>;

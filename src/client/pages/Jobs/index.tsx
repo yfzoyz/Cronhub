@@ -47,12 +47,13 @@ export default function Jobs() {
   async function load() {
     const [jobs, runs] = await Promise.all([
       get<Job[]>("/api/jobs"),
-      get<{ rows: Run[] }>("/api/runs?page=1"),
+      // 每任务最新一条走索引查询；旧写法拉 runs 第一页还要 COUNT 全部记录，
+      // 且最新运行不在前 50 条里的任务会误显无记录
+      get<{ rows: Run[] }>("/api/runs/latest-by-job?limit=100"),
     ]);
     if (!alive.current) return;
-    // runs 按 triggered_at DESC，首次出现即该任务的最新一条
     const latest: Record<number, Run> = {};
-    for (const r of runs.rows) if (!latest[r.job_id]) latest[r.job_id] = r;
+    for (const r of runs.rows) latest[r.job_id] = r;
     setList(jobs);
     setLastRuns(latest);
   }

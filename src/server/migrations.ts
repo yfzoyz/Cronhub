@@ -151,6 +151,28 @@ const MIGRATIONS: Migration[] = [
       "UPDATE monitors SET schedule_json = json_object('type','interval','mode','fixed','value', interval_seconds, 'unit','s') WHERE schedule_json IS NULL",
     ],
   },
+  {
+    // 热查询索引补 id 列：旧索引 (monitor_id, created_at DESC) /
+    // (job_id, triggered_at DESC) 不能完全满足 ORDER BY ... DESC, id DESC，
+    // 逐监控/逐任务取最新 N 条仍需排序，/beats 与 latest-by-job 的
+    // ROW_NUMBER() 全表扫描更是指望不上它（曾烧完 D1 每日读额度）。
+    // 新索引让这两类查询走索引查找只读 N 行；runs 另补状态筛选索引，
+    // runtrack 待追踪索引对齐 (gh_state, status, triggered_at)。
+    // 旧索引同名，CREATE IF NOT EXISTS 不会重建，必须先 DROP 再建。
+    id: 8,
+    name: "hot-query-indexes",
+    statements: [
+      "DROP INDEX IF EXISTS idx_heartbeats_monitor",
+      `CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC, id DESC)`,
+      "DROP INDEX IF EXISTS idx_runs_job",
+      `CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id, triggered_at DESC, id DESC)`,
+      "DROP INDEX IF EXISTS idx_runs_time",
+      `CREATE INDEX IF NOT EXISTS idx_runs_time ON runs(triggered_at DESC, id DESC)`,
+      "DROP INDEX IF EXISTS idx_runs_gh_pending",
+      `CREATE INDEX IF NOT EXISTS idx_runs_gh_pending ON runs(gh_state, status, triggered_at DESC, id DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_runs_status_time ON runs(status, triggered_at DESC, id DESC)`,
+    ],
+  },
 ];
 
 let migrated = false;
@@ -161,10 +183,18 @@ export function _resetMigrated(): void {
 
 export async function ensureMigrated(env: Env): Promise<void> {
   if (migrated) return;
-  await env.DB.prepare(
-    "CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
-  ).run();
-  const applied = await env.DB.prepare("SELECT id FROM schema_migrations").all<{ id: number }>();
+  // 先读后建：表已存在时冷启动只多一条 SELECT，不再每冷 isolate 发一条
+  // CREATE TABLE IF NOT EXISTS（写语句）。表不存在才建（全新库）。
+  let applied: { results?: Array<{ id: number }> };
+  try {
+    applied = await env.DB.prepare("SELECT id FROM schema_migrations").all<{ id: number }>();
+  } catch (e) {
+    if (!/no such table/i.test((e as Error).message ?? "")) throw e;
+    await env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
+    ).run();
+    applied = { results: [] };
+  }
   const appliedIds = new Set((applied.results ?? []).map((r) => r.id));
   for (const m of MIGRATIONS) {
     if (appliedIds.has(m.id)) continue;

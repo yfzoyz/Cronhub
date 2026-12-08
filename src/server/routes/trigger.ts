@@ -4,6 +4,7 @@ import { SubrequestBudget, WAKE_FETCH_BUDGET } from "../budget";
 import { sha256Hex } from "../crypto";
 import { runDueJobs, type WaitUntilHost } from "../scheduler";
 import { runDueMonitors } from "../monitor";
+import { getChannels, type ChannelRow } from "../notify";
 import type { ApiTokenRow, Env } from "../types";
 
 /** 外部触发令牌校验：Bearer 令牌 → SHA-256 哈希查库，命中后更新 last_used_at。
@@ -25,7 +26,12 @@ export function requireApiToken(scope: "trigger" | "report") {
       .bind(await sha256Hex(token))
       .first<ApiTokenRow>();
     if (!row) return c.json({ ok: false, error: "API Token 无效或已撤销" }, 401);
-    await c.env.DB.prepare("UPDATE api_tokens SET last_used_at=? WHERE id=?").bind(Date.now(), row.id).run();
+    // last_used_at 节流更新：5 分钟内不重复写（高频外部触发时省写额度，
+    // 展示精度到 5 分钟足够）
+    const nowMs = Date.now();
+    if (!row.last_used_at || nowMs - row.last_used_at >= 5 * 60_000) {
+      await c.env.DB.prepare("UPDATE api_tokens SET last_used_at=? WHERE id=?").bind(nowMs, row.id).run();
+    }
     await next();
   });
 }
@@ -54,9 +60,13 @@ triggerRoutes.post("/", async (c) => {
   // 与 scheduled 同构：一次调用共享一个子请求预算（并发共享同一计数器，
   // tryAcquire 同步执行无竞态），fetch 总量封顶防免费版 50 subrequest 爆掉
   const budget = new SubrequestBudget(WAKE_FETCH_BUDGET);
+  let channels: ChannelRow[] = [];
+  try {
+    channels = await getChannels(c.env);
+  } catch { /* 视同无渠道 */ }
   const [jobs, monitors] = await Promise.all([
-    runDueJobs(c.env, now, ctx, budget),
-    runDueMonitors(c.env, now, ctx, budget),
+    runDueJobs(c.env, now, ctx, budget, channels),
+    runDueMonitors(c.env, now, ctx, budget, channels),
   ]);
   return c.json({
     ok: true,

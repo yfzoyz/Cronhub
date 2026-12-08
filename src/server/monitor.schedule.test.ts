@@ -114,7 +114,7 @@ describe("migration 7 回填", () => {
     db.exec(`
       CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
-      CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL, triggered_at INTEGER NOT NULL);
+      CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL, triggered_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'success');
       CREATE TABLE monitors (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL, url TEXT NOT NULL,

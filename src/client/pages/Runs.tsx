@@ -118,8 +118,10 @@ export default function Runs() {
   const currentQuery = useRef(queryKey);
   currentQuery.current = queryKey;
   useAutoRefresh(() => {
-    get<{ total: number; rows: Run[] }>(`/api/runs?${runsQuery()}`)
-      .then(d => { if (alive.current && currentQuery.current === queryKey) { setTotal(d.total); setRows(d.rows); } })
+    // 自动刷新不重算总数（count=0 省一次全表 COUNT 扫描），总数在
+    // 首屏/筛选/翻页时更新
+    get<{ rows: Run[] }>(`/api/runs?${runsQuery()}&count=0`)
+      .then(d => { if (alive.current && currentQuery.current === queryKey) setRows(d.rows); })
       .catch(() => {});
   }, 30_000, !cleanupOpen);
 
