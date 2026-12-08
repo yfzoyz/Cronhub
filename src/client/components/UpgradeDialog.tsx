@@ -75,6 +75,7 @@ export default function UpgradeDialog({ open, onClose }: Props) {
       const r = await get<CheckData>("/api/upgrade/check");
       if (!alive.current) return;
       setCheck(r);
+      setFailReason(r.error ?? "");
       setStatus(r.error ? "checkfailed" : r.updateAvailable ? "available" : "uptodate");
     } catch (err) {
       if (!alive.current) return;

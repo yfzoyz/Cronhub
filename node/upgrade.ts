@@ -308,6 +308,28 @@ export function readVersion(appDir: string): VersionInfo {
   }
 }
 
+/** GitHub API 错误：限流时带上恢复时间，调用方可据此短时缓存失败，避免反复重试。 */
+export class GitHubApiError extends Error {
+  readonly status: number;
+  readonly rateLimitResetAt: number | null;
+  constructor(status: number, rateLimitResetAt: number | null) {
+    const resetText = rateLimitResetAt
+      ? `，约 ${new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(rateLimitResetAt))} 后恢复`
+      : "";
+    super(rateLimitResetAt ? `GitHub API 限流（${status}）${resetText}` : `GitHub API ${status}`);
+    this.name = "GitHubApiError";
+    this.status = status;
+    this.rateLimitResetAt = rateLimitResetAt;
+  }
+}
+
+function githubApiError(res: Response): GitHubApiError {
+  const remaining = res.headers.get("x-ratelimit-remaining");
+  const reset = Number(res.headers.get("x-ratelimit-reset"));
+  const rateLimited = (res.status === 403 || res.status === 429) && remaining === "0" && Number.isFinite(reset) && reset > 0;
+  return new GitHubApiError(res.status, rateLimited ? reset * 1000 : null);
+}
+
 /** 取发行版列表的 tag（最新在前）；列表取不到时返回空数组（调用方回退显示）。 */
 export async function fetchReleaseTags(fetchFn: typeof fetch = fetch): Promise<string[]> {
   const res = await fetchFn(GITHUB_RELEASES_URL, {
@@ -315,7 +337,7 @@ export async function fetchReleaseTags(fetchFn: typeof fetch = fetch): Promise<s
     signal: AbortSignal.timeout(10_000),
   });
   if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  if (!res.ok) throw githubApiError(res);
   const data = (await res.json()) as unknown;
   if (!Array.isArray(data)) throw new Error("GitHub 返回异常");
   const tags: string[] = [];
@@ -345,10 +367,13 @@ type GitHubReleaseSnapshot = {
 };
 
 let githubSnapshot: GitHubReleaseSnapshot | null = null;
+/** 限流失败短时缓存到 GitHub 给出的恢复时间，期间不再打 API。 */
+let githubRateLimitFailure: { until: number; message: string } | null = null;
 
 /** 清掉检查更新的 GitHub 缓存（测试用；升级启动时也会清）。 */
 export function clearUpgradeCheckCache(): void {
   githubSnapshot = null;
+  githubRateLimitFailure = null;
 }
 
 /** 纯函数：按 tag 顺序（最新在前）找第一个内容哈希与本地一致的发行版号；都没有时回退。 */
@@ -365,37 +390,59 @@ export function resolveDisplayVersionFromHashes(
   return fallback;
 }
 
-/** 取（或复用）GitHub 发行版快照：缓存命中时零外部调用；未命中时一次取齐
- *（最新 tag + 最新 tag 的树哈希 + 发行版列表 + 各 tag 的树哈希并行取）。
- * 任一关键调用失败时抛错（调用方按旧口径报检查失败），失败不写缓存；
- * 发行版列表取不到只影响“当前版本”显示，回退为空列表不抛错。 */
-async function loadGitHubReleaseSnapshot(fetchFn: typeof fetch = fetch, now: number): Promise<GitHubReleaseSnapshot> {
+/** 取（或复用）GitHub 发行版快照：缓存命中时零外部调用；未命中时按需取，
+ * 不再把最近 10 个发行版的树全取一遍（未认证 GitHub API 每 IP 每小时只有
+ * 60 次，ct8 是共享出口 IP）。本地已是最新版只调 2 次；本地是上一版调
+ * 4 次（最新 tag + 最新树 + 列表 + 上一版树，匹配上立即停）。
+ * 任一关键调用失败时抛错；限流失败缓存到恢复时间，期间不再打 API。 */
+async function loadGitHubReleaseSnapshot(
+  fetchFn: typeof fetch = fetch,
+  now: number,
+  localHash: string | null,
+): Promise<GitHubReleaseSnapshot> {
   if (githubSnapshot !== null && now - githubSnapshot.at < UPGRADE_CHECK_CACHE_TTL_MS) {
     return githubSnapshot;
   }
-  const release = await fetchLatestRelease(fetchFn);
-  if (!release) {
-    const snap: GitHubReleaseSnapshot = { at: now, latestTag: null, latestHash: null, tags: [], hashByTag: new Map() };
-    githubSnapshot = snap;
-    return snap;
+  if (githubRateLimitFailure !== null && now < githubRateLimitFailure.until) {
+    throw new Error(githubRateLimitFailure.message);
   }
-  const latestHash = await fetchRemoteDirHash(fetchFn, release.tag);
-  let tags: string[];
   try {
-    tags = await fetchReleaseTags(fetchFn);
-  } catch {
-    tags = [];
+    const release = await fetchLatestRelease(fetchFn);
+    if (!release) {
+      const snap: GitHubReleaseSnapshot = { at: now, latestTag: null, latestHash: null, tags: [], hashByTag: new Map() };
+      githubSnapshot = snap;
+      return snap;
+    }
+    const latestHash = await fetchRemoteDirHash(fetchFn, release.tag);
+    const hashByTag = new Map<string, string>([[release.tag, latestHash]]);
+    let tags: string[] = [release.tag];
+    if (localHash && localHash !== latestHash) {
+      try {
+        tags = await fetchReleaseTags(fetchFn);
+      } catch {
+        tags = [release.tag];
+      }
+      for (const tag of tags) {
+        if (tag === release.tag) continue;
+        try {
+          const hash = await fetchRemoteDirHash(fetchFn, tag);
+          hashByTag.set(tag, hash);
+          if (hash === localHash) break;
+        } catch {
+          // 某个旧发行版的树取不到只影响当前版本显示，继续往下找
+        }
+      }
+    }
+    const snap: GitHubReleaseSnapshot = { at: now, latestTag: release.tag, latestHash, tags, hashByTag };
+    githubSnapshot = snap;
+    githubRateLimitFailure = null;
+    return snap;
+  } catch (e) {
+    if (e instanceof GitHubApiError && e.rateLimitResetAt !== null) {
+      githubRateLimitFailure = { until: e.rateLimitResetAt, message: e.message };
+    }
+    throw e;
   }
-  const hashByTag = new Map<string, string>();
-  const settled = await Promise.allSettled(
-    tags.map(async (tag) => ({ tag, hash: await fetchRemoteDirHash(fetchFn, tag) })),
-  );
-  for (const s of settled) {
-    if (s.status === "fulfilled") hashByTag.set(s.value.tag, s.value.hash);
-  }
-  const snap: GitHubReleaseSnapshot = { at: now, latestTag: release.tag, latestHash, tags, hashByTag };
-  githubSnapshot = snap;
-  return snap;
 }
 
 /** 把本地内容哈希反查成发行版号：逐个发行版算 dist-node 哈希，第一个
@@ -410,13 +457,15 @@ export async function resolveCurrentDisplayVersion(
   if (!localHash) return fallback;
   try {
     const tags = await fetchReleaseTags(fetchFn);
-    const settled = await Promise.allSettled(
-      tags.map(async (tag) => ({ tag, hash: await fetchRemoteDirHash(fetchFn, tag) })),
-    );
     const hashByTag = new Map<string, string>();
-    for (const s of settled) {
-      // 某个发行版的树取不到就跳过，不拖垮整个检查
-      if (s.status === "fulfilled") hashByTag.set(s.value.tag, s.value.hash);
+    for (const tag of tags) {
+      try {
+        const hash = await fetchRemoteDirHash(fetchFn, tag);
+        hashByTag.set(tag, hash);
+        if (hash === localHash) break;
+      } catch {
+        // 某个发行版的树取不到就跳过，不拖垮整个检查
+      }
     }
     return resolveDisplayVersionFromHashes(localHash, fallback, tags, hashByTag);
   } catch {
@@ -433,7 +482,7 @@ export async function fetchLatestRelease(fetchFn: typeof fetch = fetch): Promise
     signal: AbortSignal.timeout(10_000),
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  if (!res.ok) throw githubApiError(res);
   const data = (await res.json()) as { tag_name?: unknown };
   if (typeof data.tag_name !== "string" || !data.tag_name) throw new Error("GitHub 返回异常");
   return { tag: data.tag_name };
@@ -447,7 +496,7 @@ export async function fetchRemoteDirHash(fetchFn: typeof fetch = fetch, ref: str
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(10_000),
   });
-  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  if (!res.ok) throw githubApiError(res);
   const data = (await res.json()) as { tree?: unknown; truncated?: unknown };
   if (!Array.isArray(data.tree)) throw new Error("GitHub 返回异常");
   if (data.truncated === true) throw new Error("GitHub 树被截断，无法比较");
@@ -494,7 +543,7 @@ export async function handleUpgradeCheck(req: Request, deps: UpgradeDeps): Promi
   const versionCommit = readVersion(deps.appDir).commit;
   const localHash = readLocalDirHash(deps.appDir);
   try {
-    const snap = await loadGitHubReleaseSnapshot(deps.fetchFn, Date.now());
+    const snap = await loadGitHubReleaseSnapshot(deps.fetchFn, Date.now(), localHash);
     if (!snap.latestTag) {
       // 还没有任何发行版：不算有更新，也不算错误，前端显示提示即可
       return jsonOk({

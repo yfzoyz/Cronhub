@@ -7208,13 +7208,30 @@ function readVersion(appDir2) {
     return { commit: "dev", builtAt: null };
   }
 }
+var GitHubApiError = class extends Error {
+  status;
+  rateLimitResetAt;
+  constructor(status, rateLimitResetAt) {
+    const resetText = rateLimitResetAt ? `\uFF0C\u7EA6 ${new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(rateLimitResetAt))} \u540E\u6062\u590D` : "";
+    super(rateLimitResetAt ? `GitHub API \u9650\u6D41\uFF08${status}\uFF09${resetText}` : `GitHub API ${status}`);
+    this.name = "GitHubApiError";
+    this.status = status;
+    this.rateLimitResetAt = rateLimitResetAt;
+  }
+};
+function githubApiError(res) {
+  const remaining = res.headers.get("x-ratelimit-remaining");
+  const reset = Number(res.headers.get("x-ratelimit-reset"));
+  const rateLimited = (res.status === 403 || res.status === 429) && remaining === "0" && Number.isFinite(reset) && reset > 0;
+  return new GitHubApiError(res.status, rateLimited ? reset * 1e3 : null);
+}
 async function fetchReleaseTags(fetchFn = fetch) {
   const res = await fetchFn(GITHUB_RELEASES_URL, {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(1e4)
   });
   if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  if (!res.ok) throw githubApiError(res);
   const data = await res.json();
   if (!Array.isArray(data)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
   const tags = [];
@@ -7225,8 +7242,10 @@ async function fetchReleaseTags(fetchFn = fetch) {
 }
 var UPGRADE_CHECK_CACHE_TTL_MS = 5 * 60 * 1e3;
 var githubSnapshot = null;
+var githubRateLimitFailure = null;
 function clearUpgradeCheckCache() {
   githubSnapshot = null;
+  githubRateLimitFailure = null;
 }
 function resolveDisplayVersionFromHashes(localHash, fallback, tags, hashByTag) {
   if (!localHash) return fallback;
@@ -7235,33 +7254,49 @@ function resolveDisplayVersionFromHashes(localHash, fallback, tags, hashByTag) {
   }
   return fallback;
 }
-async function loadGitHubReleaseSnapshot(fetchFn = fetch, now) {
+async function loadGitHubReleaseSnapshot(fetchFn = fetch, now, localHash) {
   if (githubSnapshot !== null && now - githubSnapshot.at < UPGRADE_CHECK_CACHE_TTL_MS) {
     return githubSnapshot;
   }
-  const release = await fetchLatestRelease(fetchFn);
-  if (!release) {
-    const snap2 = { at: now, latestTag: null, latestHash: null, tags: [], hashByTag: /* @__PURE__ */ new Map() };
-    githubSnapshot = snap2;
-    return snap2;
+  if (githubRateLimitFailure !== null && now < githubRateLimitFailure.until) {
+    throw new Error(githubRateLimitFailure.message);
   }
-  const latestHash = await fetchRemoteDirHash(fetchFn, release.tag);
-  let tags;
   try {
-    tags = await fetchReleaseTags(fetchFn);
-  } catch {
-    tags = [];
+    const release = await fetchLatestRelease(fetchFn);
+    if (!release) {
+      const snap2 = { at: now, latestTag: null, latestHash: null, tags: [], hashByTag: /* @__PURE__ */ new Map() };
+      githubSnapshot = snap2;
+      return snap2;
+    }
+    const latestHash = await fetchRemoteDirHash(fetchFn, release.tag);
+    const hashByTag = /* @__PURE__ */ new Map([[release.tag, latestHash]]);
+    let tags = [release.tag];
+    if (localHash && localHash !== latestHash) {
+      try {
+        tags = await fetchReleaseTags(fetchFn);
+      } catch {
+        tags = [release.tag];
+      }
+      for (const tag of tags) {
+        if (tag === release.tag) continue;
+        try {
+          const hash = await fetchRemoteDirHash(fetchFn, tag);
+          hashByTag.set(tag, hash);
+          if (hash === localHash) break;
+        } catch {
+        }
+      }
+    }
+    const snap = { at: now, latestTag: release.tag, latestHash, tags, hashByTag };
+    githubSnapshot = snap;
+    githubRateLimitFailure = null;
+    return snap;
+  } catch (e) {
+    if (e instanceof GitHubApiError && e.rateLimitResetAt !== null) {
+      githubRateLimitFailure = { until: e.rateLimitResetAt, message: e.message };
+    }
+    throw e;
   }
-  const hashByTag = /* @__PURE__ */ new Map();
-  const settled = await Promise.allSettled(
-    tags.map(async (tag) => ({ tag, hash: await fetchRemoteDirHash(fetchFn, tag) }))
-  );
-  for (const s of settled) {
-    if (s.status === "fulfilled") hashByTag.set(s.value.tag, s.value.hash);
-  }
-  const snap = { at: now, latestTag: release.tag, latestHash, tags, hashByTag };
-  githubSnapshot = snap;
-  return snap;
 }
 async function fetchLatestRelease(fetchFn = fetch) {
   const res = await fetchFn(GITHUB_RELEASES_LATEST_URL, {
@@ -7269,7 +7304,7 @@ async function fetchLatestRelease(fetchFn = fetch) {
     signal: AbortSignal.timeout(1e4)
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  if (!res.ok) throw githubApiError(res);
   const data = await res.json();
   if (typeof data.tag_name !== "string" || !data.tag_name) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
   return { tag: data.tag_name };
@@ -7279,7 +7314,7 @@ async function fetchRemoteDirHash(fetchFn = fetch, ref = GITHUB_BRANCH) {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(1e4)
   });
-  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  if (!res.ok) throw githubApiError(res);
   const data = await res.json();
   if (!Array.isArray(data.tree)) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
   if (data.truncated === true) throw new Error("GitHub \u6811\u88AB\u622A\u65AD\uFF0C\u65E0\u6CD5\u6BD4\u8F83");
@@ -7302,7 +7337,7 @@ async function handleUpgradeCheck(req, deps) {
   const versionCommit = readVersion(deps.appDir).commit;
   const localHash = readLocalDirHash(deps.appDir);
   try {
-    const snap = await loadGitHubReleaseSnapshot(deps.fetchFn, Date.now());
+    const snap = await loadGitHubReleaseSnapshot(deps.fetchFn, Date.now(), localHash);
     if (!snap.latestTag) {
       return jsonOk({
         supported: true,

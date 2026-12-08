@@ -259,7 +259,7 @@ describe("handleVersion / handleUpgradeCheck", () => {
       makeDeps(home, appDir, { fetchFn: stub(sameTree) as unknown as typeof fetch }),
     );
     const d1 = (await body(r1)).data as Record<string, unknown>;
-    expect(d1).toMatchObject({ supported: true, current: "a".repeat(40), latest: "v1.0.0", updateAvailable: false });
+    expect(d1).toMatchObject({ supported: true, current: "v1.0.0", latest: "v1.0.0", updateAvailable: false });
     // 只改前端文件（app.js 不变）→ 提示更新
     const frontOnly = remoteTree(gitBlobSha(Buffer.from("// fake app\n")), gitBlobSha(Buffer.from("<html>new</html>\n")));
     // 两次检查用的桩数据不同：清掉第一次的 GitHub 缓存再查第二次
@@ -386,14 +386,14 @@ describe("handleUpgradeCheck GitHub 缓存（只缓存 GitHub 侧数据）", () 
     const r1 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
     const d1 = (await body(r1)).data as Record<string, unknown>;
     expect(d1).toMatchObject({ latest: "v1.0.2", updateAvailable: false });
-    expect(calls.length).toBe(5); // latest 1 + 最新 tag 树 1 + 列表 1 + 各 tag 树 2
+    expect(calls.length).toBe(2); // 本地已是最新版：latest 1 + 最新 tag 树 1，不再取列表和旧版树
     expect(countKind(calls, "releases/latest")).toBe(1);
-    expect(countKind(calls, "/releases?")).toBe(1);
-    expect(countKind(calls, "git/trees")).toBe(3);
+    expect(countKind(calls, "/releases?")).toBe(0);
+    expect(countKind(calls, "git/trees")).toBe(1);
     const r2 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
     const d2 = (await body(r2)).data as Record<string, unknown>;
     expect(d2).toEqual(d1);
-    expect(calls.length).toBe(5); // 第二次零新增调用
+    expect(calls.length).toBe(2); // 第二次零新增调用
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -413,7 +413,7 @@ describe("handleUpgradeCheck GitHub 缓存（只缓存 GitHub 侧数据）", () 
     const d2 = (await body(r2)).data as Record<string, unknown>;
     expect(d2.updateAvailable).toBe(true);
     expect(d2.current).toBe("a".repeat(40)); // 与发行版对不上，回退构建 commit
-    expect(calls.length).toBe(5); // 仍是第一次那 5 次调用，GitHub 侧用了缓存
+    expect(calls.length).toBe(2); // 仍是第一次那 2 次调用，GitHub 侧用了缓存
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -427,14 +427,14 @@ describe("handleUpgradeCheck GitHub 缓存（只缓存 GitHub 侧数据）", () 
     const deps = makeDeps(home, appDir, { fetchFn: fn as unknown as typeof fetch });
     const t0 = Date.now();
     await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
-    expect(calls.length).toBe(5);
+    expect(calls.length).toBe(2);
     const spy = vi.spyOn(Date, "now").mockImplementation(() => t0 + UPGRADE_CHECK_CACHE_TTL_MS + 1000);
     try {
       await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
     } finally {
       spy.mockRestore();
     }
-    expect(calls.length).toBe(10); // 过期后重新取齐
+    expect(calls.length).toBe(4); // 过期后重新取（仍是 2 次）
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -450,6 +450,55 @@ describe("handleUpgradeCheck GitHub 缓存（只缓存 GitHub 侧数据）", () 
     const r2 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), depsDown);
     expect(typeof ((await body(r2)).data as Record<string, unknown>).error).toBe("string");
     expect(down.mock.calls.length).toBe(2); // 两次都重新调了，没被缓存的失败结果挡住
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("本地是上一版时只调 4 次，匹配上立即停，不取更旧发行版的树", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home, "a".repeat(40));
+    const localAppJs = gitBlobSha(Buffer.from("// fake app\n"));
+    const localIndex = gitBlobSha(Buffer.from("<html/>\n"));
+    const v101 = treeFor(localAppJs, localIndex);
+    const v102 = treeFor(localAppJs, gitBlobSha(Buffer.from("<html>new</html>\n")));
+    const calls: string[] = [];
+    const fn = vi.fn(async (url: string) => {
+      const u = String(url);
+      calls.push(u);
+      if (u.includes("releases/latest")) return new Response(JSON.stringify({ tag_name: "v1.0.2" }), { status: 200 });
+      if (u.includes("/releases?")) {
+        return new Response(JSON.stringify([{ tag_name: "v1.0.2" }, { tag_name: "v1.0.1" }, { tag_name: "v1.0.0" }]), { status: 200 });
+      }
+      if (u.includes("git/trees/v1.0.2")) return new Response(JSON.stringify(v102), { status: 200 });
+      if (u.includes("git/trees/v1.0.1")) return new Response(JSON.stringify(v101), { status: 200 });
+      return new Response("nope", { status: 404 });
+    });
+    const deps = makeDeps(home, appDir, { fetchFn: fn as unknown as typeof fetch });
+    const r = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
+    const d = (await body(r)).data as Record<string, unknown>;
+    expect(d).toMatchObject({ current: "v1.0.1", latest: "v1.0.2", updateAvailable: true });
+    expect(calls.length).toBe(4);
+    expect(calls.some((u) => u.includes("git/trees/v1.0.0"))).toBe(false);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("GitHub 限流时报恢复时间，恢复前不再打 API", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home, "a".repeat(40));
+    const reset = Math.floor(Date.now() / 1000) + 1800;
+    const limited = vi.fn(async () =>
+      new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+        status: 403,
+        headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) },
+      }),
+    );
+    const deps = makeDeps(home, appDir, { fetchFn: limited as unknown as typeof fetch });
+    const r1 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
+    const e1 = String(((await body(r1)).data as Record<string, unknown>).error);
+    expect(e1).toMatch(/限流/);
+    expect(e1).toMatch(/后恢复/);
+    const r2 = await handleUpgradeCheck(new Request("http://x/api/upgrade/check"), deps);
+    expect(String(((await body(r2)).data as Record<string, unknown>).error)).toBe(e1);
+    expect(limited.mock.calls.length).toBe(1); // 第二次直接回缓存的限流结果
     rmSync(home, { recursive: true, force: true });
   });
 
