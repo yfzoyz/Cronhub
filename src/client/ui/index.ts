@@ -9,6 +9,7 @@ export {
 } from "./styles";
 export { Button } from "./Button";
 export { Input } from "./Input";
+export { NumInput } from "./NumInput";
 export { Textarea } from "./Textarea";
 export { Select } from "./Select";
 export { Field } from "./Field";

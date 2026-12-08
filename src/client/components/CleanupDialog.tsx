@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import { errText, post, put } from "../api";
 import { useToast } from "./Toast";
 import { Button, Dialog, Input, Select } from "../ui";
+import { normalizeNumInputText } from "../ui/NumInput";
 
 type Props = {
   open: boolean;
@@ -74,7 +75,8 @@ export default function CleanupDialog({
     ? dayOptions
     : [...dayOptions, retention].sort((a, b) => a - b);
 
-  function onDaysChange(v: string) {
+  function onDaysChange(raw: string) {
+    const v = normalizeNumInputText(raw);
     setDays(v);
     const n = Number(v);
     setDaysErr(v !== "" && !(Number.isInteger(n) && n >= 1 && n <= 3650) ? "请输入 1-3650 的整数" : "");
