@@ -66,6 +66,11 @@ describe("秒级间隔单位", () => {
     expect(validateSchedule({ type: "interval", mode: "fixed", value: 900, unit: "s" }).ok).toBe(true);
     expect(validateSchedule({ type: "interval", mode: "fixed", value: 86400, unit: "s" }).ok).toBe(true);
     expect(validateSchedule({ type: "interval", mode: "fixed", value: 86401, unit: "s" }).ok).toBe(false);
+    // CF 分钟级调度：秒级规则最低 60 秒
+    expect(validateSchedule({ type: "interval", mode: "fixed", value: 59, unit: "s" }).ok).toBe(false);
+    expect(validateSchedule({ type: "interval", mode: "fixed", value: 60, unit: "s" }).ok).toBe(true);
+    expect(validateSchedule({ type: "interval", mode: "random", min: 30, max: 90, unit: "s" }).ok).toBe(false);
+    expect(validateSchedule({ type: "interval", mode: "random", min: 60, max: 90, unit: "s" }).ok).toBe(true);
     expect(validateSchedule({ type: "interval", mode: "fixed", value: 1001, unit: "m" }).ok).toBe(false);
     expect(validateSchedule({ type: "interval", mode: "fixed", value: 1000, unit: "m" }).ok).toBe(true);
   });

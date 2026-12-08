@@ -46,13 +46,16 @@ export function validateSchedule(input: unknown): { ok: true; rule: ScheduleRule
       // 秒级上限 86400（一天）：监控迁移回填用 value=interval_seconds（60-86400）
       // 的秒级规则；分/时/天沿用旧上限 1000。
       const max = unit === "s" ? 86400 : 1000;
-      if (!Number.isInteger(value) || value < 1 || value > max) return { ok: false, error: `间隔值必须是 1-${max} 的整数` };
+      // CF 调度分钟级唤醒，秒级间隔最低 60 秒（存量规则兼容，界面已无秒单位）
+      const min = unit === "s" ? 60 : 1;
+      if (!Number.isInteger(value) || value < min || value > max) return { ok: false, error: `间隔值必须是 ${min}-${max} 的整数` };
       return { ok: true, rule: { type: "interval", mode: "fixed", value, unit } };
     }
     if (r.mode === "random") {
       const min = Number(r.min), max = Number(r.max);
-      if (!Number.isFinite(min) || !Number.isFinite(max) || min < 1 || min > 100_000 || max > 100_000 || max < min)
-        return { ok: false, error: "随机间隔需满足 1 ≤ min ≤ max ≤ 100000" };
+      const minFloor = unit === "s" ? 60 : 1;
+      if (!Number.isFinite(min) || !Number.isFinite(max) || min < minFloor || min > 100_000 || max > 100_000 || max < min)
+        return { ok: false, error: `随机间隔需满足 ${minFloor} ≤ min ≤ max ≤ 100000` };
       return { ok: true, rule: { type: "interval", mode: "random", min, max, unit } };
     }
     return { ok: false, error: "间隔模式必须是 fixed / random" };

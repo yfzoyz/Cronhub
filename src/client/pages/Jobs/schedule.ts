@@ -79,12 +79,24 @@ export function displayTzOf(s: Schedule, tz?: string | null): string | null {
   return null;
 }
 
+/**
+ * 存量秒级间隔换算成分钟（CF 调度分钟级，界面已无秒单位）：
+ * 300 秒 → 5 分钟；非整分钟向上取整，至少 1 分钟。
+ */
+export function normalizeSchedule(s: Schedule): Schedule {
+  if (s.type !== "interval" || s.unit !== "s") return s;
+  if (s.mode === "random") {
+    return { ...s, unit: "m", min: Math.max(1, Math.ceil((s.min ?? 60) / 60)), max: Math.max(1, Math.ceil((s.max ?? 60) / 60)) };
+  }
+  return { ...s, unit: "m", value: Math.max(1, Math.ceil((s.value ?? 60) / 60)) };
+}
+
 /** 解析后端存的 schedule_json。任何异常输入都兜底为 EMPTY_SCHEDULE，绝不抛错。 */
 export function parseSchedule(json: string): Schedule {
   try {
     const v = JSON.parse(json) as unknown;
     if (typeof v !== "object" || v === null || Array.isArray(v)) return EMPTY_SCHEDULE;
-    return v as Schedule;
+    return normalizeSchedule(v as Schedule);
   } catch {
     return EMPTY_SCHEDULE;
   }

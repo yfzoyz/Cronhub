@@ -177,11 +177,10 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
           <Divider />
           <div className="w-24 shrink-0">
             <Select bare aria-label="间隔单位" value={value.unit ?? "m"}
-              onChange={e => onChange({ ...value, unit: e.target.value as "m" | "h" | "d" | "s" })}>
+              onChange={e => onChange({ ...value, unit: e.target.value as "m" | "h" | "d" })}>
               <option value="m">分钟</option>
               <option value="h">小时</option>
               <option value="d">天</option>
-              <option value="s">秒</option>
             </Select>
           </div>
         </div>

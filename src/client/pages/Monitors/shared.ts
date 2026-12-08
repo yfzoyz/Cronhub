@@ -1,5 +1,5 @@
 import type { Monitor, Schedule } from "../../types";
-import { describeLocal } from "../Jobs/schedule";
+import { describeLocal, normalizeSchedule } from "../Jobs/schedule";
 
 /** 监控状态 → 徽章文案与色调。停用优先于运行状态（停用是管理动作）。 */
 export function statusBadge(m: Monitor): { tone: "success" | "danger" | "warn" | "neutral"; label: string } {
@@ -44,7 +44,7 @@ export function monitorSchedule(m: Pick<Monitor, "schedule_json" | "interval_sec
     try {
       const v = JSON.parse(m.schedule_json) as unknown;
       if (v && typeof v === "object" && ((v as Schedule).type === "cron" || (v as Schedule).type === "interval")) {
-        return v as Schedule;
+        return normalizeSchedule(v as Schedule);
       }
     } catch { /* 损坏按旧间隔回落 */ }
   }
