@@ -38,6 +38,15 @@ const short = (s: string) => (s === "dev" ? "dev（本地构建）" : s.length <
 const PROGRESS_POLL_MS = 2_000;
 const PROGRESS_POLL_MAX = 90;
 const PROGRESS_TIMEOUT_MS = 180_000;
+// 点下升级立刻先显示进度条，不等 apply 返回/第一次轮询；真实进度随后覆盖它。
+const INITIAL_PROGRESS: ProgressData = {
+  status: "running",
+  stepIndex: 0,
+  totalSteps: 6,
+  step: "备份数据库",
+  steps: ["备份数据库", "备份站点目录", "拉取代码", "复制文件", "重启服务", "验证上线"],
+  error: "",
+};
 
 /**
  * 检查更新（仅 Node 版有入口，CF 版没有 /api/version，菜单里不显示）。
@@ -96,17 +105,17 @@ export default function UpgradeDialog({ open, onClose }: Props) {
     if (!check || check.error || !check.updateAvailable) return;
     setBusy(true);
     setFailReason("");
-    setProgress(null);
+    setProgress(INITIAL_PROGRESS);
+    setStatus("upgrading");
     try {
       const r = await post<ApplyData>("/api/upgrade/apply");
       if (!alive.current) return;
       setBackupDir(r.backupDir);
-      setStatus("upgrading");
       // 进度是升级过程本身的状态：步骤全部完成 + 验证上线通过才算成功。
       // 检查接口只用来最后刷新一次版本显示，不再拿 updateAvailable 当成功标准。
       const start = Date.now();
       for (let i = 0; i < PROGRESS_POLL_MAX; i++) {
-        await sleep(PROGRESS_POLL_MS);
+        if (i > 0) await sleep(PROGRESS_POLL_MS);
         if (!alive.current) return;
         let p: ProgressData;
         try {
@@ -180,35 +189,28 @@ export default function UpgradeDialog({ open, onClose }: Props) {
           <p className="text-fg-muted">升级会先备份当前站点目录，再后台更新并重启；数据与配置不会动；失败时自动回退到升级前版本，成功后备份自动删除。</p>
         </div>
       )}
-      {status === "upgrading" && (
+      {status === "upgrading" && progress && (
         <div className="space-y-2 text-sm">
-          <p>
-            正在升级…
-            {progress ? `（${progress.stepIndex}/${progress.totalSteps} 步）` : ""}
+          <div className="h-2 w-full overflow-hidden rounded bg-border">
+            <div
+              className="h-full bg-success transition-all"
+              style={{ width: `${Math.round((progress.stepIndex / Math.max(1, progress.totalSteps)) * 100)}%` }}
+            />
+          </div>
+          <p className="text-fg-muted">
+            当前步骤：{progress.step || "准备中…"}（{progress.stepIndex}/{progress.totalSteps} 步）
           </p>
-          {progress && (
-            <>
-              <div className="h-2 w-full overflow-hidden rounded bg-border">
-                <div
-                  className="h-full bg-success transition-all"
-                  style={{ width: `${Math.round((progress.stepIndex / Math.max(1, progress.totalSteps)) * 100)}%` }}
-                />
-              </div>
-              <p className="text-fg-muted">当前步骤：{progress.step || "准备中…"}</p>
-              <ul className="space-y-0.5">
-                {progress.steps.map((s, i) => (
-                  <li
-                    key={s}
-                    className={i < progress.stepIndex ? "text-success" : i === progress.stepIndex ? "text-fg" : "text-fg-muted"}
-                  >
-                    {i < progress.stepIndex ? "✓ " : i === progress.stepIndex ? "… " : "· "}
-                    {s}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          <p className="text-fg-muted">不要关闭页面，升级完成后这里会自动显示结果。</p>
+          <ul className="space-y-0.5">
+            {progress.steps.map((s, i) => (
+              <li
+                key={s}
+                className={i < progress.stepIndex ? "text-success" : i === progress.stepIndex ? "text-fg" : "text-fg-muted"}
+              >
+                {i < progress.stepIndex ? "✓ " : i === progress.stepIndex ? "… " : "· "}
+                {s}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {status === "done" && check && (
