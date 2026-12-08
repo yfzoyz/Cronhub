@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { normalizeExpectedCodes, probeAndRecord } from "../monitor";
 import { isValidTimezone, validateSchedule } from "../schedule";
 import { assertChannelsExist } from "./jobs";
-import { DEFAULT_HEARTBEAT_RETENTION_DAYS, KEY_HEARTBEATS_RETENTION, getSetting, getStatusPage, setSetting, setStatusPage } from "../settings";
+import { DEFAULT_HEARTBEAT_RETENTION_DAYS, KEY_HEARTBEATS_RETENTION, getSetting, setSetting } from "../settings";
 import { checkPublicUrl, isDangerousHeader } from "../ssrf";
 import { parseIdParam, parseJsonObject } from "../body";
 import { fetchLatestBeats } from "../beats";
@@ -424,13 +424,10 @@ monitorRoutes.delete("/:id/heartbeats", async (c) => {
 monitorRoutes.delete("/:id", async (c) => {
   const id = parseIdParam(c);
   if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
-  const statusPage = await getStatusPage(c.env);
-  if (statusPage?.monitor_ids.includes(id)) {
-    await setStatusPage(c.env, { ...statusPage, monitor_ids: statusPage.monitor_ids.filter((monitorId) => monitorId !== id) });
-  }
   // batch 是原子事务：避免「心跳删了、监控还在」的半删状态
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM heartbeats WHERE monitor_id=?").bind(id),
+    c.env.DB.prepare("DELETE FROM heartbeat_hourly WHERE monitor_id=?").bind(id),
     c.env.DB.prepare("DELETE FROM monitors WHERE id=?").bind(id),
   ]);
   return c.json({ ok: true, data: null });

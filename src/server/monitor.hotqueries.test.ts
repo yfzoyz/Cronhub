@@ -4,16 +4,13 @@
 // - EXPLAIN QUERY PLAN 守卫：新查询不含 SCAN heartbeats，且走
 //   idx_heartbeats_monitor；旧 /beats 写法仍含 SCAN（反向对照，证明守卫有效）。
 // - 迁移 8：旧库的 2 列心跳索引被换成 3 列索引。
-// - 状态页心跳条带与 /beats 同源（共用 fetchLatestBeats）。
 // 测试库：node:sqlite 内存库 + schema.sql（与 list.order.test.ts 同款适配器）。
 import { beforeEach, describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import schemaSql from "../schema.sql?raw";
 import monitorRoutes from "./routes/monitors";
-import statusRoutes from "./routes/status";
 import runRoutes from "./routes/runs";
 import miscRoutes from "./routes/misc";
-import { fetchLatestBeats, _resetBeatsCache } from "./beats";
 import { fetchMonitorStats, _resetMonitorStatsCache } from "./monitor-stats";
 import { pollGhRuns } from "./runtrack";
 import { encryptText } from "./crypto";
@@ -67,7 +64,6 @@ function oldBeatsOracle(db: DatabaseSync, per: number): Record<number, unknown[]
 const DAY = 24 * 3600 * 1000;
 
 beforeEach(() => {
-  _resetBeatsCache();
   _resetMonitorStatsCache();
   _resetMigrated();
 });
@@ -292,36 +288,7 @@ describe("迁移 8：热查询索引补 id 列", () => {
   });
 });
 
-describe("状态页心跳条带", () => {
-  it("与 /beats 同源：启用监控的最新 40 条，停用监控不在结果里", async () => {
-    const db = freshDb();
-    const env = makeEnv(db);
-    const now = Date.now();
-    const a = insertMonitor(db, 1);
-    const b = insertMonitor(db, 0);
-    for (let i = 0; i < 50; i++) insertHeartbeat(db, a, now - (50 - i) * 60 * 1000, i % 4 === 0 ? "down" : "up", 90);
-    for (let i = 0; i < 10; i++) insertHeartbeat(db, b, now - (10 - i) * 60 * 1000, "up", 90);
-    db.prepare("INSERT INTO settings (key, value) VALUES ('status_page', ?)").run(
-      JSON.stringify({ enabled: 1, slug: "pub", title: "T", monitor_ids: [a, b] }),
-    );
-    const res = await statusRoutes.request("/pub", {}, env);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      ok: boolean;
-      data: { monitors: Array<{ id: number; beats: Array<{ created_at: number; status: string }> }> };
-    };
-    expect(body.ok).toBe(true);
-    expect(body.data.monitors).toHaveLength(1);
-    expect(body.data.monitors[0].id).toBe(a);
-    expect(body.data.monitors[0].beats).toHaveLength(40);
-    const beatsRes = await monitorRoutes.request("/beats?per=40", {}, env);
-    const beatsBody = (await beatsRes.json()) as { data: Record<number, Array<{ created_at: number; status: string; http_status: number | null; latency_ms: number | null }>> };
-    const expected = (beatsBody.data[a] ?? []).map((x) => ({ created_at: x.created_at, status: x.status, http_status: x.http_status, latency_ms: x.latency_ms }));
-    expect(body.data.monitors[0].beats).toEqual(expected);
-  });
-});
-
-describe("统计/心跳缓存", () => {
+describe("统计缓存", () => {
   it("cacheMs 内第二次调用不重扫（返回同一份），重置后才看到新数据", async () => {
     const db = freshDb();
     const env = makeEnv(db);
@@ -337,13 +304,6 @@ describe("统计/心跳缓存", () => {
     const s3 = await fetchMonitorStats(env, [a], now, false, 5 * 60_000);
     expect(s3.get(a)?.t24).toBe(2);
 
-    const b1 = await fetchLatestBeats(env, [a], 40, 60_000);
-    expect(b1.get(a)).toHaveLength(2);
-    insertHeartbeat(db, a, now - 10_000, "down", 100);
-    const b2 = await fetchLatestBeats(env, [a], 40, 60_000);
-    expect(b2.get(a)).toHaveLength(2); // 缓存命中
-    const b3 = await fetchLatestBeats(env, [a], 40); // 管理端不缓存
-    expect(b3.get(a)).toHaveLength(3);
   });
 });
 
@@ -484,5 +444,128 @@ describe("runtrack taken 查询时间界", () => {
     // 111 离触发时刻最近且旧绑定已超窗口，应匹配 111 而非 333
     expect(row.gh_run_id).toBe(111);
     expect(row.gh_state).toBe("done");
+  });
+});
+
+describe("心跳小时预聚合", () => {
+  it("统计与原始逐条聚合一致（含窗口边界与当前小时片段）", async () => {
+    const db = freshDb();
+    const env = makeEnv(db);
+    const a = insertMonitor(db, 1);
+    const b = insertMonitor(db, 1);
+    // now 取非整点，确保各窗口起始都落在小时中间
+    const now = Math.floor(Date.now() / 3600_000) * 3600_000 + 37 * 60_000 + 12_345;
+    const H = 3600_000;
+    const points: Array<[number, "up" | "down", number | undefined]> = [
+      [now - 30 * DAY - 1, "up", 999], // 30d 窗口外
+      [now - 30 * DAY, "up", 300], // 30d 起点
+      [now - 30 * DAY + 10 * 60_000, "down", undefined],
+      [now - 7 * DAY - 60_000, "up", 200], // 7d 外、30d 内
+      [now - 7 * DAY, "up", 210], // 7d 起点
+      [now - DAY - 60_000, "down", undefined], // 24h 外、7d 内
+      [now - DAY, "up", 100], // 24h 起点
+      [now - DAY + 5 * 60_000, "up", 110],
+      [now - 12 * H, "up", 120],
+      [now - 12 * H + 30 * 60_000, "down", undefined],
+      [Math.floor(now / H) * H, "up", 130], // 当前小时起点
+      [now - 60_000, "up", 140],
+      [now + 60_000, "up", 150], // 未来心跳（旧口径也计入）
+    ];
+    for (const [t, st, lat] of points) insertHeartbeat(db, a, t, st, lat);
+    insertHeartbeat(db, b, now - 2 * H, "down", undefined);
+
+    for (const with30d of [false, true]) {
+      const stats = await fetchMonitorStats(env, [a, b], now, with30d);
+      const outer = with30d ? 30 * DAY : 7 * DAY;
+      const oracle = db.prepare(
+        `SELECT
+           SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t24,
+           SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u24,
+           SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t7,
+           SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u7,
+           SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS t30,
+           SUM(CASE WHEN created_at>=? AND status='up' THEN 1 ELSE 0 END) AS u30,
+           CAST(AVG(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS INTEGER) AS avg24,
+           MAX(CASE WHEN created_at>=? AND status='up' THEN latency_ms END) AS max24
+         FROM heartbeats WHERE monitor_id=? AND created_at>=?`,
+      ).get(now - DAY, now - DAY, now - 7 * DAY, now - 7 * DAY, now - 30 * DAY, now - 30 * DAY, now - DAY, now - DAY, a, now - outer) as Record<string, number | null>;
+      const s = stats.get(a)!;
+      expect(s.t24).toBe(oracle.t24);
+      expect(s.u24).toBe(oracle.u24);
+      expect(s.t7).toBe(oracle.t7);
+      expect(s.u7).toBe(oracle.u7);
+      expect(s.avg_latency_24h).toBe(oracle.avg24);
+      if (with30d) {
+        expect(s.t30).toBe(oracle.t30);
+        expect(s.u30).toBe(oracle.u30);
+        expect(s.max_latency_24h).toBe(oracle.max24);
+      }
+      expect(stats.get(b)?.t24).toBe(1);
+      expect(stats.get(b)?.u24).toBe(0);
+    }
+  });
+
+  it("触发器随增删维护汇总：删心跳、清空后统计同步", async () => {
+    const db = freshDb();
+    const env = makeEnv(db);
+    const a = insertMonitor(db, 1);
+    const now = Date.now();
+    insertHeartbeat(db, a, now - 2 * 3600_000, "up", 100);
+    insertHeartbeat(db, a, now - 2 * 3600_000 + 60_000, "up", 500);
+    insertHeartbeat(db, a, now - 60_000, "down", undefined);
+    let rows = db.prepare("SELECT total, up, max_latency FROM heartbeat_hourly WHERE monitor_id=? ORDER BY hour_start").all(a) as Array<Record<string, number>>;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ total: 2, up: 2, max_latency: 500 });
+    // 删掉最大延迟那条，汇总 max 应回落到 100
+    db.prepare("DELETE FROM heartbeats WHERE monitor_id=? AND latency_ms=500").run(a);
+    rows = db.prepare("SELECT total, up, max_latency FROM heartbeat_hourly WHERE monitor_id=? ORDER BY hour_start").all(a) as Array<Record<string, number>>;
+    expect(rows[0]).toMatchObject({ total: 1, up: 1, max_latency: 100 });
+    const s = await fetchMonitorStats(env, [a], now, true);
+    expect(s.get(a)?.t24).toBe(2);
+    expect(s.get(a)?.max_latency_24h).toBe(100);
+    // 清空全部心跳，汇总行应全部消失
+    db.prepare("DELETE FROM heartbeats WHERE monitor_id=?").run(a);
+    const left = db.prepare("SELECT COUNT(*) AS n FROM heartbeat_hourly WHERE monitor_id=?").get(a) as { n: number };
+    expect(left.n).toBe(0);
+    const s2 = await fetchMonitorStats(env, [a], now, true);
+    expect(s2.has(a)).toBe(false);
+  });
+
+  it("迁移 9 回填存量心跳并建触发器", async () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`
+      CREATE TABLE heartbeats (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        monitor_id INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        http_status INTEGER, latency_ms INTEGER, error_message TEXT
+      );
+      CREATE TABLE schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO settings (key, value) VALUES ('status_page', '{"enabled":1}');
+    `);
+    for (let i = 1; i <= 8; i++) {
+      db.prepare("INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, 'x', 0)").run(i);
+    }
+    const base = Math.floor(Date.now() / 3600_000) * 3600_000;
+    const ins = db.prepare("INSERT INTO heartbeats (monitor_id, created_at, status, http_status, latency_ms) VALUES (1, ?, ?, 200, ?)");
+    ins.run(base - 3600_000 + 1000, "up", 100);
+    ins.run(base - 3600_000 + 2000, "down", null);
+    ins.run(base + 1000, "up", 300);
+    await ensureMigrated(makeEnv(db));
+    const rows = db.prepare("SELECT hour_start, total, up, latency_sum, latency_count, max_latency FROM heartbeat_hourly ORDER BY hour_start").all() as Array<Record<string, number>>;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ total: 2, up: 1, latency_sum: 100, latency_count: 1, max_latency: 100 });
+    expect(rows[1]).toMatchObject({ total: 1, up: 1, latency_sum: 300, latency_count: 1, max_latency: 300 });
+    const applied = db.prepare("SELECT id FROM schema_migrations WHERE id=9").get();
+    expect(applied).not.toBeUndefined();
+    // 迁移 10 清掉公开状态页存量配置
+    const cfg = db.prepare("SELECT value FROM settings WHERE key='status_page'").get();
+    expect(cfg).toBeUndefined();
+    // 迁移后新插入走触发器增量维护
+    ins.run(base + 2000, "up", 500);
+    const after = db.prepare("SELECT total, up, max_latency FROM heartbeat_hourly WHERE hour_start=?").get(base) as Record<string, number>;
+    expect(after).toMatchObject({ total: 2, up: 2, max_latency: 500 });
   });
 });

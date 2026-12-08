@@ -173,6 +173,93 @@ const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_runs_status_time ON runs(status, triggered_at DESC, id DESC)`,
     ],
   },
+  {
+    // 心跳小时预聚合：统计查询改扫 heartbeat_hourly 小时汇总行，
+    // 消耗只随监控数量增长，不再随心跳条数放大（监控加多了也不烧读额度）。
+    // 触发器随 heartbeats 增删自动维护汇总，清空/清理/删监控都自动同步；
+    // 回填用 ON CONFLICT 覆盖重算，重复执行幂等。
+    id: 9,
+    name: "heartbeat-hourly-rollup",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS heartbeat_hourly (
+        monitor_id INTEGER NOT NULL,
+        hour_start INTEGER NOT NULL,
+        total INTEGER NOT NULL DEFAULT 0,
+        up INTEGER NOT NULL DEFAULT 0,
+        latency_sum INTEGER NOT NULL DEFAULT 0,
+        latency_count INTEGER NOT NULL DEFAULT 0,
+        max_latency INTEGER,
+        PRIMARY KEY (monitor_id, hour_start)
+      )`,
+      `INSERT INTO heartbeat_hourly (monitor_id, hour_start, total, up, latency_sum, latency_count, max_latency)
+       SELECT monitor_id,
+              (created_at / 3600000) * 3600000,
+              COUNT(*),
+              SUM(CASE WHEN status = 'up' THEN 1 ELSE 0 END),
+              COALESCE(SUM(CASE WHEN status = 'up' THEN latency_ms END), 0),
+              COUNT(CASE WHEN status = 'up' THEN latency_ms END),
+              MAX(CASE WHEN status = 'up' THEN latency_ms END)
+       FROM heartbeats
+       GROUP BY monitor_id, (created_at / 3600000) * 3600000
+       ON CONFLICT(monitor_id, hour_start) DO UPDATE SET
+         total = excluded.total,
+         up = excluded.up,
+         latency_sum = excluded.latency_sum,
+         latency_count = excluded.latency_count,
+         max_latency = excluded.max_latency`,
+      `CREATE TRIGGER IF NOT EXISTS trg_heartbeats_hourly_insert
+       AFTER INSERT ON heartbeats
+       BEGIN
+         INSERT INTO heartbeat_hourly (monitor_id, hour_start, total, up, latency_sum, latency_count, max_latency)
+         VALUES (
+           NEW.monitor_id,
+           (NEW.created_at / 3600000) * 3600000,
+           1,
+           CASE WHEN NEW.status = 'up' THEN 1 ELSE 0 END,
+           CASE WHEN NEW.status = 'up' AND NEW.latency_ms IS NOT NULL THEN NEW.latency_ms ELSE 0 END,
+           CASE WHEN NEW.status = 'up' AND NEW.latency_ms IS NOT NULL THEN 1 ELSE 0 END,
+           CASE WHEN NEW.status = 'up' THEN NEW.latency_ms ELSE NULL END
+         )
+         ON CONFLICT(monitor_id, hour_start) DO UPDATE SET
+           total = total + 1,
+           up = up + excluded.up,
+           latency_sum = latency_sum + excluded.latency_sum,
+           latency_count = latency_count + excluded.latency_count,
+           max_latency = CASE
+             WHEN excluded.max_latency IS NULL THEN max_latency
+             WHEN max_latency IS NULL OR excluded.max_latency > max_latency THEN excluded.max_latency
+             ELSE max_latency
+           END;
+       END`,
+      `CREATE TRIGGER IF NOT EXISTS trg_heartbeats_hourly_delete
+       AFTER DELETE ON heartbeats
+       BEGIN
+         UPDATE heartbeat_hourly SET
+           total = total - 1,
+           up = up - CASE WHEN OLD.status = 'up' THEN 1 ELSE 0 END,
+           latency_sum = latency_sum - CASE WHEN OLD.status = 'up' AND OLD.latency_ms IS NOT NULL THEN OLD.latency_ms ELSE 0 END,
+           latency_count = latency_count - CASE WHEN OLD.status = 'up' AND OLD.latency_ms IS NOT NULL THEN 1 ELSE 0 END,
+           max_latency = (
+             SELECT MAX(latency_ms) FROM heartbeats
+             WHERE monitor_id = OLD.monitor_id AND status = 'up'
+               AND created_at >= (OLD.created_at / 3600000) * 3600000
+               AND created_at < (OLD.created_at / 3600000) * 3600000 + 3600000
+           )
+         WHERE monitor_id = OLD.monitor_id
+           AND hour_start = (OLD.created_at / 3600000) * 3600000;
+         DELETE FROM heartbeat_hourly
+         WHERE monitor_id = OLD.monitor_id
+           AND hour_start = (OLD.created_at / 3600000) * 3600000
+           AND total <= 0;
+       END`,
+    ],
+  },
+  {
+    // 公开状态页功能删除：清掉存量配置行，接口与页面已随代码移除。
+    id: 10,
+    name: "remove-status-page",
+    statements: ["DELETE FROM settings WHERE key = 'status_page'"],
+  },
 ];
 
 let migrated = false;

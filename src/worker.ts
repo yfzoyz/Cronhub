@@ -11,8 +11,6 @@ import githubRoutes from "./server/routes/github";
 import tokenRoutes from "./server/routes/tokens";
 import triggerRoutes from "./server/routes/trigger";
 import reportRoutes from "./server/routes/report";
-import statusRoutes from "./server/routes/status";
-import statusPageRoutes from "./server/routes/status-page";
 import { SubrequestBudget, WAKE_FETCH_BUDGET } from "./server/budget";
 import { requireAuth } from "./server/middleware";
 import { runDueJobs } from "./server/scheduler";
@@ -28,8 +26,6 @@ app.route("/api/auth", authRoutes);
 app.route("/api/trigger", triggerRoutes);
 // 脚本回写下次运行时间：同样走 API 令牌，不走管理员会话
 app.route("/api/report", reportRoutes);
-// 公开状态页数据：只读、无认证，注册须在 /api 404 catchall 之前
-app.route("/api/status", statusRoutes);
 
 const protectedApi = new Hono<{ Bindings: Env }>();
 protectedApi.use("*", requireAuth);
@@ -41,7 +37,6 @@ protectedApi.route("/password", passwordRoutes);
 protectedApi.route("/notify", notifyRoutes);
 protectedApi.route("/github", githubRoutes);
 protectedApi.route("/tokens", tokenRoutes);
-protectedApi.route("/status-page", statusPageRoutes);
 protectedApi.route("/", miscRoutes); // /stats 与 /cron/preview
 app.route("/api", protectedApi);
 

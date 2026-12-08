@@ -14,7 +14,6 @@ const Jobs = lazy(() => import("./pages/Jobs"));
 const Monitors = lazy(() => import("./pages/Monitors"));
 const Accounts = lazy(() => import("./pages/Accounts"));
 const Runs = lazy(() => import("./pages/Runs"));
-const StatusPage = lazy(() => import("./pages/StatusPage"));
 
 /** 页面 chunk 加载中的占位：与各页首屏骨架同风格，避免白屏跳动。 */
 function PageFallback() {
@@ -35,8 +34,6 @@ export default function App() {
         <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route path="/login" element={<Login />} />
-            {/* 公开状态页：免登录，独立渲染（不套 Layout/RequireAuth） */}
-            <Route path="/status/:slug" element={<StatusPage />} />
             <Route element={<RequireAuth><Layout /></RequireAuth>}>
               <Route path="/" element={<Dashboard />} />
               <Route path="/jobs" element={<Jobs />} />

@@ -130,6 +130,64 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_heartbeats_time ON heartbeats(created_at);
 
+-- 心跳小时预聚合：统计查询只扫小时汇总行，不再随心跳条数放大。
+-- 由触发器随 heartbeats 增删自动维护（清空/清理/删监控都走 DELETE 触发器）。
+CREATE TABLE IF NOT EXISTS heartbeat_hourly (
+  monitor_id INTEGER NOT NULL,
+  hour_start INTEGER NOT NULL,
+  total INTEGER NOT NULL DEFAULT 0,
+  up INTEGER NOT NULL DEFAULT 0,
+  latency_sum INTEGER NOT NULL DEFAULT 0,
+  latency_count INTEGER NOT NULL DEFAULT 0,
+  max_latency INTEGER,
+  PRIMARY KEY (monitor_id, hour_start)
+);
+CREATE TRIGGER IF NOT EXISTS trg_heartbeats_hourly_insert
+AFTER INSERT ON heartbeats
+BEGIN
+  INSERT INTO heartbeat_hourly (monitor_id, hour_start, total, up, latency_sum, latency_count, max_latency)
+  VALUES (
+    NEW.monitor_id,
+    (NEW.created_at / 3600000) * 3600000,
+    1,
+    CASE WHEN NEW.status = 'up' THEN 1 ELSE 0 END,
+    CASE WHEN NEW.status = 'up' AND NEW.latency_ms IS NOT NULL THEN NEW.latency_ms ELSE 0 END,
+    CASE WHEN NEW.status = 'up' AND NEW.latency_ms IS NOT NULL THEN 1 ELSE 0 END,
+    CASE WHEN NEW.status = 'up' THEN NEW.latency_ms ELSE NULL END
+  )
+  ON CONFLICT(monitor_id, hour_start) DO UPDATE SET
+    total = total + 1,
+    up = up + excluded.up,
+    latency_sum = latency_sum + excluded.latency_sum,
+    latency_count = latency_count + excluded.latency_count,
+    max_latency = CASE
+      WHEN excluded.max_latency IS NULL THEN max_latency
+      WHEN max_latency IS NULL OR excluded.max_latency > max_latency THEN excluded.max_latency
+      ELSE max_latency
+    END;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_heartbeats_hourly_delete
+AFTER DELETE ON heartbeats
+BEGIN
+  UPDATE heartbeat_hourly SET
+    total = total - 1,
+    up = up - CASE WHEN OLD.status = 'up' THEN 1 ELSE 0 END,
+    latency_sum = latency_sum - CASE WHEN OLD.status = 'up' AND OLD.latency_ms IS NOT NULL THEN OLD.latency_ms ELSE 0 END,
+    latency_count = latency_count - CASE WHEN OLD.status = 'up' AND OLD.latency_ms IS NOT NULL THEN 1 ELSE 0 END,
+    max_latency = (
+      SELECT MAX(latency_ms) FROM heartbeats
+      WHERE monitor_id = OLD.monitor_id AND status = 'up'
+        AND created_at >= (OLD.created_at / 3600000) * 3600000
+        AND created_at < (OLD.created_at / 3600000) * 3600000 + 3600000
+    )
+  WHERE monitor_id = OLD.monitor_id
+    AND hour_start = (OLD.created_at / 3600000) * 3600000;
+  DELETE FROM heartbeat_hourly
+  WHERE monitor_id = OLD.monitor_id
+    AND hour_start = (OLD.created_at / 3600000) * 3600000
+    AND total <= 0;
+END;
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
