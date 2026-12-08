@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { LOCAL_TZ, timezoneOptions } from "../Jobs/schedule";
 import ScheduleEditor from "../Jobs/ScheduleEditor";
 import { CHANNEL_TYPE_LABEL, type Channel, type Job, type Schedule } from "../../types";
-import { Badge, Button, Checkbox, cx, Drawer, Field, Input, Segmented, Select, Switch, Textarea, useDrawerClose } from "../../ui";
+import { Badge, Button, Checkbox, cx, Drawer, Field, Input, NumInput, Segmented, Select, Switch, Textarea, useDrawerClose } from "../../ui";
 import { validateHeadersJson, validateKeyword, validateMonitorUrl, validateName, validateTriggerUrl } from "../../utils/validate";
 
 /** 新建监控的默认调度：固定间隔 5 分钟（与旧版 interval_seconds 默认 300 秒一致） */
@@ -221,16 +221,16 @@ export default function MonitorForm({
           <div className="grid grid-cols-2 gap-3">
             <Field label="超时（秒）" error={err("timeout_sec")}>
               {({ id, describedBy }) => (
-                <Input id={id} aria-describedby={describedBy} invalid={!!err("timeout_sec")}
-                  type="number" min={1} max={30} value={form.timeout_sec} onBlur={touch("timeout_sec")}
-                  onChange={e => set({ timeout_sec: Number(e.target.value) })} />
+                <NumInput id={id} aria-describedby={describedBy} invalid={!!err("timeout_sec")}
+                  min={1} max={30} value={form.timeout_sec} onBlur={touch("timeout_sec")}
+                  onValueChange={n => set({ timeout_sec: n })} />
               )}
             </Field>
             <Field label="失败阈值" hint="连续失败 N 次才判定离线，防止瞬时抖动误报" error={err("fail_threshold")}>
               {({ id, describedBy }) => (
-                <Input id={id} aria-describedby={describedBy} invalid={!!err("fail_threshold")}
-                  type="number" min={1} max={10} value={form.fail_threshold} onBlur={touch("fail_threshold")}
-                  onChange={e => set({ fail_threshold: Number(e.target.value) })} />
+                <NumInput id={id} aria-describedby={describedBy} invalid={!!err("fail_threshold")}
+                  min={1} max={10} value={form.fail_threshold} onBlur={touch("fail_threshold")}
+                  onValueChange={n => set({ fail_threshold: n })} />
               )}
             </Field>
           </div>

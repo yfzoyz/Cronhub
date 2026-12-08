@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { del, errText, get, post, put } from "../api";
 import { useToast } from "./Toast";
 import { CHANNEL_TYPE_LABEL, type Channel } from "../types";
-import { Badge, Button, Dialog, Field, Input, Select, Skeleton, useConfirm } from "../ui";
+import { Badge, Button, Dialog, Field, Input, NumInput, Select, Skeleton, useConfirm } from "../ui";
 import { validateName } from "../utils/validate";
 import { Pencil, Plus, Trash2 } from "../ui/icons";
 
@@ -237,9 +237,9 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm text-fg">同一任务连续失败</span>
               <div className="w-16">
-                <Input aria-label="连续失败次数" type="number" min={0} max={100}
+                <NumInput aria-label="连续失败次数" min={0} max={100}
                   value={thresholdDraft}
-                  onChange={e => setThresholdDraft(Number(e.target.value))} />
+                  onValueChange={setThresholdDraft} />
               </div>
               <span className="text-sm text-fg">次后自动停用并发送通知</span>
               <Button size="sm" variant="secondary" loading={savingThreshold} onClick={() => void saveThreshold()}

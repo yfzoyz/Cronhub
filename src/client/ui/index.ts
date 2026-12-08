@@ -9,7 +9,7 @@ export {
   iconActionDanger,
 } from "./styles";
 export { Button } from "./Button";
-export { Input } from "./Input";
+export { Input, NumInput } from "./Input";
 export { Textarea } from "./Textarea";
 export { Select } from "./Select";
 export { Field } from "./Field";

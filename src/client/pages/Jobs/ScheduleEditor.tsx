@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { errText, get } from "../../api";
 import type { Schedule } from "../../types";
-import { Input, Segmented, Select, cx } from "../../ui";
+import { Input, NumInput, Segmented, Select, cx } from "../../ui";
 import { TimezoneSelect } from "../../ui/TimezoneSelect";
 import { fmtTimeTz, relativeTime } from "../../utils/time";
 import { EMPTY_SCHEDULE, timezoneOptions } from "./schedule";
@@ -102,9 +102,9 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
             兜底间隔
           </span>
           <div className="min-w-0 flex-1">
-            <Input bare type="number" min={1} max={720} aria-label="兜底间隔（小时）" className={cx("text-center", noSpin)}
+            <NumInput bare min={1} max={720} aria-label="兜底间隔（小时）" className={cx("text-center", noSpin)}
               value={value.fallback_hours ?? 24}
-              onChange={e => onChange({ ...value, fallback_hours: Number(e.target.value) })} />
+              onValueChange={n => onChange({ ...value, fallback_hours: n })} />
           </div>
           <span aria-hidden className="shrink-0 self-center whitespace-nowrap px-3 text-xs text-fg-subtle">
             小时
@@ -161,22 +161,22 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
             <>
               {/* 数字框 flex-1：宽度跟着行走，4 位数也不会被截断 */}
               <div className="min-w-0 flex-1">
-                <Input bare type="number" min={1} aria-label="最小间隔" className={cx("text-center", noSpin)}
+                <NumInput bare min={1} aria-label="最小间隔" className={cx("text-center", noSpin)}
                   value={value.min ?? 30}
-                  onChange={e => onChange({ ...value, min: Number(e.target.value) })} />
+                  onValueChange={n => onChange({ ...value, min: n })} />
               </div>
               <span aria-hidden className="shrink-0 self-center px-0.5 text-fg-subtle">~</span>
               <div className="min-w-0 flex-1">
-                <Input bare type="number" min={1} aria-label="最大间隔" className={cx("text-center", noSpin)}
+                <NumInput bare min={1} aria-label="最大间隔" className={cx("text-center", noSpin)}
                   value={value.max ?? 90}
-                  onChange={e => onChange({ ...value, max: Number(e.target.value) })} />
+                  onValueChange={n => onChange({ ...value, max: n })} />
               </div>
             </>
           ) : (
             <div className="min-w-0 flex-1">
-              <Input bare type="number" min={1} aria-label="间隔数值" className={cx("text-center", noSpin)}
+              <NumInput bare min={1} aria-label="间隔数值" className={cx("text-center", noSpin)}
                 value={value.value ?? 45}
-                onChange={e => onChange({ ...value, value: Number(e.target.value) })} />
+                onValueChange={n => onChange({ ...value, value: n })} />
             </div>
           )}
           <Divider />
