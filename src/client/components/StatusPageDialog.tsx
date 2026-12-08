@@ -17,6 +17,7 @@ export default function StatusPageDialog({ open, onClose }: Props) {
   const [monitors, setMonitors] = useState<Monitor[] | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [fieldErr, setFieldErr] = useState<{ slug?: string; title?: string; monitors?: string }>({});
 
   async function load() {
@@ -30,13 +31,14 @@ export default function StatusPageDialog({ open, onClose }: Props) {
       setTitle(cfg.config.title);
       setSelected(cfg.config.monitor_ids);
       setMonitors(list);
+      setLoaded(true);
     } catch (e) {
       toast(errText(e), "err");
     }
   }
 
   useEffect(() => {
-    if (open) void load();
+    if (open) { setLoaded(false); void load(); }
   }, [open]);
 
   function close() {
@@ -89,7 +91,7 @@ export default function StatusPageDialog({ open, onClose }: Props) {
             </Button>
           )}
           <Button variant="secondary" onClick={close}>取消</Button>
-          <Button variant="primary" loading={busy} onClick={() => void save()}>保存</Button>
+          <Button variant="primary" loading={busy} disabled={!loaded} onClick={() => void save()}>保存</Button>
         </>
       }>
       <div className="space-y-5">

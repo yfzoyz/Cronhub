@@ -13,6 +13,14 @@ export function useAutoRefresh(fn: () => void, ms: number, enabled = true): void
     const id = setInterval(() => {
       if (document.visibilityState === "visible") ref.current();
     }, ms);
-    return () => clearInterval(id);
+    // 切回前台立即补刷一次，不等下一个完整间隔
+    const onVisible = () => {
+      if (document.visibilityState === "visible") ref.current();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [ms, enabled]);
 }

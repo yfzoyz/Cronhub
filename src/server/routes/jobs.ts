@@ -163,7 +163,7 @@ jobRoutes.post("/:id/toggle", async (c) => {
     // 损坏会按既有逻辑跳过并推进冷却时间，任务列表里的「下次运行」暂时失真。
     try {
       const sv = validateSchedule(JSON.parse(job.schedule_json));
-      if (sv.ok) nextRun = computeNextRun(sv.rule, Date.now());
+      if (sv.ok) nextRun = computeNextRun(sv.rule, Date.now(), Math.random, job.timezone ?? undefined);
     } catch { /* 规则损坏，保持原值 */ }
   }
   // 手动启停顺带清零 fail_streak：启停都是管理员在场操作，旧计数对下一次

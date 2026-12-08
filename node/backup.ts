@@ -308,6 +308,7 @@ export function buildBackupScriptContent(opts: {
     ? `BRANCH=${shellQuote(branch)}
 if [ -d "$BK/.git" ]; then
   cd "$BK"
+  git remote set-url origin ${opts.backupRepo} 2>/dev/null || git remote add origin ${opts.backupRepo}
   git fetch origin
   git checkout "$BRANCH" 2>/dev/null || git checkout -b "$BRANCH"
   git pull --ff-only origin "$BRANCH" || true
@@ -317,6 +318,7 @@ else
 fi`
     : `[ -d "$BK/.git" ] || git clone ${opts.backupRepo} "$BK"
 cd "$BK"
+git remote set-url origin ${opts.backupRepo} 2>/dev/null || git remote add origin ${opts.backupRepo}
 git pull --ff-only`;
   const pushCmd = branch ? `git push -u origin "$BRANCH"` : "git push";
   return `#!/bin/bash
@@ -816,6 +818,10 @@ export async function syncBackupRepo(
       if (!r.ok) throw cloneFailed;
     }
   } else if (branch) {
+    // 换过备份仓库时旧克隆的 origin 还是旧地址：先改过来再 fetch，
+    // 否则列表/恢复/备份全都还在读旧仓库
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", parsed.sshUrl], { env });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", parsed.sshUrl], { env });
     // fetch 失败不阻断：本地已有该分支时仍可切过去用（离线也能列出/恢复本地备份）
     await exec("git", ["-C", dir, "fetch", "origin"], { env });
     const co = await exec("git", ["-C", dir, "checkout", branch], { env });
@@ -827,6 +833,8 @@ export async function syncBackupRepo(
       await exec("git", ["-C", dir, "pull", "--ff-only", "origin", branch], { env });
     }
   } else {
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", parsed.sshUrl], { env });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", parsed.sshUrl], { env });
     const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env });
     if (!r.ok) throw new Error("备份仓库更新失败");
   }

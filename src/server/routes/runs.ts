@@ -17,24 +17,27 @@ const STATUS_FILTERS: Record<string, string> = {
 
 /** Dashboard preview: one newest run per task, ordered by its latest trigger time. */
 runRoutes.get("/latest-by-job", async (c) => {
-  const rows = await c.env.DB.prepare(
-    `WITH ranked_runs AS (
-       SELECT r.*, ROW_NUMBER() OVER (
-         PARTITION BY r.job_id ORDER BY r.triggered_at DESC, r.id DESC
-       ) AS row_num
-       FROM runs r
-     )
-     SELECT latest.id, latest.job_id, latest.triggered_at, latest.source,
-       latest.status, latest.http_status, latest.error_message, latest.gh_run_id,
-       latest.gh_state, latest.gh_conclusion, latest.gh_run_url,
-       latest.gh_completed_at, j.name AS job_name
-     FROM ranked_runs latest
-     LEFT JOIN jobs j ON j.id=latest.job_id
-     WHERE latest.row_num=1
-     ORDER BY latest.triggered_at DESC, latest.id DESC
-     LIMIT 10`,
-  ).all();
-  return c.json({ ok: true, data: { rows: rows.results ?? [] } });
+  // 逐任务走 idx_runs_job 索引 LIMIT 1，不再对整张 runs 表算 ROW_NUMBER()
+  // （仪表盘每 30 秒轮询，成本不再随 runs 总行数增长，只随任务数增长）
+  const jobRows = await c.env.DB.prepare("SELECT id FROM jobs").all<{ id: number }>();
+  const latest: Array<Record<string, unknown>> = [];
+  for (const j of jobRows.results ?? []) {
+    const row = await c.env.DB.prepare(
+      `SELECT r.id, r.job_id, r.triggered_at, r.source, r.status, r.http_status,
+         r.error_message, r.gh_run_id, r.gh_state, r.gh_conclusion, r.gh_run_url,
+         r.gh_completed_at, j.name AS job_name
+       FROM runs r LEFT JOIN jobs j ON j.id=r.job_id
+       WHERE r.job_id=? ORDER BY r.triggered_at DESC, r.id DESC LIMIT 1`,
+    )
+      .bind(j.id)
+      .first<Record<string, unknown>>();
+    if (row) latest.push(row);
+  }
+  latest.sort(
+    (a, b) =>
+      Number(b.triggered_at) - Number(a.triggered_at) || Number(b.id) - Number(a.id),
+  );
+  return c.json({ ok: true, data: { rows: latest.slice(0, 10) } });
 });
 
 runRoutes.get("/", async (c) => {
@@ -54,7 +57,7 @@ runRoutes.get("/", async (c) => {
     .bind(...binds)
     .first<{ cnt: number }>();
   const rows = await c.env.DB.prepare(
-    `SELECT r.*, j.name AS job_name FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC LIMIT ? OFFSET ?`,
+    `SELECT r.*, j.name AS job_name FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC, r.id DESC LIMIT ? OFFSET ?`,
   )
     .bind(...binds, PAGE_SIZE, offset)
     .all();

@@ -106,6 +106,7 @@ export default function JobForm({
   useEffect(() => {
     if (!repoReady) { setWorkflows(null); setWfErr(""); return; }
     setWfErr(""); // 换账号/仓库或重试时清掉上一次的失败提示
+    setWorkflows(null); // 旧仓库的 workflow 列表不能再选
     let alive = true;
     const t = setTimeout(async () => {
       try {

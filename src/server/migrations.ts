@@ -168,13 +168,26 @@ const MIGRATIONS: Migration[] = [
 ];
 
 let migrated = false;
+let migrating: Promise<void> | null = null;
 
 export function _resetMigrated(): void {
   migrated = false;
+  migrating = null;
 }
 
 export async function ensureMigrated(env: Env): Promise<void> {
   if (migrated) return;
+  // 冷启动并发合并：首批请求共用同一次迁移，不重复查库/撞唯一约束
+  if (!migrating) {
+    migrating = runMigrations(env).catch((e) => {
+      migrating = null; // 失败清掉，下次请求重试
+      throw e;
+    });
+  }
+  return migrating;
+}
+
+async function runMigrations(env: Env): Promise<void> {
   await env.DB.prepare(
     "CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
   ).run();

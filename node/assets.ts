@@ -43,7 +43,13 @@ export function makeAssets(root: string) {
   return {
     async fetch(req: Request): Promise<Response> {
       const url = new URL(req.url);
-      let rel = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, "");
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(url.pathname);
+      } catch {
+        return new Response("Bad Request", { status: 400 });
+      }
+      let rel = normalize(decoded).replace(/^(\.\.[/\\])+/, "");
       if (rel === "/" || rel === ".") rel = "index.html";
       const file = join(root, rel);
       try {

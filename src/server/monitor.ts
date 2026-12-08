@@ -400,10 +400,15 @@ export async function probeAndRecord(
     if (!job) {
       linkError = "联动任务不存在（可能已被删除）";
     } else {
-      const r = await triggerJobOnce(env, linkJobId, "monitor", budget);
-      if ("notFound" in r) linkError = "联动任务不存在";
-      else if (!r.ok) linkError = r.error ?? "触发失败";
-      else linkJobName = job.name;
+      try {
+        const r = await triggerJobOnce(env, linkJobId, "monitor", budget);
+        if ("notFound" in r) linkError = "联动任务不存在";
+        else if (!r.ok) linkError = r.error ?? "触发失败";
+        else linkJobName = job.name;
+      } catch (e) {
+        // 联动抛错转 linkError：不能吞掉 down/up 通知（与 URL 触发同口径）
+        linkError = `联动触发异常：${(e as Error).message}`.slice(0, 500);
+      }
     }
   }
 
@@ -483,8 +488,8 @@ export async function runDueMonitors(
       if (inPauseWindow(monitor, now)) {
         const endsAt = pauseEndsAt(monitor, now);
         if (endsAt !== null) {
-          await env.DB.prepare("UPDATE monitors SET next_run_at=?, updated_at=? WHERE id=?")
-            .bind(endsAt, now, monitor.id).run();
+          await env.DB.prepare("UPDATE monitors SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1")
+            .bind(endsAt, now, monitor.id, monitor.next_run_at).run();
         }
         return;
       }

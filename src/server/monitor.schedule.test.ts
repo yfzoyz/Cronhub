@@ -42,6 +42,9 @@ describe("秒级间隔单位", () => {
     expect(validateSchedule({ type: "interval", mode: "fixed", value: 86401, unit: "s" }).ok).toBe(false);
     expect(validateSchedule({ type: "interval", mode: "fixed", value: 1001, unit: "m" }).ok).toBe(false);
     expect(validateSchedule({ type: "interval", mode: "fixed", value: 1000, unit: "m" }).ok).toBe(true);
+    // 闰日可达（多起点预检），2 月 31 日仍拒绝
+    expect(validateSchedule({ type: "cron", expr: "0 0 29 2 *" }).ok).toBe(true);
+    expect(validateSchedule({ type: "cron", expr: "0 0 31 2 *" }).ok).toBe(false);
   });
 
   it("computeNextRun 与 describeSchedule 支持秒", () => {

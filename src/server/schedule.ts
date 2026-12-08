@@ -31,8 +31,19 @@ export function validateSchedule(input: unknown): { ok: true; rule: ScheduleRule
     try {
       parseCron(r.expr);
       // 预检可达性：字段合法但日期不存在（如 2 月 31 日）也要拒绝，
-      // 否则入库后调度器每轮抛错。按 UTC 从现在起算一次即可判定。
-      nextCronTime(r.expr.trim(), Date.now());
+      // 否则入库后调度器每轮抛错。搜索窗口只有 366 天，闰日（2 月 29 日）
+      // 在距下个闰日更远时会误拒，所以多起点试探：任一起点算得出即可达。
+      const expr = r.expr.trim();
+      const now = Date.now();
+      let reachable = false;
+      for (const offsetYears of [0, 1, 2, 3]) {
+        try {
+          nextCronTime(expr, now + offsetYears * 366 * 24 * 3600 * 1000);
+          reachable = true;
+          break;
+        } catch { /* 换下一起点 */ }
+      }
+      if (!reachable) throw new Error("cron 表达式无可达时间（日期不存在）");
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }

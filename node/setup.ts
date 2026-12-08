@@ -52,25 +52,35 @@ export async function handleSetupStatus(_req: Request, deps: SetupDeps): Promise
   return jsonOk({ needsSetup: await needsSetup(deps) });
 }
 
+// 首次设置互斥：密码与恢复并发时只允许一个在跑，防互相覆盖
+let setupBusy = false;
+
 export async function handleSetupPassword(req: Request, deps: SetupDeps): Promise<Response> {
   if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
-  if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
-  const body = await readJsonBody(req);
-  const pw = body && typeof body.password === "string" ? body.password : "";
-  if (pw.length < 8 || pw.length > 100) return jsonErr("密码至少 8 位，最多 100 位", 400);
-  await deps.store.set(KEY_PASSWORD_HASH, await hashPassword(pw));
-  invalidateAuthState();
-  // TOKEN_ENC_KEY：已有就保留（恢复过的配置里可能已有），没有才生成
-  const cfg = readLiveConfig(deps.configPath);
-  let key = cfg.TOKEN_ENC_KEY ?? "";
-  if (!key) {
-    key = Buffer.from(randomBytes(32)).toString("hex");
-    cfg.TOKEN_ENC_KEY = key;
-    if (!cfg.SCHEDULER_MODE) cfg.SCHEDULER_MODE = "interval";
-    writeLiveConfig(deps.configPath, cfg);
+  if (setupBusy) return jsonErr("首次设置进行中，请稍后再试", 409);
+  setupBusy = true;
+  try {
+    if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
+    const body = await readJsonBody(req);
+    const pw = body && typeof body.password === "string" ? body.password : "";
+    if (pw.length < 8 || pw.length > 100) return jsonErr("密码至少 8 位，最多 100 位", 400);
+    // 先写并落盘 TOKEN_ENC_KEY、再写密码哈希：写 config 失败时 setup
+    // 仍可用，不会留下「密码已生效但无密钥、登录签发会话失败」的锁死状态
+    const cfg = readLiveConfig(deps.configPath);
+    let key = cfg.TOKEN_ENC_KEY ?? "";
+    if (!key) {
+      key = Buffer.from(randomBytes(32)).toString("hex");
+      cfg.TOKEN_ENC_KEY = key;
+      if (!cfg.SCHEDULER_MODE) cfg.SCHEDULER_MODE = "interval";
+      writeLiveConfig(deps.configPath, cfg);
+    }
+    await deps.store.set(KEY_PASSWORD_HASH, await hashPassword(pw));
+    invalidateAuthState();
+    deps.setTokenEncKey(key);
+    return jsonOk({ done: true });
+  } finally {
+    setupBusy = false;
   }
-  deps.setTokenEncKey(key);
-  return jsonOk({ done: true });
 }
 
 export async function handleSetupBackupKey(_req: Request, deps: SetupDeps): Promise<Response> {
@@ -110,6 +120,16 @@ export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise
 
 export async function handleSetupRestore(req: Request, deps: SetupDeps): Promise<Response> {
   if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
+  if (setupBusy) return jsonErr("首次设置进行中，请稍后再试", 409);
+  setupBusy = true;
+  try {
+    return await setupRestoreInner(req, deps);
+  } finally {
+    setupBusy = false;
+  }
+}
+
+async function setupRestoreInner(req: Request, deps: SetupDeps): Promise<Response> {
   if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
   const body = await readJsonBody(req);
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";

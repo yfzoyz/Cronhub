@@ -51,6 +51,13 @@ describe("makeAssets 缓存头", () => {
     expect(icon.headers.get("cache-control")).toBe("no-cache");
     rmSync(root, { recursive: true, force: true });
   });
+  it("畸形百分号编码返回 400 不抛错", async () => {
+    const root = tmpPublic();
+    const assets = makeAssets(root);
+    const res = await assets.fetch(new Request("http://x/%E0%A4%A"));
+    expect(res.status).toBe(400);
+    rmSync(root, { recursive: true, force: true });
+  });
   it("首页与 SPA 回退都返回 index.html 且带 no-cache", async () => {
     const root = tmpPublic();
     const assets = makeAssets(root);

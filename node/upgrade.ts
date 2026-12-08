@@ -13,7 +13,7 @@
 // 注意：升级不再调 oneclick.sh（oneclick 只做全新安装）；升级步骤
 // 由 buildUpgradeCommand 拼装（git 拉取发行版 tag + 拷文件 + devil 重启），
 // 测试覆盖命令内容。
-import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -670,6 +670,7 @@ export function buildUpgradeCommand(deps: UpgradeDeps, progressFile: string | un
  * progress.json 里，前端轮询 /api/upgrade/progress 看步骤，不再只靠
  * /api/upgrade/check 的 updateAvailable 判定成败。 */
 export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promise<Response> {
+  if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
   if (upgradeRunning) return jsonErr("升级已在进行中", 409);
   if (!(await deps.isAdmin(req))) return jsonErr("未登录", 401);
   if (upgradeRunning) return jsonErr("升级已在进行中", 409);
@@ -719,6 +720,7 @@ export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promi
     child.on("error", () => {
       upgradeRunning = false;
     });
+    closeSync(logFd); // 子进程已继承 fd，父进程关掉自己的那份防泄漏
     child.unref();
     return jsonOk({ upgrading: true, backupDir, latest: release.tag, current: readVersion(deps.appDir).commit });
   } catch (e) {

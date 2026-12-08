@@ -4359,7 +4359,18 @@ function validateSchedule(input) {
     if (typeof r.expr !== "string" || !r.expr.trim()) return { ok: false, error: "cron \u8868\u8FBE\u5F0F\u7F3A\u5931" };
     try {
       parseCron(r.expr);
-      nextCronTime(r.expr.trim(), Date.now());
+      const expr = r.expr.trim();
+      const now = Date.now();
+      let reachable = false;
+      for (const offsetYears of [0, 1, 2, 3]) {
+        try {
+          nextCronTime(expr, now + offsetYears * 366 * 24 * 3600 * 1e3);
+          reachable = true;
+          break;
+        } catch {
+        }
+      }
+      if (!reachable) throw new Error("cron \u8868\u8FBE\u5F0F\u65E0\u53EF\u8FBE\u65F6\u95F4\uFF08\u65E5\u671F\u4E0D\u5B58\u5728\uFF09");
     } catch (e) {
       return { ok: false, error: e.message };
     }
@@ -4727,7 +4738,7 @@ async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
         const res = await getWorkflowRun(account.token, row.repo, row.gh_run_id, fetchFn, 15e3, { budget });
         if (res.ok) current = res.run;
       } else {
-        const cacheKey2 = `${row.repo}|${row.trigger_type}|${row.workflow_id ?? ""}`;
+        const cacheKey2 = `${row.account_id ?? 0}|${row.repo}|${row.trigger_type}|${row.workflow_id ?? ""}`;
         let listPromise = repoListCache.get(cacheKey2);
         if (!listPromise) {
           listPromise = listWorkflowRuns(account.token, {
@@ -4796,11 +4807,12 @@ async function matchRun(row, list, env2, now, claimedRunIds) {
   const windowStart = row.triggered_at - CREATED_BEFORE_MS;
   let taken;
   try {
-    const takenRows = await env2.DB.prepare(
+    const ids = list.map((r) => r.run_id);
+    const takenRows = ids.length ? await env2.DB.prepare(
       `SELECT DISTINCT r2.gh_run_id AS gid FROM runs r2
-       JOIN jobs j2 ON r2.job_id = j2.id
-       WHERE r2.gh_run_id IS NOT NULL AND j2.repo = ?`
-    ).bind(row.repo).all();
+           JOIN jobs j2 ON r2.job_id = j2.id
+           WHERE j2.repo = ? AND r2.gh_run_id IN (${ids.map(() => "?").join(",")})`
+    ).bind(row.repo, ...ids).all() : { results: [] };
     taken = new Set((takenRows.results ?? []).map((r) => r.gid));
   } catch {
     taken = /* @__PURE__ */ new Set();
@@ -5151,7 +5163,7 @@ jobRoutes.post("/:id/toggle", async (c) => {
   if (newEnabled === 1) {
     try {
       const sv = validateSchedule(JSON.parse(job.schedule_json));
-      if (sv.ok) nextRun = computeNextRun(sv.rule, Date.now());
+      if (sv.ok) nextRun = computeNextRun(sv.rule, Date.now(), Math.random, job.timezone ?? void 0);
     } catch {
     }
   }
@@ -5488,10 +5500,14 @@ async function probeAndRecord(env2, monitor, now, source, fetchFn = fetch, budge
     if (!job) {
       linkError = "\u8054\u52A8\u4EFB\u52A1\u4E0D\u5B58\u5728\uFF08\u53EF\u80FD\u5DF2\u88AB\u5220\u9664\uFF09";
     } else {
-      const r = await triggerJobOnce(env2, linkJobId, "monitor", budget);
-      if ("notFound" in r) linkError = "\u8054\u52A8\u4EFB\u52A1\u4E0D\u5B58\u5728";
-      else if (!r.ok) linkError = r.error ?? "\u89E6\u53D1\u5931\u8D25";
-      else linkJobName = job.name;
+      try {
+        const r = await triggerJobOnce(env2, linkJobId, "monitor", budget);
+        if ("notFound" in r) linkError = "\u8054\u52A8\u4EFB\u52A1\u4E0D\u5B58\u5728";
+        else if (!r.ok) linkError = r.error ?? "\u89E6\u53D1\u5931\u8D25";
+        else linkJobName = job.name;
+      } catch (e) {
+        linkError = `\u8054\u52A8\u89E6\u53D1\u5F02\u5E38\uFF1A${e.message}`.slice(0, 500);
+      }
     }
   }
   let linkUrlLabel2 = null;
@@ -5536,7 +5552,7 @@ async function runDueMonitors(env2, now = Date.now(), ctx2, budget) {
       if (inPauseWindow(monitor, now)) {
         const endsAt = pauseEndsAt(monitor, now);
         if (endsAt !== null) {
-          await env2.DB.prepare("UPDATE monitors SET next_run_at=?, updated_at=? WHERE id=?").bind(endsAt, now, monitor.id).run();
+          await env2.DB.prepare("UPDATE monitors SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1").bind(endsAt, now, monitor.id, monitor.next_run_at).run();
         }
         return;
       }
@@ -6060,24 +6076,22 @@ var STATUS_FILTERS = {
   unknown: "(r.status='success' AND r.gh_state='unknown')"
 };
 runRoutes.get("/latest-by-job", async (c) => {
-  const rows = await c.env.DB.prepare(
-    `WITH ranked_runs AS (
-       SELECT r.*, ROW_NUMBER() OVER (
-         PARTITION BY r.job_id ORDER BY r.triggered_at DESC, r.id DESC
-       ) AS row_num
-       FROM runs r
-     )
-     SELECT latest.id, latest.job_id, latest.triggered_at, latest.source,
-       latest.status, latest.http_status, latest.error_message, latest.gh_run_id,
-       latest.gh_state, latest.gh_conclusion, latest.gh_run_url,
-       latest.gh_completed_at, j.name AS job_name
-     FROM ranked_runs latest
-     LEFT JOIN jobs j ON j.id=latest.job_id
-     WHERE latest.row_num=1
-     ORDER BY latest.triggered_at DESC, latest.id DESC
-     LIMIT 10`
-  ).all();
-  return c.json({ ok: true, data: { rows: rows.results ?? [] } });
+  const jobRows = await c.env.DB.prepare("SELECT id FROM jobs").all();
+  const latest = [];
+  for (const j of jobRows.results ?? []) {
+    const row = await c.env.DB.prepare(
+      `SELECT r.id, r.job_id, r.triggered_at, r.source, r.status, r.http_status,
+         r.error_message, r.gh_run_id, r.gh_state, r.gh_conclusion, r.gh_run_url,
+         r.gh_completed_at, j.name AS job_name
+       FROM runs r LEFT JOIN jobs j ON j.id=r.job_id
+       WHERE r.job_id=? ORDER BY r.triggered_at DESC, r.id DESC LIMIT 1`
+    ).bind(j.id).first();
+    if (row) latest.push(row);
+  }
+  latest.sort(
+    (a, b) => Number(b.triggered_at) - Number(a.triggered_at) || Number(b.id) - Number(a.id)
+  );
+  return c.json({ ok: true, data: { rows: latest.slice(0, 10) } });
 });
 runRoutes.get("/", async (c) => {
   const jobId = Number(c.req.query("job_id") ?? 0);
@@ -6095,7 +6109,7 @@ runRoutes.get("/", async (c) => {
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
   const cnt = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM runs r ${where}`).bind(...binds).first();
   const rows = await c.env.DB.prepare(
-    `SELECT r.*, j.name AS job_name FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC LIMIT ? OFFSET ?`
+    `SELECT r.*, j.name AS job_name FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC, r.id DESC LIMIT ? OFFSET ?`
   ).bind(...binds, PAGE_SIZE, offset).all();
   return c.json({ ok: true, data: { total: cnt?.cnt ?? 0, page, rows: rows.results ?? [] } });
 });
@@ -6764,8 +6778,18 @@ var MIGRATIONS = [
   }
 ];
 var migrated = false;
+var migrating = null;
 async function ensureMigrated(env2) {
   if (migrated) return;
+  if (!migrating) {
+    migrating = runMigrations(env2).catch((e) => {
+      migrating = null;
+      throw e;
+    });
+  }
+  return migrating;
+}
+async function runMigrations(env2) {
   await env2.DB.prepare(
     "CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)"
   ).run();
@@ -6850,29 +6874,29 @@ function normParams(params) {
   });
 }
 var Prepared = class _Prepared {
-  constructor(db2, sql, params = []) {
-    this.db = db2;
+  constructor(stmtOf, sql, params = []) {
+    this.stmtOf = stmtOf;
     this.sql = sql;
     this.params = params;
   }
-  db;
+  stmtOf;
   sql;
   params;
   bind(...params) {
-    return new _Prepared(this.db, this.sql, normParams(params));
+    return new _Prepared(this.stmtOf, this.sql, normParams(params));
   }
   async all() {
-    const rows = this.db.prepare(this.sql).all(...this.params);
+    const rows = this.stmtOf(this.sql).all(...this.params);
     return { results: rows, success: true, meta: {} };
   }
   async first(col) {
-    const row = this.db.prepare(this.sql).get(...this.params);
+    const row = this.stmtOf(this.sql).get(...this.params);
     if (!row) return null;
     if (col !== void 0) return row[col] ?? null;
     return row;
   }
   async run() {
-    const stmt = this.db.prepare(this.sql);
+    const stmt = this.stmtOf(this.sql);
     const r = stmt.run(...this.params);
     return {
       success: true,
@@ -6881,7 +6905,7 @@ var Prepared = class _Prepared {
   }
   /** batch 内部用：同步执行并返回与 D1 batch 元素同形的結果 */
   runSync() {
-    const stmt = this.db.prepare(this.sql);
+    const stmt = this.stmtOf(this.sql);
     if (/^\s*(select|with)\b/i.test(this.sql) || /\breturning\b/i.test(this.sql)) {
       const rows = stmt.all(...this.params);
       return { results: rows, success: true, meta: { changes: rows.length, last_row_id: 0 } };
@@ -6896,12 +6920,25 @@ var Prepared = class _Prepared {
 };
 var D1Shim = class {
   db;
+  /** 有界语句缓存：同一 SQL 反复 prepare 是纯开销（tick 每秒、beats 逐监控） */
+  stmtCache = /* @__PURE__ */ new Map();
   constructor(path) {
     this.db = new import_node_sqlite.DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
+    this.db.exec(
+      "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA cache_size=-8000; PRAGMA temp_store=MEMORY;"
+    );
   }
+  stmtOf = (sql) => {
+    let stmt = this.stmtCache.get(sql);
+    if (!stmt) {
+      if (this.stmtCache.size >= 256) this.stmtCache.clear();
+      stmt = this.db.prepare(sql);
+      this.stmtCache.set(sql, stmt);
+    }
+    return stmt;
+  };
   prepare(sql) {
-    return new Prepared(this.db, sql);
+    return new Prepared(this.stmtOf, sql);
   }
   async batch(stmts) {
     const out = [];
@@ -6967,7 +7004,13 @@ function makeAssets(root2) {
   return {
     async fetch(req) {
       const url = new URL(req.url);
-      let rel = (0, import_node_path.normalize)(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, "");
+      let decoded;
+      try {
+        decoded = decodeURIComponent(url.pathname);
+      } catch {
+        return new Response("Bad Request", { status: 400 });
+      }
+      let rel = (0, import_node_path.normalize)(decoded).replace(/^(\.\.[/\\])+/, "");
       if (rel === "/" || rel === ".") rel = "index.html";
       const file = (0, import_node_path.join)(root2, rel);
       try {
@@ -7428,6 +7471,7 @@ function buildUpgradeCommand(deps, progressFile, targetTag) {
   return lines.join("\n");
 }
 async function handleUpgradeApply(req, deps) {
+  if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
   if (upgradeRunning) return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
   if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
   if (upgradeRunning) return jsonErr("\u5347\u7EA7\u5DF2\u5728\u8FDB\u884C\u4E2D", 409);
@@ -7473,6 +7517,7 @@ async function handleUpgradeApply(req, deps) {
     child.on("error", () => {
       upgradeRunning = false;
     });
+    (0, import_node_fs.closeSync)(logFd);
     child.unref();
     return jsonOk({ upgrading: true, backupDir, latest: release.tag, current: readVersion(deps.appDir).commit });
   } catch (e) {
@@ -7675,6 +7720,7 @@ function buildBackupScriptContent(opts) {
   const syncBlock = branch ? `BRANCH=${shellQuote(branch)}
 if [ -d "$BK/.git" ]; then
   cd "$BK"
+  git remote set-url origin ${opts.backupRepo} 2>/dev/null || git remote add origin ${opts.backupRepo}
   git fetch origin
   git checkout "$BRANCH" 2>/dev/null || git checkout -b "$BRANCH"
   git pull --ff-only origin "$BRANCH" || true
@@ -7683,6 +7729,7 @@ else
   cd "$BK"
 fi` : `[ -d "$BK/.git" ] || git clone ${opts.backupRepo} "$BK"
 cd "$BK"
+git remote set-url origin ${opts.backupRepo} 2>/dev/null || git remote add origin ${opts.backupRepo}
 git pull --ff-only`;
   const pushCmd = branch ? `git push -u origin "$BRANCH"` : "git push";
   return `#!/bin/bash
@@ -8032,6 +8079,8 @@ async function syncBackupRepo(repo, deps, branch = "") {
       if (!r.ok) throw cloneFailed;
     }
   } else if (branch) {
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", parsed.sshUrl], { env: env2 });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", parsed.sshUrl], { env: env2 });
     await exec("git", ["-C", dir, "fetch", "origin"], { env: env2 });
     const co = await exec("git", ["-C", dir, "checkout", branch], { env: env2 });
     if (!co.ok) {
@@ -8041,6 +8090,8 @@ async function syncBackupRepo(repo, deps, branch = "") {
       await exec("git", ["-C", dir, "pull", "--ff-only", "origin", branch], { env: env2 });
     }
   } else {
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", parsed.sshUrl], { env: env2 });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", parsed.sshUrl], { env: env2 });
     const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env: env2 });
     if (!r.ok) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u66F4\u65B0\u5931\u8D25");
   }
@@ -8229,24 +8280,31 @@ async function needsSetup(deps) {
 async function handleSetupStatus(_req, deps) {
   return jsonOk({ needsSetup: await needsSetup(deps) });
 }
+var setupBusy = false;
 async function handleSetupPassword(req, deps) {
   if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
-  if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
-  const body = await readJsonBody(req);
-  const pw = body && typeof body.password === "string" ? body.password : "";
-  if (pw.length < 8 || pw.length > 100) return jsonErr("\u5BC6\u7801\u81F3\u5C11 8 \u4F4D\uFF0C\u6700\u591A 100 \u4F4D", 400);
-  await deps.store.set(KEY_PASSWORD_HASH, await hashPassword(pw));
-  invalidateAuthState();
-  const cfg2 = readLiveConfig(deps.configPath);
-  let key = cfg2.TOKEN_ENC_KEY ?? "";
-  if (!key) {
-    key = Buffer.from((0, import_node_crypto3.randomBytes)(32)).toString("hex");
-    cfg2.TOKEN_ENC_KEY = key;
-    if (!cfg2.SCHEDULER_MODE) cfg2.SCHEDULER_MODE = "interval";
-    writeLiveConfig(deps.configPath, cfg2);
+  if (setupBusy) return jsonErr("\u9996\u6B21\u8BBE\u7F6E\u8FDB\u884C\u4E2D\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5", 409);
+  setupBusy = true;
+  try {
+    if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
+    const body = await readJsonBody(req);
+    const pw = body && typeof body.password === "string" ? body.password : "";
+    if (pw.length < 8 || pw.length > 100) return jsonErr("\u5BC6\u7801\u81F3\u5C11 8 \u4F4D\uFF0C\u6700\u591A 100 \u4F4D", 400);
+    const cfg2 = readLiveConfig(deps.configPath);
+    let key = cfg2.TOKEN_ENC_KEY ?? "";
+    if (!key) {
+      key = Buffer.from((0, import_node_crypto3.randomBytes)(32)).toString("hex");
+      cfg2.TOKEN_ENC_KEY = key;
+      if (!cfg2.SCHEDULER_MODE) cfg2.SCHEDULER_MODE = "interval";
+      writeLiveConfig(deps.configPath, cfg2);
+    }
+    await deps.store.set(KEY_PASSWORD_HASH, await hashPassword(pw));
+    invalidateAuthState();
+    deps.setTokenEncKey(key);
+    return jsonOk({ done: true });
+  } finally {
+    setupBusy = false;
   }
-  deps.setTokenEncKey(key);
-  return jsonOk({ done: true });
 }
 async function handleSetupBackupKey(_req, deps) {
   if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
@@ -8280,6 +8338,15 @@ async function handleSetupBackups(req, deps) {
 }
 async function handleSetupRestore(req, deps) {
   if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
+  if (setupBusy) return jsonErr("\u9996\u6B21\u8BBE\u7F6E\u8FDB\u884C\u4E2D\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5", 409);
+  setupBusy = true;
+  try {
+    return await setupRestoreInner(req, deps);
+  } finally {
+    setupBusy = false;
+  }
+}
+async function setupRestoreInner(req, deps) {
   if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
   const body = await readJsonBody(req);
   const repo = body && typeof body.repo === "string" ? body.repo.trim() : "";

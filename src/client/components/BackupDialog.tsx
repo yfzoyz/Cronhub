@@ -252,7 +252,7 @@ export default function BackupDialog({ open, onClose }: Props) {
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" loading={saving} onClick={() => void saveConfig()}>保存设置</Button>
+            <Button variant="secondary" loading={saving} disabled={!status} onClick={() => void saveConfig()}>保存设置</Button>
             <Button variant="primary" loading={busy} disabled={status?.running} onClick={() => void runNow()}>
               {status?.running ? "备份进行中…" : "立即备份"}
             </Button>

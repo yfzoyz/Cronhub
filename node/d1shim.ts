@@ -15,31 +15,33 @@ function normParams(params: unknown[]): Param[] {
   });
 }
 
+type Stmt = ReturnType<DatabaseSync["prepare"]>;
+
 class Prepared {
   constructor(
-    private db: DatabaseSync,
+    private stmtOf: (sql: string) => Stmt,
     readonly sql: string,
     readonly params: Param[] = [],
   ) {}
 
   bind(...params: unknown[]): Prepared {
-    return new Prepared(this.db, this.sql, normParams(params));
+    return new Prepared(this.stmtOf, this.sql, normParams(params));
   }
 
   async all<T = Record<string, unknown>>(): Promise<{ results: T[]; success: true; meta: object }> {
-    const rows = this.db.prepare(this.sql).all(...this.params) as T[];
+    const rows = this.stmtOf(this.sql).all(...this.params) as T[];
     return { results: rows, success: true, meta: {} };
   }
 
   async first<T = Record<string, unknown>>(col?: string): Promise<T | null> {
-    const row = this.db.prepare(this.sql).get(...this.params) as Record<string, unknown> | undefined;
+    const row = this.stmtOf(this.sql).get(...this.params) as Record<string, unknown> | undefined;
     if (!row) return null;
     if (col !== undefined) return (row[col] ?? null) as T;
     return row as T;
   }
 
   async run(): Promise<{ success: true; meta: { changes: number; last_row_id: number } }> {
-    const stmt = this.db.prepare(this.sql);
+    const stmt = this.stmtOf(this.sql);
     // RETURNING 语句走 run() 时 D1 仍执行写入；node:sqlite 的 run() 同样可用
     const r = stmt.run(...this.params);
     return {
@@ -50,7 +52,7 @@ class Prepared {
 
   /** batch 内部用：同步执行并返回与 D1 batch 元素同形的結果 */
   runSync(): { results: unknown[]; success: true; meta: { changes: number; last_row_id: number } } {
-    const stmt = this.db.prepare(this.sql);
+    const stmt = this.stmtOf(this.sql);
     if (/^\s*(select|with)\b/i.test(this.sql) || /\breturning\b/i.test(this.sql)) {
       const rows = stmt.all(...this.params);
       return { results: rows, success: true, meta: { changes: rows.length, last_row_id: 0 } };
@@ -66,14 +68,31 @@ class Prepared {
 
 export class D1Shim {
   private db: DatabaseSync;
+  /** 有界语句缓存：同一 SQL 反复 prepare 是纯开销（tick 每秒、beats 逐监控） */
+  private stmtCache = new Map<string, Stmt>();
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
+    // busy_timeout：备份 checkpoint/恢复等第二连接撞锁时等待而非立即报错；
+    // cache_size 8MB + temp_store=MEMORY：聚合排序少落盘。
+    // synchronous 保持默认 FULL（写量小，断电不丢已提交事务更重要）。
+    this.db.exec(
+      "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA cache_size=-8000; PRAGMA temp_store=MEMORY;",
+    );
   }
 
+  private stmtOf = (sql: string): Stmt => {
+    let stmt = this.stmtCache.get(sql);
+    if (!stmt) {
+      if (this.stmtCache.size >= 256) this.stmtCache.clear();
+      stmt = this.db.prepare(sql);
+      this.stmtCache.set(sql, stmt);
+    }
+    return stmt;
+  };
+
   prepare(sql: string): Prepared {
-    return new Prepared(this.db, sql);
+    return new Prepared(this.stmtOf, sql);
   }
 
   async batch(stmts: Prepared[]): Promise<unknown[]> {

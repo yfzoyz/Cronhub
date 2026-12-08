@@ -177,6 +177,7 @@ describe("buildBackupScriptContent", () => {
       backupRepo: "git@github.com:o/r.git",
     });
     expect(s).toContain("git clone git@github.com:o/r.git");
+    expect(s).toContain("git remote set-url origin git@github.com:o/r.git");
     expect(s).toContain("wal_checkpoint(TRUNCATE)");
     // 时间只取一次：文件名与 README 里的时间是同一时刻
     expect(s).toContain("TS=$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S)");
@@ -912,7 +913,10 @@ describe("syncBackupRepo（分支）", () => {
     mkdirSync(join(dir, ".git"), { recursive: true });
     calls.length = 0;
     await syncBackupRepo("git@github.com:o/r.git", { home, exec });
-    expect(calls).toEqual([["-C", dir, "pull", "--ff-only"]]);
+    expect(calls).toEqual([
+      ["-C", dir, "remote", "set-url", "origin", "git@github.com:o/r.git"],
+      ["-C", dir, "pull", "--ff-only"],
+    ]);
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -945,6 +949,7 @@ describe("syncBackupRepo（分支）", () => {
     mkdirSync(join(dir, ".git"), { recursive: true });
     await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "ct8");
     expect(calls).toEqual([
+      ["-C", dir, "remote", "set-url", "origin", "git@github.com:o/r.git"],
       ["-C", dir, "fetch", "origin"],
       ["-C", dir, "checkout", "ct8"],
       ["-C", dir, "pull", "--ff-only", "origin", "ct8"],
@@ -961,6 +966,7 @@ describe("syncBackupRepo（分支）", () => {
     mkdirSync(join(dir, ".git"), { recursive: true });
     await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "new-branch");
     expect(calls).toEqual([
+      ["-C", dir, "remote", "set-url", "origin", "git@github.com:o/r.git"],
       ["-C", dir, "fetch", "origin"],
       ["-C", dir, "checkout", "new-branch"],
       ["-C", dir, "checkout", "-b", "new-branch"],

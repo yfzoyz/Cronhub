@@ -34,7 +34,7 @@ export default function Jobs() {
   async function load() {
     const [jobs, runs] = await Promise.all([
       get<Job[]>("/api/jobs"),
-      get<{ rows: Run[] }>("/api/runs?page=1"),
+      get<{ rows: Run[] }>("/api/runs/latest-by-job"),
     ]);
     if (!alive.current) return;
     // runs 按 triggered_at DESC，首次出现即该任务的最新一条

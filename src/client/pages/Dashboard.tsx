@@ -105,7 +105,7 @@ export default function Dashboard() {
       <PageHeader title="仪表盘" description="定时任务的运行概况与接下来的触发计划。" />
 
       <div aria-busy={stats === null && !statsError} className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-        {statsError ? (
+        {statsError && stats === null ? (
           <div className="col-span-full flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">
             <span>统计数据加载失败。</span>
             <Button size="sm" variant="secondary" onClick={load}
@@ -179,7 +179,7 @@ export default function Dashboard() {
         <section className="@container min-w-0">
           <h2 className="mb-3 text-sm font-medium">最近运行</h2>
 
-          {runsError ? (
+          {runsError && runs === null ? (
             <Card className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm text-fg-muted">
               <span>运行记录加载失败。</span>
               <Button size="sm" variant="secondary" onClick={load}
@@ -252,7 +252,7 @@ export default function Dashboard() {
         <section className="@container min-w-0">
           <h2 className="mb-3 text-sm font-medium">即将运行</h2>
 
-          {jobsError ? (
+          {jobsError && jobs === null ? (
             <Card className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm text-fg-muted">
               <span>任务数据加载失败。</span>
               <Button size="sm" variant="secondary" onClick={load}

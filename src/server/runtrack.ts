@@ -141,7 +141,7 @@ export async function pollGhRuns(
         if (res.ok) current = res.run;
       } else {
         // 未绑定：在窗口内匹配。同 repo 共享同一次列表拉取（Promise 合并）。
-        const cacheKey = `${row.repo}|${row.trigger_type}|${row.workflow_id ?? ""}`;
+        const cacheKey = `${row.account_id ?? 0}|${row.repo}|${row.trigger_type}|${row.workflow_id ?? ""}`;
         let listPromise = repoListCache.get(cacheKey);
         if (!listPromise) {
           listPromise = listWorkflowRuns(account.token, {
@@ -245,13 +245,17 @@ async function matchRun(
   // 排除已占用：查同 repo 其他 runs 行已绑定的 gh_run_id。
   let taken: Set<number>;
   try {
-    const takenRows = await env.DB.prepare(
-      `SELECT DISTINCT r2.gh_run_id AS gid FROM runs r2
-       JOIN jobs j2 ON r2.job_id = j2.id
-       WHERE r2.gh_run_id IS NOT NULL AND j2.repo = ?`,
-    )
-      .bind(row.repo)
-      .all<{ gid: number }>();
+    // 只查候选集是否已被占用，不再扫同 repo 全部历史绑定
+    const ids = list.map((r) => r.run_id);
+    const takenRows = ids.length
+      ? await env.DB.prepare(
+          `SELECT DISTINCT r2.gh_run_id AS gid FROM runs r2
+           JOIN jobs j2 ON r2.job_id = j2.id
+           WHERE j2.repo = ? AND r2.gh_run_id IN (${ids.map(() => "?").join(",")})`,
+        )
+          .bind(row.repo, ...ids)
+          .all<{ gid: number }>()
+      : { results: [] as Array<{ gid: number }> };
     taken = new Set((takenRows.results ?? []).map((r) => r.gid));
   } catch {
     taken = new Set(); // 查询失败时不做占用排除（宽松匹配优于放弃）

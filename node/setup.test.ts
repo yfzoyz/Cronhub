@@ -98,6 +98,18 @@ describe("handleSetupPassword", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it("写 config 失败时不写密码哈希，setup 不锁死", async () => {
+    const home = tmpHome();
+    const { store, map } = memStore();
+    const { deps } = makeSetup(home, store, {
+      configPath: join(home, "no-such-dir", "config.json"),
+    });
+    await expect(handleSetupPassword(postReq({ password: "new-admin-password" }), deps)).rejects.toThrow();
+    expect(map.has(KEY_PASSWORD_HASH)).toBe(false);
+    expect(await needsSetup(deps)).toBe(true);
+    rmSync(home, { recursive: true, force: true });
+  });
+
   it("已有 TOKEN_ENC_KEY 时保留，不轮换", async () => {
     const home = tmpHome();
     const { store } = memStore();
