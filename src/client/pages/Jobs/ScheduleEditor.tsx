@@ -50,22 +50,27 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
       onError(null);
       return;
     }
+    // 竞态守卫：快速改数值时旧预览请求可能后返回，覆盖新预览
+    // （ct8 曾出现改成 60 秒预览却约 5 秒一跳，就是旧响应覆盖）。
+    let cancelled = false;
     const t = setTimeout(async () => {
       try {
         const tzParam = effTz ? `&tz=${encodeURIComponent(effTz)}` : "";
         const data = await get<{ times: number[] }>(
           `/api/cron/preview?rule=${encodeURIComponent(key)}${tzParam}`,
         );
+        if (cancelled) return;
         setPreview(data.times.map(ms => ({ ms, text: fmtTimeTz(ms, effTz || null) })));
         setErr("");
         onError(null);
       } catch (e) {
+        if (cancelled) return;
         setPreview([]);
         setErr(errText(e));
         onError(errText(e));
       }
     }, 400); // 防抖
-    return () => clearTimeout(t);
+    return () => { cancelled = true; clearTimeout(t); };
     // 依赖只写 key。onError 是父组件每次渲染新建的内联函数，
     // 加进依赖会让防抖计时器被反复重建，等效于取消防抖。
   }, [key, effTz]);
