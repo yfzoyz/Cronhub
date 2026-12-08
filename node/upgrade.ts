@@ -11,7 +11,7 @@
 // 升级；升级不碰用户数据与配置：内置升级步骤只换 app.js/public/
 // version.json/schema.sql，不覆盖 config.json 与 cronhub.db。
 // 注意：升级不再调 oneclick.sh（oneclick 只做全新安装）；升级步骤
-// 由 buildUpgradeCommand 拼装（git 拉取分支 + 拷文件 + devil 重启），
+// 由 buildUpgradeCommand 拼装（git 拉取发行版 tag + 拷文件 + devil 重启），
 // 测试覆盖命令内容。
 import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -25,6 +25,13 @@ type CheckResult =
   | { supported: true; error: string };
 
 const SHA_RE = /^[0-9a-f]{7,40}$/;
+const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+$/;
+
+/** 发行版 tag 只认 vX.Y.Z：它会被拼进升级 bash 命令，必须先校验。 */
+export function isValidReleaseTag(tag: string): boolean {
+  return RELEASE_TAG_RE.test(tag);
+}
+
 const GITHUB_BRANCH = "serv00-ct8";
 const GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
 /** 发行版列表（最新在前），用来把本地内容哈希反查成发行版号。 */
@@ -526,7 +533,7 @@ export async function handleUpgradeProgress(req: Request, deps: UpgradeDeps): Pr
 
 /**
  * 内置升级命令（oneclick.sh 只做全新安装，升级不再经过它）：
- * 拉取 ~/cronhub-src 到 serv00-ct8（没有就 clone）→ 拷 dist-node 的
+ * 拉取 ~/cronhub-src 到目标发行版 tag（没有就 clone 该 tag）→ 拷 dist-node 的
  * app.js、version.json、public/、src/schema.sql 到站点目录 → 权限
  * → devil www restart → 验证首页 200。只换程序文件，不碰 config.json 与 cronhub.db。
  * 传了 progressFile 时，关键步骤前后往进度文件写状态（见 progress()/fail()），
@@ -535,7 +542,8 @@ export async function handleUpgradeProgress(req: Request, deps: UpgradeDeps): Pr
  * 成功后备份目录不由脚本删，改由新进程定期清理（见
  * cleanupSuccessfulUpgradeBackups），失败的备份保留备查。
  */
-export function buildUpgradeCommand(deps: UpgradeDeps, progressFile?: string): string {
+export function buildUpgradeCommand(deps: UpgradeDeps, progressFile: string | undefined, targetTag: string): string {
+  if (!isValidReleaseTag(targetTag)) throw new Error(`发行版号不合法：${targetTag}`);
   const srcDir = join(deps.home, "cronhub-src");
   // 验证上线用的地址：默认站点的 https 首页；传空字符串时跳过验证（单元测试用）。
   const verifyUrl = deps.verifyUrl === undefined ? `https://${deps.domain}/` : deps.verifyUrl;
@@ -567,23 +575,23 @@ export function buildUpgradeCommand(deps: UpgradeDeps, progressFile?: string): s
   mark(2, "running", "拉取代码");
   if (!existsSync(join(srcDir, ".git"))) {
     lines.push(
-      `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}"${guard(2, "拉取代码", "拉取代码失败")}`,
+      `git clone --depth 1 --branch ${targetTag} https://github.com/yfzoyz/Cronhub.git "${srcDir}"${guard(2, "拉取代码", "拉取代码失败")}`,
     );
   } else {
     lines.push(
-      `cd "${srcDir}" && git fetch --depth 1 origin ${GITHUB_BRANCH} && git reset --hard origin/${GITHUB_BRANCH}${guard(2, "拉取代码", "拉取代码失败")}`,
+      `cd "${srcDir}" && git fetch --depth 1 origin tag ${targetTag} && git reset --hard FETCH_HEAD${guard(2, "拉取代码", "拉取代码失败")}`,
     );
   }
   if (progressFile) {
-    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || fail 2 "拉取代码" "分支里没有 dist-node/app.js"`);
+    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || fail 2 "拉取代码" "发行版里没有 dist-node/app.js"`);
   } else {
-    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "分支里没有 dist-node/app.js"; exit 1; }`);
+    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "发行版里没有 dist-node/app.js"; exit 1; }`);
   }
   mark(3, "running", "复制文件");
   lines.push(`mkdir -p "${deps.appDir}/src"${guard(3, "复制文件", "复制文件失败")}`);
   lines.push(`cp "${srcDir}/dist-node/app.js" "${deps.appDir}/app.js"${guard(3, "复制文件", "复制文件失败")}`);
   lines.push(
-    `cp "${srcDir}/dist-node/version.json" "${deps.appDir}/version.json" 2>/dev/null || echo "警告: 分支里没有 version.json（旧构建）"`,
+    `cp "${srcDir}/dist-node/version.json" "${deps.appDir}/version.json" 2>/dev/null || echo "警告: 发行版里没有 version.json（旧构建）"`,
   );
   lines.push(`rm -rf "${deps.appDir}/public"${guard(3, "复制文件", "复制文件失败")}`);
   lines.push(`cp -r "${srcDir}/dist-node/public" "${deps.appDir}/public"${guard(3, "复制文件", "复制文件失败")}`);
@@ -606,12 +614,12 @@ export function buildUpgradeCommand(deps: UpgradeDeps, progressFile?: string): s
   return lines.join("\n");
 }
 
-/** 一键升级：先备份当前站点目录，再 detached 后台跑内置升级命令，
- * 立即返回 {upgrading:true}。命令末尾会 devil www restart，旧进程被
- * 新进程取代；进度写在备份目录的 progress.json 里，前端轮询
- * /api/upgrade/progress 看步骤，不再只靠 /api/upgrade/check 的
- * updateAvailable 判定成败（站上代码比最新发行版新时它永远是 true，
- * 之前会让已完成的升级误报失败）。 */
+/** 一键升级：先取最新发行版 tag 并锁定它，再备份当前站点目录，
+ * detached 后台跑内置升级命令，立即返回 {upgrading:true}。只拉该 tag
+ * 的文件，分支后续更新不会被带进来；取不到发行版时不启动升级。
+ * 命令末尾会 devil www restart，旧进程被新进程取代；进度写在备份目录的
+ * progress.json 里，前端轮询 /api/upgrade/progress 看步骤，不再只靠
+ * /api/upgrade/check 的 updateAvailable 判定成败。 */
 export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promise<Response> {
   if (upgradeRunning) return jsonErr("升级已在进行中", 409);
   if (!(await deps.isAdmin(req))) return jsonErr("未登录", 401);
@@ -622,6 +630,9 @@ export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promi
   // 升级后本地内容变了：清掉检查更新的 GitHub 缓存，下次检查重新取
   clearUpgradeCheckCache();
   try {
+    const release = await fetchLatestRelease(deps.fetchFn);
+    if (!release) throw new Error("暂无发行版，无法升级");
+    if (!isValidReleaseTag(release.tag)) throw new Error(`发行版号不合法：${release.tag}`);
     deps.checkpoint?.();
     const ts = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").split(".")[0];
     const backupDir = join(deps.home, "cronhub-upgrade-backup", ts);
@@ -645,7 +656,7 @@ export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promi
       backupDir,
     });
     const logPath = join(backupDir, "upgrade.log");
-    const cmd = buildUpgradeCommand(deps, progressFile);
+    const cmd = buildUpgradeCommand(deps, progressFile, release.tag);
     const logFd = openSync(logPath, "a");
     const spawnFn = deps.spawnImpl ?? spawn;
     const child = spawnFn("bash", ["-c", cmd], {
@@ -660,7 +671,7 @@ export async function handleUpgradeApply(req: Request, deps: UpgradeDeps): Promi
       upgradeRunning = false;
     });
     child.unref();
-    return jsonOk({ upgrading: true, backupDir, current: readVersion(deps.appDir).commit });
+    return jsonOk({ upgrading: true, backupDir, latest: release.tag, current: readVersion(deps.appDir).commit });
   } catch (e) {
     upgradeRunning = false;
     return jsonErr(`升级启动失败：${e instanceof Error ? e.message : "未知错误"}`, 500);

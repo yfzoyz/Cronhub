@@ -21,6 +21,7 @@ import {
   handleUpgradeProgress,
   handleVersion,
   hasContentUpdate,
+  isValidReleaseTag,
   isValidSha,
   readLocalDirHash,
   readUpgradeProgress,
@@ -57,6 +58,9 @@ function makeDeps(home: string, appDir: string, extra: Partial<UpgradeDeps> = {}
     home,
     domain: "test.ct8.pl",
     isAdmin: async () => true,
+    // apply 默认锁定最新发行版 tag；测试里桩成 v1.0.8，不连真实 GitHub
+    fetchFn: (async () =>
+      new Response(JSON.stringify({ tag_name: "v1.0.8" }), { status: 200 })) as unknown as typeof fetch,
     ...extra,
   };
 }
@@ -549,9 +553,10 @@ describe("buildUpgradeCommand", () => {
     const home = tmpHome();
     const appDir = makeAppDir(home);
     mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
-    const cmd = buildUpgradeCommand(makeDeps(home, appDir));
-    expect(cmd).toContain("git fetch --depth 1 origin serv00-ct8");
-    expect(cmd).toContain("git reset --hard origin/serv00-ct8");
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir), undefined, "v1.0.8");
+    expect(cmd).toContain("git fetch --depth 1 origin tag v1.0.8");
+    expect(cmd).toContain("git reset --hard FETCH_HEAD");
+    expect(cmd).not.toContain("origin/serv00-ct8");
     expect(cmd).toContain(`cp "${join(home, "cronhub-src", "dist-node", "app.js")}"`);
     expect(cmd).toContain(`cp -r "${join(home, "cronhub-src", "dist-node", "public")}"`);
     expect(cmd).toContain(`cp "${join(home, "cronhub-src", "src", "schema.sql")}"`);
@@ -560,12 +565,22 @@ describe("buildUpgradeCommand", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("没有 ~/cronhub-src/.git 时先 clone 分支", () => {
+  it("没有 ~/cronhub-src/.git 时先 clone 发行版 tag", () => {
     const home = tmpHome();
     const appDir = makeAppDir(home);
-    const cmd = buildUpgradeCommand(makeDeps(home, appDir));
-    expect(cmd).toContain("git clone --depth 1 --branch serv00-ct8");
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir), undefined, "v1.0.8");
+    expect(cmd).toContain("git clone --depth 1 --branch v1.0.8");
     expect(cmd).not.toContain("git fetch");
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("发行版 tag 只认 vX.Y.Z，非法值不拼进 bash 命令", () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    expect(isValidReleaseTag("v1.0.8")).toBe(true);
+    expect(isValidReleaseTag("serv00-ct8")).toBe(false);
+    expect(isValidReleaseTag("v1.0.8; rm -rf /")).toBe(false);
+    expect(() => buildUpgradeCommand(makeDeps(home, appDir), undefined, "v1.0.8; rm -rf /")).toThrow(/发行版号不合法/);
     rmSync(home, { recursive: true, force: true });
   });
 });
@@ -616,6 +631,55 @@ describe("handleUpgradeApply", () => {
     await sleep(300); // 等子进程退出，upgradeRunning 复位
     rmSync(home, { recursive: true, force: true });
   }, 15_000);
+
+  it("apply 锁定最新发行版 tag 拉取，不拉分支最新头", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const gitLog = join(home, "git.log");
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), `#!/bin/bash\necho "$@" >> "${gitLog}"\nexit 0\n`);
+    writeFileSync(join(bin, "devil"), "#!/bin/bash\nexit 0\n");
+    chmodSync(join(bin, "git"), 0o755);
+    chmodSync(join(bin, "devil"), 0o755);
+    const srcDir = join(home, "cronhub-src");
+    mkdirSync(join(srcDir, ".git"), { recursive: true });
+    mkdirSync(join(srcDir, "dist-node", "public"), { recursive: true });
+    mkdirSync(join(srcDir, "src"), { recursive: true });
+    writeFileSync(join(srcDir, "dist-node", "app.js"), "// new app\n");
+    writeFileSync(join(srcDir, "dist-node", "version.json"), JSON.stringify({ commit: "b".repeat(40), builtAt: "2026-12-08T00:00:00Z" }));
+    writeFileSync(join(srcDir, "dist-node", "public", "index.html"), "<html>new</html>\n");
+    writeFileSync(join(srcDir, "src", "schema.sql"), "-- new schema\n");
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ tag_name: "v1.0.9" }), { status: 200 }));
+    const deps = makeDeps(home, appDir, {
+      verifyUrl: "",
+      fetchFn: fetchFn as unknown as typeof fetch,
+      spawnEnv: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), deps);
+    expect(res.status).toBe(200);
+    const data = (await body(res)).data as Record<string, unknown>;
+    expect(data.latest).toBe("v1.0.9");
+    for (let i = 0; i < 50 && !existsSync(gitLog); i++) await sleep(100);
+    const log = readFileSync(gitLog, "utf8");
+    expect(log).toContain("fetch --depth 1 origin tag v1.0.9");
+    expect(log).toContain("reset --hard FETCH_HEAD");
+    expect(log).not.toContain("serv00-ct8");
+    await sleep(300);
+    rmSync(home, { recursive: true, force: true });
+  }, 15_000);
+
+  it("没有发行版时 apply 不启动升级，也不建备份", async () => {
+    const home = tmpHome();
+    const appDir = makeAppDir(home);
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 }));
+    const deps = makeDeps(home, appDir, { fetchFn: fetchFn as unknown as typeof fetch });
+    const res = await handleUpgradeApply(new Request("http://x/api/upgrade/apply", { method: "POST" }), deps);
+    expect(res.status).toBe(500);
+    expect(String((await body(res)).error)).toMatch(/暂无发行版/);
+    expect(existsSync(join(home, "cronhub-upgrade-backup"))).toBe(false);
+    rmSync(home, { recursive: true, force: true });
+  });
 
   it("升级进行中时第二次 apply 返回 409", async () => {
     const home = tmpHome();
@@ -1011,7 +1075,7 @@ describe("buildUpgradeCommand（带进度上报）", () => {
     const appDir = makeAppDir(home);
     mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
     const progressFile = join(home, "cronhub-upgrade-backup", "20261207-100000", "progress.json");
-    const cmd = buildUpgradeCommand(makeDeps(home, appDir), progressFile);
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir), progressFile, "v1.0.8");
     expect(cmd).toContain(`PROGRESS_FILE="${progressFile}"`);
     expect(cmd).toContain(`VERIFY_URL="https://test.ct8.pl/"`);
     expect(cmd).toContain("progress() {");
@@ -1032,12 +1096,12 @@ describe("buildUpgradeCommand（带进度上报）", () => {
     const home = tmpHome();
     const appDir = makeAppDir(home);
     mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
-    const cmd = buildUpgradeCommand(makeDeps(home, appDir));
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir), undefined, "v1.0.8");
     expect(cmd).not.toContain("PROGRESS_FILE");
     expect(cmd).not.toContain("progress()");
     expect(cmd).not.toContain("fail()");
     expect(cmd).not.toContain("curl");
-    expect(cmd).toContain("git fetch --depth 1 origin serv00-ct8");
+    expect(cmd).toContain("git fetch --depth 1 origin tag v1.0.8");
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -1046,7 +1110,7 @@ describe("buildUpgradeCommand（带进度上报）", () => {
     const appDir = makeAppDir(home);
     mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
     const progressFile = join(home, "cronhub-upgrade-backup", "20261207-100000", "progress.json");
-    const cmd = buildUpgradeCommand(makeDeps(home, appDir), progressFile);
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir), progressFile, "v1.0.8");
     expect(cmd).toContain(`BACKUP_DIR="$(dirname "$PROGRESS_FILE")"`);
     expect(cmd).toContain("rollback() {");
     expect(cmd).toContain(`cp "$BACKUP_DIR/app.js" "$APP_DIR/app.js"`);
@@ -1065,7 +1129,7 @@ describe("buildUpgradeCommand（带进度上报）", () => {
     const home = tmpHome();
     const appDir = makeAppDir(home);
     mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
-    const cmd = buildUpgradeCommand(makeDeps(home, appDir, { verifyUrl: "" }), join(home, "p.json"));
+    const cmd = buildUpgradeCommand(makeDeps(home, appDir, { verifyUrl: "" }), join(home, "p.json"), "v1.0.8");
     expect(cmd).not.toContain("curl");
     expect(cmd).not.toContain('progress 5 running "验证上线"');
     expect(cmd).toContain('progress 6 done "完成"');

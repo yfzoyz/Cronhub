@@ -7015,6 +7015,10 @@ var import_node_path2 = require("node:path");
 var import_node_child_process = require("node:child_process");
 var import_node_crypto = require("node:crypto");
 var SHA_RE = /^[0-9a-f]{7,40}$/;
+var RELEASE_TAG_RE = /^v\d+\.\d+\.\d+$/;
+function isValidReleaseTag(tag) {
+  return RELEASE_TAG_RE.test(tag);
+}
 var GITHUB_BRANCH = "serv00-ct8";
 var GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
 var GITHUB_RELEASES_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases?per_page=20";
@@ -7327,7 +7331,8 @@ async function handleUpgradeProgress(req, deps) {
   if (!await deps.isAdmin(req)) return jsonErr("\u672A\u767B\u5F55", 401);
   return jsonOk(readUpgradeProgress(deps.home));
 }
-function buildUpgradeCommand(deps, progressFile) {
+function buildUpgradeCommand(deps, progressFile, targetTag) {
+  if (!isValidReleaseTag(targetTag)) throw new Error(`\u53D1\u884C\u7248\u53F7\u4E0D\u5408\u6CD5\uFF1A${targetTag}`);
   const srcDir = (0, import_node_path2.join)(deps.home, "cronhub-src");
   const verifyUrl = deps.verifyUrl === void 0 ? `https://${deps.domain}/` : deps.verifyUrl;
   const lines = ["set -e"];
@@ -7349,23 +7354,23 @@ function buildUpgradeCommand(deps, progressFile) {
   mark(2, "running", "\u62C9\u53D6\u4EE3\u7801");
   if (!(0, import_node_fs.existsSync)((0, import_node_path2.join)(srcDir, ".git"))) {
     lines.push(
-      `git clone --depth 1 --branch ${GITHUB_BRANCH} https://github.com/yfzoyz/Cronhub.git "${srcDir}"${guard(2, "\u62C9\u53D6\u4EE3\u7801", "\u62C9\u53D6\u4EE3\u7801\u5931\u8D25")}`
+      `git clone --depth 1 --branch ${targetTag} https://github.com/yfzoyz/Cronhub.git "${srcDir}"${guard(2, "\u62C9\u53D6\u4EE3\u7801", "\u62C9\u53D6\u4EE3\u7801\u5931\u8D25")}`
     );
   } else {
     lines.push(
-      `cd "${srcDir}" && git fetch --depth 1 origin ${GITHUB_BRANCH} && git reset --hard origin/${GITHUB_BRANCH}${guard(2, "\u62C9\u53D6\u4EE3\u7801", "\u62C9\u53D6\u4EE3\u7801\u5931\u8D25")}`
+      `cd "${srcDir}" && git fetch --depth 1 origin tag ${targetTag} && git reset --hard FETCH_HEAD${guard(2, "\u62C9\u53D6\u4EE3\u7801", "\u62C9\u53D6\u4EE3\u7801\u5931\u8D25")}`
     );
   }
   if (progressFile) {
-    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || fail 2 "\u62C9\u53D6\u4EE3\u7801" "\u5206\u652F\u91CC\u6CA1\u6709 dist-node/app.js"`);
+    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || fail 2 "\u62C9\u53D6\u4EE3\u7801" "\u53D1\u884C\u7248\u91CC\u6CA1\u6709 dist-node/app.js"`);
   } else {
-    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "\u5206\u652F\u91CC\u6CA1\u6709 dist-node/app.js"; exit 1; }`);
+    lines.push(`[ -f "${srcDir}/dist-node/app.js" ] || { echo "\u53D1\u884C\u7248\u91CC\u6CA1\u6709 dist-node/app.js"; exit 1; }`);
   }
   mark(3, "running", "\u590D\u5236\u6587\u4EF6");
   lines.push(`mkdir -p "${deps.appDir}/src"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
   lines.push(`cp "${srcDir}/dist-node/app.js" "${deps.appDir}/app.js"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
   lines.push(
-    `cp "${srcDir}/dist-node/version.json" "${deps.appDir}/version.json" 2>/dev/null || echo "\u8B66\u544A: \u5206\u652F\u91CC\u6CA1\u6709 version.json\uFF08\u65E7\u6784\u5EFA\uFF09"`
+    `cp "${srcDir}/dist-node/version.json" "${deps.appDir}/version.json" 2>/dev/null || echo "\u8B66\u544A: \u53D1\u884C\u7248\u91CC\u6CA1\u6709 version.json\uFF08\u65E7\u6784\u5EFA\uFF09"`
   );
   lines.push(`rm -rf "${deps.appDir}/public"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
   lines.push(`cp -r "${srcDir}/dist-node/public" "${deps.appDir}/public"${guard(3, "\u590D\u5236\u6587\u4EF6", "\u590D\u5236\u6587\u4EF6\u5931\u8D25")}`);
@@ -7395,6 +7400,9 @@ async function handleUpgradeApply(req, deps) {
   upgradeRunning = true;
   clearUpgradeCheckCache();
   try {
+    const release = await fetchLatestRelease(deps.fetchFn);
+    if (!release) throw new Error("\u6682\u65E0\u53D1\u884C\u7248\uFF0C\u65E0\u6CD5\u5347\u7EA7");
+    if (!isValidReleaseTag(release.tag)) throw new Error(`\u53D1\u884C\u7248\u53F7\u4E0D\u5408\u6CD5\uFF1A${release.tag}`);
     deps.checkpoint?.();
     const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:]/g, "").replace("T", "-").split(".")[0];
     const backupDir = (0, import_node_path2.join)(deps.home, "cronhub-upgrade-backup", ts);
@@ -7416,7 +7424,7 @@ async function handleUpgradeApply(req, deps) {
       backupDir
     });
     const logPath = (0, import_node_path2.join)(backupDir, "upgrade.log");
-    const cmd = buildUpgradeCommand(deps, progressFile);
+    const cmd = buildUpgradeCommand(deps, progressFile, release.tag);
     const logFd = (0, import_node_fs.openSync)(logPath, "a");
     const spawnFn = deps.spawnImpl ?? import_node_child_process.spawn;
     const child = spawnFn("bash", ["-c", cmd], {
@@ -7431,7 +7439,7 @@ async function handleUpgradeApply(req, deps) {
       upgradeRunning = false;
     });
     child.unref();
-    return jsonOk({ upgrading: true, backupDir, current: readVersion(deps.appDir).commit });
+    return jsonOk({ upgrading: true, backupDir, latest: release.tag, current: readVersion(deps.appDir).commit });
   } catch (e) {
     upgradeRunning = false;
     return jsonErr(`\u5347\u7EA7\u542F\u52A8\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
