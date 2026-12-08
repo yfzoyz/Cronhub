@@ -218,10 +218,10 @@ monitorRoutes.get("/", async (c) => {
   ).all();
   const monitors = (monRows.results ?? []) as Array<Record<string, unknown>>;
   // 24h/7d 统计：一条条件聚合 GROUP BY（见 ../monitor-stats），
-  // 只扫一次 7 天窗口；再加 5 分钟缓存，列表页每分钟自动刷新也不会
+  // 只扫一次 7 天窗口；再加 15 分钟缓存，列表页每分钟自动刷新也不会
   // 每分钟重扫窗口（曾与 /beats 一起烧完 D1 每日读额度）。
   const ids = monitors.map((m) => m.id as number);
-  const statsById = await fetchMonitorStats(c.env, ids, now, false, 5 * 60_000);
+  const statsById = await fetchMonitorStats(c.env, ids, now, false, 15 * 60_000);
   const list = monitors.map((row) => {
     const s = statsById.get(row.id as number);
     const total24 = (s?.t24 as number) ?? 0;

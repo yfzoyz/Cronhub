@@ -11,7 +11,7 @@ const BEATS = 40;
 // 公开状态页数据：只暴露配置选中的启用中监控，地址/错误详情在服务端裁剪
 // （心跳保留状态码与耗时供悬停展示，error_message 不出库）。
 // 统计与心跳条带都走索引查询（见 ../monitor-stats、../beats），不再对
-// heartbeats 做 ROW_NUMBER() 全表扫描；统计 5 分钟缓存、心跳 60 秒缓存，
+// heartbeats 做 ROW_NUMBER() 全表扫描；统计 15 分钟缓存、心跳 60 秒缓存，
 // 公开接口无认证，靠缓存吸收轮询与机器人请求，防烧 D1 读额度。
 statusRoutes.get("/:slug", async (c) => {
   const cfg = await getStatusPage(c.env);
@@ -40,7 +40,7 @@ statusRoutes.get("/:slug", async (c) => {
   let beatsById = new Map<number, BeatRow[]>();
   if (enabledIds.length > 0) {
     [statsById, beatsById] = await Promise.all([
-      fetchMonitorStats(c.env, enabledIds, now, false, 5 * 60_000),
+      fetchMonitorStats(c.env, enabledIds, now, false, 15 * 60_000),
       fetchLatestBeats(c.env, enabledIds, BEATS, 60_000),
     ]);
   }

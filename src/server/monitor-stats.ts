@@ -2,7 +2,7 @@
 // 同款查询（列表、状态页）与 8 条标量子查询（详情页 /:id/stats）。
 // 只扫一次有界窗口（created_at>=?），不随表长大；详见 monitor.hotqueries.test.ts。
 // 注意：7 天窗口本身仍随探测量放大（1 分钟监控稳态约 1 万行/个），
-// 列表/状态页走 5 分钟 isolate 级缓存（cacheMs），页面长时间打开也不会
+// 列表/状态页走 15 分钟 isolate 级缓存（cacheMs），页面长时间打开也不会
 // 每分钟重扫；详情页不缓存，打开/刷新时算最新值。
 import type { Env } from "./types";
 
