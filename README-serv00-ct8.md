@@ -116,7 +116,7 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
-- 2026-12-09 15:51 `a35e98f` — serv00 测试号实测发现合并时漏掉 `REPO`/`BRANCH` 赋值（`set -u` 下直接退出），已补回；默认域名按主机区分：ct8 `$USER.ct8.pl`、serv00 `$USER.serv00.net`。
+- 2026-12-09 15:51 `a35e98f` — serv00 测试号实测发现合并时漏掉 `REPO`/`BRANCH` 赋值（`set -u` 下直接退出），已补回；默认域名按主机区分：ct8 `$USER.ct8.pl`、serv00 `$USER.serv00.net`；账号名含大写时域名统一转小写。
 - 2026-12-09 15:44 `f67a463` — `oneclick.sh` 与 `uninstall.sh` 合并为 `install.sh`（无参数全新安装，`uninstall` 子命令卸载，选项不变），删除旧两个脚本；全分支清理个人域名/账号事例（测试夹具、注释与文档改通用写法，源码仓库地址为拉取/升级必需保留）。只推分支，未发版未部署。
 - 2026-12-09 15:39 `c81509b` — `uninstall.sh` 默认域名改回 `$USER.ct8.pl`，与 `oneclick.sh` 一致，不再默认某个固定域名；自定义域名仍用 `DOMAIN=` 指定。只推分支，未发版未部署。
 - 2026-12-08 23:03 `2220eb2` — ct8 审查优化一批：换备份仓库时同步更新旧克隆 origin（此前备份仍推旧仓库）；首次设置加互斥并先写密钥再写密码哈希，失败不锁死；升级 apply 只认 POST 并关闭日志 fd；SQLite 加 busy_timeout/页缓存/内存临时表与有界语句缓存（synchronous 保持 FULL）；任务重新启用按任务时区算下次运行；闰日 cron 不再被可达性预检误拒；runtrack 列表缓存按账号隔离、占用查询只查候选集；监控联动抛错转 linkError 不吞通知、暂停窗口推进加乐观锁；迁移冷启动合并并发；仪表盘 latest-by-job 改逐任务索引 LIMIT、运行分页加 id 次序键；前端配置弹窗加载完才可保存、任务页上次运行改用 latest-by-job、仪表盘刷新失败保留已有数据、换仓库清旧 workflow 列表、切回前台补刷、畸形静态路径返回 400。测试 217/217、类型检查通过、build:node 通过。随后发 v1.0.8.5。

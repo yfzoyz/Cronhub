@@ -27,6 +27,8 @@ if [ -z "${DOMAIN:-}" ]; then
     *) DOMAIN="${USER:-$(id -un 2>/dev/null || echo user)}.ct8.pl" ;;
   esac
 fi
+# 账号名/域名含大写时 devil 识别不了，统一转小写
+DOMAIN=$(printf %s "$DOMAIN" | tr "ABCDEFGHIJKLMNOPQRSTUVWXYZ" "abcdefghijklmnopqrstuvwxyz")
 REPO="${REPO:-https://github.com/yfzoyz/Cronhub.git}"
 BRANCH="${BRANCH:-serv00-ct8}"
 
