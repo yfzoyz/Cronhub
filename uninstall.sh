@@ -5,7 +5,7 @@
 # 用法（在 ct8/serv00 SSH 终端）:
 #   bash uninstall.sh [--yes] [--keep-data] [--remove-backup]
 # 可选环境变量:
-#   DOMAIN=xxx.ct8.pl   要卸载的站点域名（默认 ct8.cronjob.loc.cc）
+#   DOMAIN=xxx.ct8.pl   要卸载的站点域名（默认 $USER.ct8.pl，与 oneclick.sh 一致）
 # 选项:
 #   --yes / -y          跳过交互确认（脚本/定时任务用）
 #   --keep-data         除 tar 备份外，另保留一份站点目录副本
@@ -25,14 +25,14 @@
 # ============================================================
 set -u
 
-DOMAIN="${DOMAIN:-ct8.cronjob.loc.cc}"
+DOMAIN="${DOMAIN:-${USER:-$(id -un 2>/dev/null || echo user)}.ct8.pl}"
 YES=0
 KEEP_DATA=0
 REMOVE_BACKUP=0
 
 usage() {
   echo "用法: bash uninstall.sh [--yes] [--keep-data] [--remove-backup]"
-  echo "  DOMAIN=xxx.ct8.pl 指定域名（默认 ct8.cronjob.loc.cc）"
+  echo "  DOMAIN=xxx.ct8.pl 指定域名（默认 $USER.ct8.pl）"
   echo "  --yes           跳过交互确认"
   echo "  --keep-data     另保留一份站点目录副本"
   echo "  --remove-backup 同时删除备份脚本、备份仓库 clone 与 deploy key"
