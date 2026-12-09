@@ -85,15 +85,22 @@ install_main() {
   fi
   echo "NODE=$NODE ($($NODE --version))"
 
-  # --- 2. 建 nodejs 站点（全新安装：站点已存在直接拒绝，不覆盖、不升级） ---
-  _site_exists() {
-    devil www list 2>/dev/null | awk -v d="$DOMAIN" '{ for (i = 1; i <= NF; i++) if ($i == d) { found = 1 } } END { exit !found }'
+  # --- 2. 建 nodejs 站点（全新安装；新账号自带的默认 PHP 站点自动删掉重建，
+  # 其他已存在站点拒绝覆盖、不升级） ---
+  _site_type() {
+    devil www list 2>/dev/null | awk -v d="$DOMAIN" '$1 == d { print $2; exit }'
   }
-  if _site_exists; then
-    echo "错误: 站点 $DOMAIN 已存在，全新安装拒绝覆盖。"
-    echo "  已有站点要更新：打开站内管理员菜单「检查更新」一键升级。"
-    echo "  要重装：先跑 bash install.sh uninstall 卸载（删前会自动打包备份），再跑本脚本安装。"
-    exit 1
+  SITE_TYPE=$(_site_type)
+  if [ -n "$SITE_TYPE" ]; then
+    if [ "$SITE_TYPE" = "php" ]; then
+      echo "检测到默认 PHP 站点 $DOMAIN，删除后重建为 nodejs 站点 ..."
+      devil www del "$DOMAIN" || { echo "错误: 删除默认 PHP 站点失败"; exit 1; }
+    else
+      echo "错误: 站点 $DOMAIN 已存在（类型 $SITE_TYPE），全新安装拒绝覆盖。"
+      echo "  已有站点要更新：打开站内管理员菜单「检查更新」一键升级。"
+      echo "  要重装：先跑 bash install.sh uninstall 卸载（删前会自动打包备份），再跑本脚本安装。"
+      exit 1
+    fi
   fi
   devil www add "$DOMAIN" nodejs "$NODE" production
 
@@ -219,12 +226,14 @@ uninstall_main() {
 
   # --- 3. 删前打包备份 ---
   APPDIR="$HOME/domains/$DOMAIN"
+  BACKED_UP=0
   if [ -d "$APPDIR" ]; then
     tar -czf "$BACKUP" -C "$HOME/domains" "$DOMAIN" || { echo "错误: 打包失败，停止卸载"; exit 1; }
     # 校验包完整且含关键数据文件
     LIST=$(tar -tzf "$BACKUP" 2>/dev/null) || { echo "错误: 备份包无法读取，停止卸载"; exit 1; }
     echo "$LIST" | grep -q "cronhub.db" || echo "警告: 备份包里没有 cronhub.db（站点可能从未启动过）"
     echo "$LIST" | grep -q "config.json" || echo "警告: 备份包里没有 config.json"
+    BACKED_UP=1
     echo "备份已保存: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
     if [ "$KEEP_DATA" = "1" ]; then
       cp -a "$APPDIR" "$DATACOPY" || { echo "错误: 复制站点目录失败，停止卸载"; exit 1; }
@@ -261,7 +270,7 @@ uninstall_main() {
 
   echo "== 卸载完成 =="
   echo "站点 $DOMAIN 已删除"
-  echo "数据备份: $BACKUP"
+  [ "$BACKED_UP" = "1" ] && echo "数据备份: $BACKUP"
   [ "$KEEP_DATA" = "1" ] && echo "目录副本: $DATACOPY"
   echo "如需恢复：全新安装后首次访问 https://$DOMAIN/setup 选从备份恢复，或登录后在站内「备份与恢复」面板恢复"
 
