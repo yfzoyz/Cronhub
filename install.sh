@@ -9,7 +9,7 @@
 #   bash install.sh              # 全新安装；站点已存在时拒绝
 #   bash install.sh uninstall    # 卸载（删前打包备份，输入域名确认）
 # 可选环境变量:
-#   DOMAIN=xxx.ct8.pl            站点域名（默认 $USER.ct8.pl）
+#   DOMAIN=xxx                   站点域名（默认 ct8 为 $USER.ct8.pl，serv00 为 $USER.serv00.net）
 #   REPO=https://github.com/yfzoyz/Cronhub.git   源码仓库（仅安装）
 #   BRANCH=serv00-ct8            分支（仅安装）
 # 卸载选项:
@@ -21,13 +21,20 @@
 # 脚本不生成管理员密码、不写 ~/cronhub_admin_password.txt。
 # ============================================================
 set -u
-DOMAIN="${DOMAIN:-${USER:-$(id -un 2>/dev/null || echo user)}.ct8.pl}"
+if [ -z "${DOMAIN:-}" ]; then
+  case "$(hostname 2>/dev/null)" in
+    *serv00*) DOMAIN="${USER:-$(id -un 2>/dev/null || echo user)}.serv00.net" ;;
+    *) DOMAIN="${USER:-$(id -un 2>/dev/null || echo user)}.ct8.pl" ;;
+  esac
+fi
+REPO="${REPO:-https://github.com/yfzoyz/Cronhub.git}"
+BRANCH="${BRANCH:-serv00-ct8}"
 
 usage() {
   echo "用法: bash install.sh [uninstall [--yes] [--keep-data] [--remove-backup]]"
   echo "  无参数（或 install）  全新安装；站点已存在时拒绝"
   echo "  uninstall            卸载指定站点（删前打包备份）"
-  echo "  DOMAIN=xxx.ct8.pl     指定域名（默认 \$USER.ct8.pl）"
+  echo "  DOMAIN=xxx           指定域名（默认 ct8: \$USER.ct8.pl，serv00: \$USER.serv00.net）"
 }
 
 install_main() {
@@ -143,7 +150,7 @@ uninstall_main() {
 
   uninstall_usage() {
     echo "用法: bash install.sh uninstall [--yes] [--keep-data] [--remove-backup]"
-    echo "  DOMAIN=xxx.ct8.pl 指定域名（默认 \$USER.ct8.pl）"
+    echo "  DOMAIN=xxx 指定域名（默认 ct8: \$USER.ct8.pl，serv00: \$USER.serv00.net）"
     echo "  --yes           跳过交互确认"
     echo "  --keep-data     另保留一份站点目录副本"
     echo "  --remove-backup 同时删除备份脚本、备份仓库 clone 与 deploy key"
