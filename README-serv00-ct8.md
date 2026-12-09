@@ -22,35 +22,30 @@ npm run build:node   # 产出 dist-node/app.js + dist-node/public/，提交到 s
 
 ## ct8 / serv00 一键部署
 
-服务器上只需 `oneclick.sh` 一个文件（从本分支下载），它会自己 git 拉取分支里的预构建文件部署：
+服务器上只需 `install.sh` 一个文件（从本分支下载），它会自己 git 拉取分支里的预构建文件部署：
 
 ```bash
-curl -O https://raw.githubusercontent.com/yfzoyz/Cronhub/serv00-ct8/oneclick.sh
-bash oneclick.sh
+curl -O https://raw.githubusercontent.com/yfzoyz/Cronhub/serv00-ct8/install.sh
+bash install.sh
 # 可选：DOMAIN=xxx.ct8.pl 指定域名（默认 $USER.ct8.pl）
 ```
 
-脚本只做全新安装：选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）→ 建 Node.js 类型站点（Passenger，站点已存在时拒绝）→ 拉分支预构建文件部署 → 生成 `config.json`（只写 `SCHEDULER_MODE=interval`）→ 静态文件 a+rX → 重启冒烟 → 清理旧 trigger/保活 crontab（保活改外部监控，旧 cron 模式 config 会自动迁移）。
+脚本只做全新安装与卸载（卸载见下节）：选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）→ 建 Node.js 类型站点（Passenger，站点已存在时拒绝）→ 拉分支预构建文件部署 → 生成 `config.json`（只写 `SCHEDULER_MODE=interval`）→ 静态文件 a+rX → 重启冒烟 → 清理旧 trigger/保活 crontab（保活改外部监控，旧 cron 模式 config 会自动迁移）。
 
-安装后尽快首次访问 `https://<域名>/setup` 设置管理员密码，或从备份恢复（见下节）。脚本不生成管理员密码，也不写 `~/cronhub_admin_password.txt`；升级走站内「检查更新」，备份与恢复走站内「备份与恢复」面板，卸载用 `uninstall.sh`。
+安装后尽快首次访问 `https://<域名>/setup` 设置管理员密码，或从备份恢复（见下节）。脚本不生成管理员密码，也不写 `~/cronhub_admin_password.txt`；升级走站内「检查更新」，备份与恢复走站内「备份与恢复」面板，卸载用 `bash install.sh uninstall`。
 
 ## 安装 / 卸载
 
-安装只用 `oneclick.sh`（无参数即安装；任何参数都报用法退出，没有 `upgrade`）：
+安装与卸载都用 `install.sh`（无参数即全新安装，没有 `upgrade`；默认域名 `$USER.ct8.pl`，可用 `DOMAIN=` 指定自定义域名）：
 
 ```bash
-bash oneclick.sh                 # 全新安装；站点已存在时拒绝
-DOMAIN=xxx.ct8.pl bash oneclick.sh
-```
-
-卸载用 `uninstall.sh`（默认域名 `$USER.ct8.pl`，与 `oneclick.sh` 一致，可用 `DOMAIN=` 指定自定义域名；只删该域名站点）：
-
-```bash
-bash uninstall.sh                 # 交互确认：输入域名确认后执行
-DOMAIN=xxx.ct8.pl bash uninstall.sh
-bash uninstall.sh --yes           # 跳过确认（脚本/定时任务用）
-bash uninstall.sh --keep-data     # 除 tar 备份外，另保留一份站点目录副本
-bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clone 与 deploy key
+bash install.sh                   # 全新安装；站点已存在时拒绝
+DOMAIN=xxx.ct8.pl bash install.sh
+bash install.sh uninstall         # 卸载：交互确认，输入域名确认后执行
+DOMAIN=xxx.ct8.pl bash install.sh uninstall
+bash install.sh uninstall --yes           # 跳过确认（脚本/定时任务用）
+bash install.sh uninstall --keep-data     # 除 tar 备份外，另保留一份站点目录副本
+bash install.sh uninstall --remove-backup # 连同删除 ~/backup.sh、备份仓库 clone 与 deploy key
 ```
 
 卸载流程：核对 `devil www list` 确有该站点（精确匹配，域名不存在时直接退出、什么也不删）→ 打包 `~/domains/<域名>`（含 `cronhub.db`、`config.json`）为 `~/<域名>-backup-<时间戳>.tar.gz` 并校验包内容 → `devil www del <域名>` → 再核对站点已不在列表中。默认保留 `~/backup.sh`、备份仓库 clone、deploy key 与 `~/cronhub_admin_password.txt`，只在 `--remove-backup` 时删除；`~/cronhub-src`（分支源码）不受影响，可手动删除。
@@ -82,13 +77,7 @@ bash uninstall.sh --remove-backup # 连同删除 ~/backup.sh、备份仓库 clon
 
 发版只走 `.github/workflows/release.yml`，仅 `workflow_dispatch`，只能手动触发，不响应 push / schedule。触发时输入发行版号（`vX.Y.Z` 或 `vX.Y.Z.W` 格式，如 `v1.0.2` / `v1.0.8.1`，已存在的号会直接失败）与发行说明（留空则自动生成）；工作流在 `serv00-ct8` 分支头上创建 Release，站内「检查更新」据此判断有无新版。
 
-注意：Actions 网页只列出默认分支（main）上的工作流，这个文件在 `serv00-ct8` 分支上，网页上看不到它。触发走 API，例如让助手跑：
-
-```bash
-python3 ~/workspace/custom-connectors/custom.github-yfzoyz/bin/github_rest_yfzoyz.py dispatch-workflow release.yml serv00-ct8 v1.0.2
-```
-
-或直接调 GitHub API（需有 repo 权限的 token）：
+注意：Actions 网页只列出默认分支（main）上的工作流，这个文件在 `serv00-ct8` 分支上，网页上看不到它。触发走 GitHub API（需有 repo 权限的 token）：
 
 ```bash
 curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.github+json" \
@@ -127,7 +116,8 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
-- 2026-12-09 15:39 `c81509b` — `uninstall.sh` 默认域名改回 `$USER.ct8.pl`，与 `oneclick.sh` 一致，不再默认本站的 `ct8.cronjob.loc.cc`；自定义域名仍用 `DOMAIN=` 指定。只推分支，未发版未部署。
+- 2026-12-09 15:44 `待补` — `oneclick.sh` 与 `uninstall.sh` 合并为 `install.sh`（无参数全新安装，`uninstall` 子命令卸载，选项不变），删除旧两个脚本；全分支清理个人域名/账号事例（测试夹具、注释与文档改通用写法，源码仓库地址为拉取/升级必需保留）。只推分支，未发版未部署。
+- 2026-12-09 15:39 `c81509b` — `uninstall.sh` 默认域名改回 `$USER.ct8.pl`，与 `oneclick.sh` 一致，不再默认某个固定域名；自定义域名仍用 `DOMAIN=` 指定。只推分支，未发版未部署。
 - 2026-12-08 23:03 `2220eb2` — ct8 审查优化一批：换备份仓库时同步更新旧克隆 origin（此前备份仍推旧仓库）；首次设置加互斥并先写密钥再写密码哈希，失败不锁死；升级 apply 只认 POST 并关闭日志 fd；SQLite 加 busy_timeout/页缓存/内存临时表与有界语句缓存（synchronous 保持 FULL）；任务重新启用按任务时区算下次运行；闰日 cron 不再被可达性预检误拒；runtrack 列表缓存按账号隔离、占用查询只查候选集；监控联动抛错转 linkError 不吞通知、暂停窗口推进加乐观锁；迁移冷启动合并并发；仪表盘 latest-by-job 改逐任务索引 LIMIT、运行分页加 id 次序键；前端配置弹窗加载完才可保存、任务页上次运行改用 latest-by-job、仪表盘刷新失败保留已有数据、换仓库清旧 workflow 列表、切回前台补刷、畸形静态路径返回 400。测试 217/217、类型检查通过、build:node 通过。随后发 v1.0.8.5。
 - 2026-12-08 11:15 `ec2fc31` — 检查更新少打 GitHub API：本地已是最新版只调 2 次，本地是上一版调 4 次并匹配上立即停，不再把最近 10 个发行版的树全取一遍（未认证 API 每 IP 每小时 60 次，ct8 共享出口已实测 403 限流）；限流时弹窗显示恢复时间且恢复前不再打 API；检查失败原因不再被弹窗吞掉。升级相关测试 20/20、类型检查通过、build:node 通过。随后发 v1.0.8.4。
 - 2026-12-08 11:07 `fd5e03f` — 升级进度当前步骤行加百分比（如 `2/6 步，33%`），与进度条宽度同口径。类型检查通过、build:node 通过。随后发 v1.0.8.3 供实测新进度弹窗。

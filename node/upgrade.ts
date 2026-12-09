@@ -10,7 +10,7 @@
 // 接口只挂在 node/server.ts，不进 src/server——CF Workers 版无法自我
 // 升级；升级不碰用户数据与配置：内置升级步骤只换 app.js/public/
 // version.json/schema.sql，不覆盖 config.json 与 cronhub.db。
-// 注意：升级不再调 oneclick.sh（oneclick 只做全新安装）；升级步骤
+// 注意：升级不再调 install.sh（install.sh 只做全新安装与卸载）；升级步骤
 // 由 buildUpgradeCommand 拼装（git 拉取发行版 tag + 拷文件 + devil 重启），
 // 测试覆盖命令内容。
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -514,9 +514,9 @@ export async function fetchRemoteDirHash(fetchFn: typeof fetch = fetch, ref: str
 export type UpgradeDeps = {
   /** 站点目录（生产上就是 dist-node 内容所在目录） */
   appDir: string;
-  /** 用户家目录：备份放 ~/cronhub-upgrade-backup/，oneclick 在 ~/cronhub-src/ */
+  /** 用户家目录：备份放 ~/cronhub-upgrade-backup/，install.sh 拉取的源码在 ~/cronhub-src/ */
   home: string;
-  /** 站点域名，传给 oneclick.sh 的 DOMAIN（不能靠 $USER 默认值） */
+  /** 站点域名，站点域名（不能靠 $USER 默认值）（不能靠 $USER 默认值） */
   domain: string;
   /** 管理员会话校验（node/server.ts 用会话 Cookie 实现） */
   isAdmin: (req: Request) => Promise<boolean>;
@@ -581,7 +581,7 @@ export async function handleUpgradeProgress(req: Request, deps: UpgradeDeps): Pr
 }
 
 /**
- * 内置升级命令（oneclick.sh 只做全新安装，升级不再经过它）：
+ * 内置升级命令（install.sh 只做全新安装与卸载，升级不再经过它）：
  * 拉取 ~/cronhub-src 到目标发行版 tag（没有就 clone 该 tag）→ 拷 dist-node 的
  * app.js、version.json、public/、src/schema.sql 到站点目录 → 权限
  * → devil www restart → 验证首页 200。只换程序文件，不碰 config.json 与 cronhub.db。

@@ -5,7 +5,7 @@ import { isValidRef, isValidRepo, isValidWorkflow } from "./repo";
 
 describe("isValidRepo", () => {
   it("owner/repo 通过；缺斜杠/多斜杠/空段/./.. 拒绝", () => {
-    expect(isValidRepo("yfzoyz/Cronhub")).toBe(true);
+    expect(isValidRepo("octocat/Cronhub")).toBe(true);
     expect(isValidRepo("a/b-c.d_e")).toBe(true);
     expect(isValidRepo("owner")).toBe(false);
     expect(isValidRepo("a/b/c")).toBe(false);

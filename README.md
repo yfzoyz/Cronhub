@@ -20,12 +20,12 @@
 一键部署（在 ct8/serv00 SSH 终端，脚本自己从本分支拉预构建文件 `dist-node/`，服务器上不用构建）：
 
 ```bash
-curl -O https://raw.githubusercontent.com/yfzoyz/Cronhub/serv00-ct8/oneclick.sh
-bash oneclick.sh
+curl -O https://raw.githubusercontent.com/yfzoyz/Cronhub/serv00-ct8/install.sh
+bash install.sh
 # 可选：DOMAIN=xxx.ct8.pl 指定域名（默认 $USER.ct8.pl）
 ```
 
-脚本会选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）、建 Node.js 类型站点（Passenger）、生成 `config.json`、静态文件 a+rX、重启冒烟；只做全新安装，站点已存在时拒绝覆盖（要重装先跑 `uninstall.sh` 卸载），不生成管理员密码、不写密码文件（安装后首次访问 `/setup` 设置密码），升级走站内「检查更新」。已有配置不覆盖。
+脚本会选带 `node:sqlite` 的 node（26/24 优先，22 用 `--experimental-sqlite` 包装器兜底）、建 Node.js 类型站点（Passenger）、生成 `config.json`、静态文件 a+rX、重启冒烟；只做全新安装与卸载（`bash install.sh uninstall`），站点已存在时拒绝覆盖（要重装先卸载），不生成管理员密码、不写密码文件（安装后首次访问 `/setup` 设置密码），升级走站内「检查更新」。已有配置不覆盖。
 
 改代码后刷新预构建产物：本地 `npm run build:node`（产出 `dist-node/app.js` + `dist-node/public/`）并提交到本分支。细节与注意事项见 [README-serv00-ct8.md](README-serv00-ct8.md)。
 

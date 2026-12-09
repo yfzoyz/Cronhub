@@ -5,7 +5,7 @@
 //    next_run_at，setTimeout 到点唤醒（秒级精度，上限 60 秒保底轮询 runtrack）
 //  - SCHEDULER_MODE=cron：不自驱，靠外部 crontab 每分钟 POST /api/trigger
 // Passenger 托管时进程可能被空闲回收，interval 模式建议配一个低频保活 ping
-// （只保活进程，不参与调度，见 oneclick.sh）
+// （只保活进程，不参与调度，见 install.sh）
 //
 // 仅 Node 版的附加接口（不进 src/server，CF 版没有）：
 //  - 首次访问设置 /api/setup/*（见 node/setup.ts）：全新安装后没有管理员密码，
@@ -140,8 +140,8 @@ const appDir = existsSync(join(here, "version.json"))
   : existsSync(join(root, "dist-node", "version.json"))
     ? join(root, "dist-node")
     : here;
-// 域名从站点路径 ~/domains/<域名>/public_nodejs 推导（不能靠 oneclick 默认的
-// $USER.ct8.pl，新站域名是 ct8.cronjob.loc.cc）
+// 域名从站点路径 ~/domains/<域名>/public_nodejs 推导（不能靠 install.sh 默认的
+// $USER.ct8.pl，自定义域名与默认值不同）
 const upgradeDomain = process.env.DOMAIN || basename(dirname(appDir));
 const homeDir = process.env.HOME || root;
 

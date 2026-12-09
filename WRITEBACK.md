@@ -85,7 +85,7 @@ GitHub Secrets（workflow 所在仓库）：
 - `CF_WORKER_URL` = `https://<Cronhub 域名>/api`（末尾不加斜杠；Node 版部署同理，secret 名沿用不改）
 - `CF_WORKER_TOKEN` = Cronhub API 令牌字符串本身
 
-注：`cronjob.loc.cc` 与 `cronjob.vipoyz.workers.dev` 是同一个 Worker（2026-12-06 实测两域名 `/api/auth/me` 均返回一致的 401），`CF_WORKER_URL` 指任一域名均可。
+注：`CF_WORKER_URL` 填部署域名即可，自定义域与 workers.dev 子域指向同一 Worker 时任一均可。
 
 ## Cronhub 侧配置
 
@@ -102,7 +102,7 @@ GitHub Secrets（workflow 所在仓库）：
 - 2026-12-03 23:31 CST：Hax F1 端到端验证通过——续期成功后回写返回 `{"ok":true}`，
   Cronhub 下次运行与脚本 `NEXT_RUN_UTC` 一致（2026-12-06 04:15 UTC）
 - 2026-12-04：全站加固后回归——`npm run typecheck` 通过、vitest 31/31（会话验签 / SSRF / 请求体校验 / DST / 脚本回写调度）、`npm run build` 通过；本地 `wrangler dev --local` + 本地 D1 全功能联调通过（按 `job_id` 与 `repo`+`workflow` 两种定位回写均更新 `next_run_at`，错令牌 401，非 script 任务拒绝回写），线上未受影响
-- 2026-12-05：监控 URL 触发上线（`1335e095`，部署后线上 chunk 哈希与本地构建一致）；脚本任务描述统一为合成 cron 格式（`3779a9b`，Tanaka 三选一选定）；vitest 40/40；线上 `/login` 200、`/api/auth/me` 401
+- 2026-12-05：监控 URL 触发上线（`1335e095`，部署后线上 chunk 哈希与本地构建一致）；脚本任务描述统一为合成 cron 格式（`3779a9b`，三选一选定）；vitest 40/40；线上 `/login` 200、`/api/auth/me` 401
 - 2026-12-06 13:30 复查：Hax F1/F2 当天均未运行（GitHub 与 Cronhub 运行记录均无当日记录）；Cronhub 下次运行显示 12-08 12:15/12:30 CST，为 12-05 手动运行回写的精确时间（非兜底占位），回写链路正常；下次复查 12-08 13:30
 - 2026-12-07：监控日历式调度上线（`6fc50b4`，迁移 7 增加 `schedule_json`，旧监控按原间隔自动转为固定间隔；cron + 固定间隔，cron 按监控时区算墙上时间）；vitest 54/54；部署成功（run `47781599916`），线上 `/login` 200、`/api/auth/me` 401，主 chunk 与本地构建一致
 - 2026-12-07：停用沉底上线（`68a3078`，任务与监控列表按「启用在前、停用在后」排序，点启用开关立即沉底/上浮；备份分支 `backup/6fc50b4-20261207`）；vitest 60/60；部署成功（run `47785492052`），线上 `/login` 200、`/api/auth/me` 401，主 chunk 与本地构建一致

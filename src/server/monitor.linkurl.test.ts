@@ -8,8 +8,8 @@ function res(status: number, headers: Record<string, string> = {}): Response {
 
 describe("linkUrlLabel 脱敏", () => {
   it("只保留 origin+路径，不带 query 凭据", () => {
-    expect(linkUrlLabel("https://pellafree.oyz.workers.dev/restart?pwd=123456&account=admin@nezha.loc.cc"))
-      .toBe("https://pellafree.oyz.workers.dev/restart");
+    expect(linkUrlLabel("https://example.workers.dev/restart?pwd=123456&account=admin@example.com"))
+      .toBe("https://example.workers.dev/restart");
   });
   it("非法 URL 回退占位名", () => {
     expect(linkUrlLabel("not a url")).toBe("触发URL");

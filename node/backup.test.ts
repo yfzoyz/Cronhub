@@ -81,19 +81,19 @@ const failExec: ExecFn = async () => ({ ok: false, output: "boom" });
 
 describe("parseBackupRepo", () => {
   it("只接受 github.com 的 ssh/https 两种写法", () => {
-    expect(parseBackupRepo("git@github.com:oyz6/cronhub-ct8-backup.git")).toMatchObject({
-      owner: "oyz6",
-      name: "cronhub-ct8-backup",
-      sshUrl: "git@github.com:oyz6/cronhub-ct8-backup.git",
+    expect(parseBackupRepo("git@github.com:octocat/backup-repo.git")).toMatchObject({
+      owner: "octocat",
+      name: "backup-repo",
+      sshUrl: "git@github.com:octocat/backup-repo.git",
     });
-    expect(parseBackupRepo("https://github.com/oyz6/cronhub-ct8-backup.git")).toMatchObject({
-      owner: "oyz6",
-      httpsUrl: "https://github.com/oyz6/cronhub-ct8-backup.git",
+    expect(parseBackupRepo("https://github.com/octocat/backup-repo.git")).toMatchObject({
+      owner: "octocat",
+      httpsUrl: "https://github.com/octocat/backup-repo.git",
     });
-    expect(parseBackupRepo("https://github.com/oyz6/cronhub-ct8-backup")).toBe(null);
-    expect(parseBackupRepo("git@gitlab.com:oyz6/x.git")).toBe(null);
-    expect(parseBackupRepo("git@github.com:oyz6/x.git; rm -rf /")).toBe(null);
-    expect(parseBackupRepo("https://github.com/oyz6/x.git\nmalicious")).toBe(null);
+    expect(parseBackupRepo("https://github.com/octocat/backup-repo")).toBe(null);
+    expect(parseBackupRepo("git@gitlab.com:octocat/x.git")).toBe(null);
+    expect(parseBackupRepo("git@github.com:octocat/x.git; rm -rf /")).toBe(null);
+    expect(parseBackupRepo("https://github.com/octocat/x.git\nmalicious")).toBe(null);
     expect(parseBackupRepo("")).toBe(null);
   });
 
@@ -105,20 +105,20 @@ describe("parseBackupRepo", () => {
       httpsUrl: "https://github.com/octocat/hello-world.git",
     });
     // 前后空格容忍、末尾多余的 .git 去掉
-    expect(parseBackupRepo("  oyz6/my-repo  ")).toMatchObject({
-      owner: "oyz6",
+    expect(parseBackupRepo("  octocat/my-repo  ")).toMatchObject({
+      owner: "octocat",
       name: "my-repo",
-      sshUrl: "git@github.com:oyz6/my-repo.git",
+      sshUrl: "git@github.com:octocat/my-repo.git",
     });
-    expect(parseBackupRepo("oyz6/my-repo.git")).toMatchObject({
-      owner: "oyz6",
+    expect(parseBackupRepo("octocat/my-repo.git")).toMatchObject({
+      owner: "octocat",
       name: "my-repo",
-      sshUrl: "git@github.com:oyz6/my-repo.git",
+      sshUrl: "git@github.com:octocat/my-repo.git",
     });
   });
 
   it("非法简写被拒", () => {
-    expect(parseBackupRepo("/cronhub-ct8-backup")).toBe(null); // 空账号
+    expect(parseBackupRepo("/backup-repo")).toBe(null); // 空账号
     expect(parseBackupRepo("octocat/")).toBe(null); // 空仓库
     expect(parseBackupRepo("octocat/hello-world/extra")).toBe(null); // 多余斜杠
     expect(parseBackupRepo("octocat/my repo")).toBe(null); // 空格
@@ -407,22 +407,22 @@ describe("ensureBackupSetup", () => {
       if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-private-key");
       return { stdout: "ssh-ed25519 AAAAC3FAKE cronhub-backup@ct8" };
     });
-    await ensureBackupSetup("git@github.com:oyz6/cronhub-ct8-backup.git", store, {
+    await ensureBackupSetup("git@github.com:octocat/backup-repo.git", store, {
       home,
       appDir: deps.appDir,
       configPath: deps.configPath,
       keyRunner: runner,
     });
     const script = readFileSync(join(home, "backup.sh"), "utf8");
-    expect(script).toContain("git@github.com:oyz6/cronhub-ct8-backup.git");
+    expect(script).toContain("git@github.com:octocat/backup-repo.git");
     expect(script).toContain(deps.appDir);
     expect(statSync(join(home, "backup.sh")).mode & 0o777).toBe(0o755);
     const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
     expect(cfg.SCHEDULER_MODE).toBe("interval");
     expect(typeof cfg.BACKUP_TOKEN).toBe("string");
     expect(cfg.BACKUP_TOKEN.length).toBeGreaterThanOrEqual(32);
-    expect(cfg.BACKUP_REPO).toBe("git@github.com:oyz6/cronhub-ct8-backup.git");
-    expect(map.get("backup_repo")).toBe("git@github.com:oyz6/cronhub-ct8-backup.git");
+    expect(cfg.BACKUP_REPO).toBe("git@github.com:octocat/backup-repo.git");
+    expect(map.get("backup_repo")).toBe("git@github.com:octocat/backup-repo.git");
     await expect(
       ensureBackupSetup("https://example.com/x.git", store, { home, appDir: deps.appDir, configPath: deps.configPath }),
     ).rejects.toThrow();
@@ -597,7 +597,7 @@ describe("listBackups", () => {
     // 旧格式散文件还在树里也不再列出（备份脚本仍会在下次备份时删掉它们）
     writeFileSync(join(repoDir, "cronhub.db"), "old");
     writeFileSync(join(repoDir, "config.json"), "{}");
-    writeFileSync(join(home, "ct8.cronjob.loc.cc-backup-20261207-120000.tar.gz"), "fake-tar");
+    writeFileSync(join(home, "example.ct8.pl-backup-20261207-120000.tar.gz"), "fake-tar");
     const { zips, tars } = await listBackups(deps);
     expect(zips).toHaveLength(5);
     expect(zips[0].name).toBe("Cronhub-2026-12-07-02-30-00.zip");
@@ -705,12 +705,12 @@ describe("restoreBackup", () => {
     writeFileSync(join(deps.appDir, "cronhub.db"), "old-db");
     writeFileSync(join(deps.appDir, "config.json"), "{}");
     const src = join(home, "src");
-    mkdirSync(join(src, "ct8.cronjob.loc.cc", "public_nodejs"), { recursive: true });
-    writeFileSync(join(src, "ct8.cronjob.loc.cc", "public_nodejs", "cronhub.db"), "tar-db");
-    writeFileSync(join(src, "ct8.cronjob.loc.cc", "public_nodejs", "config.json"), JSON.stringify({ ADMIN_PASSWORD: "tar" }));
-    execFileSync("tar", ["-czf", join(home, "ct8.cronjob.loc.cc-backup-20261207-120000.tar.gz"), "-C", src, "ct8.cronjob.loc.cc"], { stdio: "ignore" });
+    mkdirSync(join(src, "example.ct8.pl", "public_nodejs"), { recursive: true });
+    writeFileSync(join(src, "example.ct8.pl", "public_nodejs", "cronhub.db"), "tar-db");
+    writeFileSync(join(src, "example.ct8.pl", "public_nodejs", "config.json"), JSON.stringify({ ADMIN_PASSWORD: "tar" }));
+    execFileSync("tar", ["-czf", join(home, "example.ct8.pl-backup-20261207-120000.tar.gz"), "-C", src, "example.ct8.pl"], { stdio: "ignore" });
     const restarted: string[] = [];
-    const r = await restoreBackup(store, { ...deps, restart: (d) => restarted.push(d) }, { tar: "ct8.cronjob.loc.cc-backup-20261207-120000.tar.gz" });
+    const r = await restoreBackup(store, { ...deps, restart: (d) => restarted.push(d) }, { tar: "example.ct8.pl-backup-20261207-120000.tar.gz" });
     expect(r.restoring).toBe(true);
     expect(readFileSync(join(deps.appDir, "cronhub.db"), "utf8")).toBe("tar-db");
     expect(restarted).toEqual(["test.ct8.pl"]);

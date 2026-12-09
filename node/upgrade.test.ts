@@ -1,5 +1,5 @@
 // 热升级版本比较与接口逻辑（只测 node/upgrade.ts 的纯逻辑与 handler，
-// 不连真实 GitHub、不碰真实主机；fetch 与 oneclick 均可注入桩）。
+// 不连真实 GitHub、不碰真实主机；fetch 可注入桩）。
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -598,7 +598,7 @@ describe("resolveCurrentDisplayVersion（当前版本显示发行版号）", () 
 });
 
 describe("buildUpgradeCommand", () => {
-  it("含 git 拉取、拷程序文件、devil 重启，且不含 oneclick", () => {
+  it("含 git 拉取、拷程序文件、devil 重启，且不含 install.sh", () => {
     const home = tmpHome();
     const appDir = makeAppDir(home);
     mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
@@ -610,7 +610,7 @@ describe("buildUpgradeCommand", () => {
     expect(cmd).toContain(`cp -r "${join(home, "cronhub-src", "dist-node", "public")}"`);
     expect(cmd).toContain(`cp "${join(home, "cronhub-src", "src", "schema.sql")}"`);
     expect(cmd).toContain('devil www restart "test.ct8.pl"');
-    expect(cmd).not.toContain("oneclick");
+    expect(cmd).not.toContain("install.sh");
     rmSync(home, { recursive: true, force: true });
   });
 

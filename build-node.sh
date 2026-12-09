@@ -1,6 +1,6 @@
 #!/bin/bash
 # 构建 serv00/ct8 预构建产物到 dist-node/（提交到 serv00-ct8 分支后，
-# oneclick.sh 直接从分支拉取部署，服务器上不用再构建）
+# install.sh 直接从分支拉取部署，服务器上不用再构建）
 set -e
 cd "$(dirname "$0")"
 
