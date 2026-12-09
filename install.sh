@@ -91,6 +91,7 @@ install_main() {
     devil www list 2>/dev/null | awk -v d="$DOMAIN" '$1 == d { print $2; exit }'
   }
   SITE_TYPE=$(_site_type)
+  NEED_ADD=1
   if [ -n "$SITE_TYPE" ]; then
     if [ "$SITE_TYPE" = "php" ]; then
       echo "检测到默认 PHP 站点 $DOMAIN。继续安装需先删除它，再重建为 nodejs 站点。"
@@ -101,6 +102,9 @@ install_main() {
         *) echo "已取消（未删除默认 PHP 站点）"; exit 1 ;;
       esac
       devil www del "$DOMAIN" || { echo "错误: 删除默认 PHP 站点失败"; exit 1; }
+    elif [ "$SITE_TYPE" = "nodejs" ] && [ ! -f "$APPDIR/cronhub.db" ]; then
+      echo "检测到已创建的空 nodejs 站点 $DOMAIN，直接部署到该站点。"
+      NEED_ADD=0
     else
       echo "错误: 站点 $DOMAIN 已存在（类型 $SITE_TYPE），全新安装拒绝覆盖。"
       echo "  已有站点要更新：打开站内管理员菜单「检查更新」一键升级。"
@@ -108,7 +112,7 @@ install_main() {
       exit 1
     fi
   fi
-  devil www add "$DOMAIN" nodejs "$NODE" production
+  [ "$NEED_ADD" = "1" ] && devil www add "$DOMAIN" nodejs "$NODE" production
 
   # --- 3. 部署文件 + 配置 ---
   mkdir -p "$APPDIR/src"
