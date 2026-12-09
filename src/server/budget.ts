@@ -1,4 +1,4 @@
-// 单次唤醒（scheduled / POST /api/trigger）的共享子请求预算：免费版 Workers
+// 单次唤醒（scheduled）的共享子请求预算：免费版 Workers
 // 单次调用上限 50 subrequest（含 D1 等非 fetch 请求），任务派发 + GitHub
 // 追踪 + 监控探测 + 联动 + 通知若各自按上限跑，基础求和已超 50（30+20+10）。
 // 故一次唤醒建一个计数器贯穿全链路，每次 fetch（含重试、重定向每一跳）计 1，

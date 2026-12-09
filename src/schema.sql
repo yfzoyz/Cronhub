@@ -169,10 +169,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 -- notify_channels：通知渠道（Webhook 目标），可配置多个，供任务失败与监控状态变化推送共用。
 
--- api_tokens：外部触发调度器的 API 令牌（「账户 → API 令牌」创建，明文只展示一次）。
+-- api_tokens：脚本回写的 API 令牌（「账户 → API 令牌」创建，明文只展示一次）。
 --   token_hash    明文的 SHA-256；校验按哈希查库（UNIQUE），数据库泄露也拿不到明文。
 --   token_prefix  明文前 10 字符（chb_ 前缀 + 6 位随机字符），列表脱敏展示用。
---   last_used_at  最近一次通过该令牌成功调用 POST /api/trigger 的时间。
+--   last_used_at  最近一次通过该令牌成功调用 POST /api/report 的时间。
 
 -- monitors：HTTP 心跳监控（周期性探测 http(s) 地址，状态变化推送通知并联动触发任务）。
 --   expected_status   期望状态码：逗号分隔的单码或区间（"200" / "200,204" / "200-299"），

@@ -155,7 +155,7 @@ export async function verifyPasswordHash(stored: string, pw: string): Promise<bo
   return diff === 0;
 }
 
-// ---- API Token（外部触发调度器）：明文只展示一次，库存 SHA-256 哈希 ----
+// ---- API Token（脚本回写）：明文只展示一次，库存 SHA-256 哈希 ----
 
 /** 十六进制 SHA-256。校验按哈希查库而非解密：数据库泄露也还原不出明文令牌。 */
 export async function sha256Hex(text: string): Promise<string> {

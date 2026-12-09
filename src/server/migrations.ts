@@ -114,7 +114,7 @@ const MIGRATIONS: Migration[] = [
     ],
   },
   {
-    // 外部触发调度器的 API 令牌：管理后台创建，库存 SHA-256 哈希（不可逆），
+    // 脚本回写的 API 令牌：管理后台创建，库存 SHA-256 哈希（不可逆），
     // 明文仅创建响应返回一次。字段语义见 schema.sql api_tokens 表注释。
     id: 5,
     name: "api-tokens",

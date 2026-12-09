@@ -42,7 +42,7 @@
 - 超过 366 天拒绝
 - 定位字段有格式校验：`repo` 须为 `owner/repo`，`workflow` / `platform` 不得含 `.` / `..` 段或 `?#`，不合规返回 400
 - 表单下拉创建的任务在库里存的是 workflow 的 GitHub **数字 ID** 而非文件名：按文件名未命中时，接口会用该仓库任务的 PAT 向 GitHub 反查数字 ID 再匹配（请求需带 `repo`）
-- 限流：按出口 IP 5 次/60 秒（与 `/api/trigger` 独立计数）；同一 runner 出口一分钟内回写超过 5 个 workflow 会返回 429，错峰或等下一分钟重试即可
+- 限流：按出口 IP 5 次/60 秒；同一 runner 出口一分钟内回写超过 5 个 workflow 会返回 429，错峰或等下一分钟重试即可
 - 成功返回 `{"ok":true,"data":{"job_id":<id>,"next_run_at":<ms>}}`；无令牌 / 错令牌返回 401，未找到任务返回 404
 
 ## workflow 侧对接（脚本零改动）

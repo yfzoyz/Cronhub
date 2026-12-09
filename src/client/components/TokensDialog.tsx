@@ -11,7 +11,7 @@ type Props = { open: boolean; onClose: () => void };
 /** 创建成功后的临时态：明文令牌只在这里展示这一次 */
 type CreatedToken = { id: number; name: string; token: string };
 
-/** API 令牌管理：供外部系统调用 POST /api/trigger。明文只在创建时展示一次，列表仅脱敏前缀。 */
+/** API 令牌管理：供脚本回写调用 POST /api/report。明文只在创建时展示一次，列表仅脱敏前缀。 */
 export default function TokensDialog({ open, onClose }: Props) {
   const toast = useToast();
   const confirm = useConfirm();
@@ -23,7 +23,7 @@ export default function TokensDialog({ open, onClose }: Props) {
   const [created, setCreated] = useState<CreatedToken | null>(null);
 
   // 接口示例：部署域名因人而异（workers.dev 子域或自定义域），弹窗里给占位示例
-  const ENDPOINT_EXAMPLE = "POST https://<你的部署域名>/api/trigger";
+  const ENDPOINT_EXAMPLE = "POST https://<你的部署域名>/api/report";
 
   async function load() {
     try {
@@ -82,7 +82,7 @@ export default function TokensDialog({ open, onClose }: Props) {
   async function removeToken(t: ApiToken) {
     const ok = await confirm({
       title: `撤销令牌「${t.name}」？`,
-      description: "使用该令牌的外部触发会立即开始收到 401，撤销后无法恢复。",
+      description: "使用该令牌的脚本回写会立即开始收到 401，撤销后无法恢复。",
       confirmText: "撤销",
       tone: "danger",
     });
@@ -123,10 +123,10 @@ export default function TokensDialog({ open, onClose }: Props) {
         </div>
       ) : bodyView === "form" ? (
         <form onSubmit={e => { e.preventDefault(); void create(); }} noValidate>
-          <Field label="令牌名称" hint="便于辨认用途，如「外部 cron 服务」" error={nameErr}>
+          <Field label="令牌名称" hint="便于辨认用途，如「脚本回写」" error={nameErr}>
             {({ id, describedBy }) => (
               <Input id={id} aria-describedby={describedBy} invalid={!!nameErr}
-                value={name} placeholder="如 外部 cron 服务" autoFocus
+                value={name} placeholder="如 脚本回写" autoFocus
                 onChange={e => setName(e.target.value)} />
             )}
           </Field>
@@ -137,12 +137,12 @@ export default function TokensDialog({ open, onClose }: Props) {
       ) : (
         <div className="space-y-6">
           <section>
-            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-fg-subtle">外部触发接口</h3>
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-fg-subtle">脚本回写接口</h3>
             <div className="rounded-lg border border-border bg-surface px-3 py-2.5">
               <p className="font-mono text-xs break-all text-fg">{ENDPOINT_EXAMPLE}</p>
               <p className="mt-1.5 text-xs text-fg-subtle">
                 请求头携带 <code className="font-mono">Authorization: Bearer &lt;令牌&gt;</code>
-                ，每次执行一轮完整调度（到期任务 + 到期监控探测）。限频 5 次/分钟。
+                ，脚本回写任务在 workflow 结束后回写精确下次运行时间。限频 5 次/分钟。
               </p>
             </div>
           </section>

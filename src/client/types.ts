@@ -15,7 +15,7 @@ export type Channel = {
   url: string;
 };
 
-/** API 令牌（外部触发调度器用），在「账户 → API 令牌」里管理 */
+/** API 令牌（脚本回写用），在「账户 → API 令牌」里管理 */
 export type ApiToken = {
   id: number;
   name: string;

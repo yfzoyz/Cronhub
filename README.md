@@ -9,13 +9,13 @@
 - **失败告警与自动停用**：企业微信 / 飞书 / Telegram / Bark / 通用 JSON 渠道，任务可自选推送路径；连续失败自动停用
 - **多账号管理**：多个 GitHub 账号的 PAT，AES-GCM 加密存储，支持在线验证
 - **心跳监控**：周期性探测公网 HTTP(S) 地址（浏览器 UA 模拟真实访问、期望状态码、关键词断言），离线 / 恢复推送告警并可联动触发任务或访问外部触发 URL；探测调度支持固定/随机间隔与 cron（每周一、每月 1 号等）
-- **外部触发与脚本回写**：API 令牌 + `POST /api/trigger` 驱动调度、`POST /api/report` 回写精确下次运行时间（见 [WRITEBACK.md](WRITEBACK.md)），与进程内调度并存
+- **脚本回写**：API 令牌 + `POST /api/report` 回写精确下次运行时间（见 [WRITEBACK.md](WRITEBACK.md)）；调度进程内自驱，无外部触发接口
 - **公开状态页**：自定义路径免登录展示监控状态、心跳条带与在线率（不可被 iframe 嵌入，见下文）
 - **Web 管理页**：单密码登录（会话 7 天，改密后旧会话失效），页面内改密，仪表盘总览
 
 ## 部署（serv00 / ct8.pl）
 
-服务端代码零改动，只换运行时绑定：D1 → `node:sqlite` 垫片（`node/d1shim.ts`）、ASSETS → 本地文件、Ratelimit → 进程内计数、Cron Trigger → 进程内精确调度（`SCHEDULER_MODE=interval` 默认：每秒查最近到期时间、到点即跑，秒级精度；`cron` 模式则由外部 crontab `POST /api/trigger` 驱动）、Secrets → 环境变量或站点目录 `config.json`（chmod 600）。
+服务端代码零改动，只换运行时绑定：D1 → `node:sqlite` 垫片（`node/d1shim.ts`）、ASSETS → 本地文件、Ratelimit → 进程内计数、Cron Trigger → 进程内精确调度（每秒查最近到期时间、到点即跑，秒级精度）、Secrets → 环境变量或站点目录 `config.json`（chmod 600）。
 
 一键部署（在 ct8/serv00 SSH 终端，脚本自己从本分支拉预构建文件 `dist-node/`，服务器上不用构建）：
 
@@ -117,35 +117,22 @@ on:
 - **暂停时段**：每日 HH:MM-HH:MM 窗口（可跨天、自定义时区）内跳过探测，不产生心跳 / 告警 / 联动。
 - **粒度与保留期**：进程内每秒扫描，探测间隔最小 1 秒；心跳默认保留 30 天（监控页「清理心跳」可调）。手动「立即检测」记录心跳并可恢复 up，但不参与离线判定。
 
-### 外部触发与调度来源
+### 脚本回写
 
-账户菜单 →「API 令牌」创建令牌（明文只展示一次），外部系统调用：
+调度进程内自驱（每秒查最近到期时间、到点即跑，秒级精度，60 秒保底一轮），没有外部触发接口；保活走外部监控每分钟访问 `/api/auth/me`（期望 401）防 Passenger 空闲回收，不用主机 crontab。
 
-```bash
-curl -X POST https://<你的域名>/api/trigger \
-  -H "Authorization: Bearer chb_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-```
-
-每次执行一轮完整调度（到期任务 + 到期监控），返回 `{ triggered, failed, probed, down }`，并刷新调度器心跳。
-
-脚本回写任务在 workflow 结束后用同一令牌回写精确下次运行时间（完整对接见 [WRITEBACK.md](WRITEBACK.md)）：
+账户菜单 →「API 令牌」创建令牌（明文只展示一次）。脚本回写任务在 workflow 结束后用令牌回写精确下次运行时间（完整对接见 [WRITEBACK.md](WRITEBACK.md)）：
 
 ```bash
 curl -X POST https://<你的域名>/api/report \
-  -H "Authorization: Bearer chb_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" \
+  -H "Authorization: Bearer <redacted>" \
   -H "Content-Type: application/json" \
   -d '{"repo":"owner/repo","workflow":"run.yml","next_run_utc":"2026-12-06T04:15:00Z"}'
 ```
 
-只有调度类型为「脚本回写」的任务接受回写；过去的时间钳制到 now+5 分钟，超过 366 天拒绝。调度来源三种形态：
+只有调度类型为「脚本回写」的任务接受回写；过去的时间钳制到 now+5 分钟，超过 366 天拒绝。
 
-| 形态 | 配置 |
-|---|---|
-| 进程内驱动（默认） | `SCHEDULER_MODE=interval`：进程每秒查最近到期时间、到点即跑（秒级精度），60 秒保底一轮；保活走外部监控每分钟访问 `/api/auth/me`（期望 401）防 Passenger 空闲回收，不用主机 crontab |
-| 外部驱动 | `config.json` 设 `SCHEDULER_MODE=cron`，由外部定时任务每分钟调用本接口 |
-| 两者并存 | 任务按 `next_run_at` 乐观锁认领，重复唤醒只空跑 |
-
-限频（配额均为 5 次/60 秒，进程内计数）：登录按 IP 计数（成功也计数，限流在验密之前）；`/api/trigger` 认证前按 IP、认证后全局各一层；`/api/report` 按 IP 独立计数（与 trigger 互不抢配额），同一出口 IP 一分钟内回写超过 5 次会返回 429。令牌明文只在创建时展示一次，库里只存 SHA-256 哈希（列表只显示前缀）；令牌可随时撤销，撤销即 401。
+限频（配额均为 5 次/60 秒，进程内计数）：登录按 IP 计数（成功也计数，限流在验密之前）；`/api/report` 认证前按 IP 计数，同一出口 IP 一分钟内回写超过 5 次会返回 429。令牌明文只在创建时展示一次，库里只存 SHA-256 哈希（列表只显示前缀）；令牌可随时撤销，撤销即 401。
 
 ### 公开状态页
 

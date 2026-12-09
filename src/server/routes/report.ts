@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { requireApiToken } from "./trigger";
+import { requireApiToken } from "./api-token";
 import { decryptText } from "../crypto";
 import { encodeRepo, encodeWorkflowId } from "../github";
 import { drainBody } from "../http";
@@ -12,7 +12,7 @@ const PLATFORM_RE = /^[a-z0-9_-]+$/i;
 
 /** 脚本回写下次运行时间：被触发的 workflow 脚本运行结束后，把自己算出的
  * 精确下次运行时间回写到调度器（调度类型为「脚本回写」的任务专用）。
- * 鉴权复用外部触发的 API 令牌（requireApiToken，含按 IP 限流）。
+ * 鉴权走 API 令牌（requireApiToken，含按 IP 限流）。
  *
  * 请求体（JSON）：
  *   任务定位（三选一）：
@@ -29,7 +29,7 @@ const PLATFORM_RE = /^[a-z0-9_-]+$/i;
  * 仅调度类型为 script 的任务接受回写，其余返回 400，避免与规则调度打架。
  */
 const reportRoutes = new Hono<{ Bindings: Env }>();
-reportRoutes.use("*", requireApiToken("report"));
+reportRoutes.use("*", requireApiToken());
 
 const MIN_LEAD_MS = 5 * 60_000;
 const MAX_LEAD_MS = 366 * 24 * 3600_000;

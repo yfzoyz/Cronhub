@@ -7,7 +7,7 @@
 | D1 | `node:sqlite` 垫片（`node/d1shim.ts`，实现 prepare/bind/all/first/run/batch/exec） |
 | ASSETS 静态资源 | 本地文件 + SPA 回退（`node/assets.ts`） |
 | Ratelimit binding | 进程内滑动窗口（`node/ratelimit.ts`） |
-| Cron Trigger 每分钟 | 进程内精确调度（`SCHEDULER_MODE=interval` 默认：每秒查最近到期时间、到点即跑，秒级精度，60 秒保底一轮），或外部 crontab `POST /api/trigger`（`cron` 模式） |
+| Cron Trigger 每分钟 | 进程内精确调度（每秒查最近到期时间、到点即跑，秒级精度，60 秒保底一轮）；无外部触发接口 |
 | （Node 版新增）备份触发 | `POST/GET /api/backup`（`BACKUP_TOKEN` 令牌，`Authorization: Bearer` 或 `?token=`）执行 `~/backup.sh`，供外部定时任务触发，不用主机 crontab |
 | Secrets（ADMIN_PASSWORD / TOKEN_ENC_KEY） | 环境变量，或同目录 `config.json`（chmod 600） |
 
@@ -97,7 +97,7 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 **备份格式**：每次备份生成单个 `Cronhub-<北京时间>.zip`（北京时间，`TZ=Asia/Shanghai`；文件名和提交时间都是北京时间），zip 根目录只有两个文件：`cronhub.db` 与 `config.json`，不带目录前缀。压缩优先用 `zip -j`，没有则用 `python3 -m zipfile`，都没有就明确失败并记入 `backup_last_error`。每次备份成功后，仓库根目录的 `README.md` 会随 zip 在同一次提交里更新，写明最新备份的文件名、备份时间（北京时间）与文件大小；四行每行末尾两个空格（Markdown 硬换行，GitHub 渲染为四行）；文件大小用 `wc -c` 取 zip 的精确字节数再格式化，不用量磁盘块占用的 `du`。每个分支各写各的 README。**仓库只保留最新 5 个备份**：每次备份成功后，仓库工作树里只留按文件名排序最新的 5 个 zip（定宽命名，文件名排序即时间排序），更旧的 zip 与旧格式散文件（`cronhub.db` / `config.json`）在同一次备份 commit 里删掉，不改 git 历史；填了分支时按分支算，每分支各留 5 个。**升级后自动切换**：已配置备份仓库的旧站升级到新版后，不用重新保存设置，第一次定时/手动/token 备份执行前会自动按新模板重生成 `~/backup.sh`，直接切到 zip 格式（带分支配置的也一样；如果旧站的仓库地址只嵌在旧 `~/backup.sh` 里、settings 与 config 都没有，迁移时会先从旧脚本里提取地址再重生成）。只支持 zip 格式备份，旧格式散文件不再列为可恢复的备份。
 
-**定时备份**：开关 + 每天几点（默认 02:30，时区默认 Asia/Shanghai）。定时是内置的：调度器每秒那轮里检查，到点直接在服务器上跑 `~/backup.sh`（WAL checkpoint 后推私库），**每天只备份一次**。失败时只发一条失败通知（走已有的通知渠道），成功不发。到点时进程如果被回收，下次请求拉起后会立即补跑一次（当天只补一次）。定时备份需要默认的 `interval` 调度模式；`SCHEDULER_MODE=cron` 时 tick 不跑，定时备份不会触发。
+**定时备份**：开关 + 每天几点（默认 02:30，时区默认 Asia/Shanghai）。定时是内置的：调度器每秒那轮里检查，到点直接在服务器上跑 `~/backup.sh`（WAL checkpoint 后推私库），**每天只备份一次**。失败时只发一条失败通知（走已有的通知渠道），成功不发。到点时进程如果被回收，下次请求拉起后会立即补跑一次（当天只补一次）。
 
 **手动备份**：点「立即备份」随时跑，跑完显示结果；**手动备份不占每天一次的名额**。
 
@@ -116,7 +116,8 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
-- 2026-12-10 00:08 `81ae248` — `/api/trigger` 支持 GET/HEAD：外部保活监控（Uptime Kuma ct8-keepalive）用 HEAD 带令牌探测时此前只认 POST、鉴权过了也 404，心跳整排变红；现 GET/HEAD/POST 同等带令牌跑一轮调度返回 200，无令牌仍 401。测试 223/223、类型检查通过、build:node 通过。只推分支，未发版未部署。
+- 2026-12-10 00:15 — 删除外部触发接口 `/api/trigger`（含 `SCHEDULER_MODE=cron` 外部驱动模式）：ct8 进程内每秒自驱调度，外部只需保活 ping 唤醒进程。脚本回写 `/api/report` 与 API 令牌原样保留（令牌校验中间件移至 `api-token.ts`，回写测试新增覆盖带令牌成功/无令牌 401）；API 令牌弹窗接口示例改 `/api/report`。测试 223/223、类型检查通过、build:node 通过。只推分支，未发版未部署。
+- 2026-12-10 00:08 `81ae248` — `/api/trigger` 支持 GET/HEAD（随后按上条整体删除，未发版）：外部保活监控用 HEAD 带令牌探测时此前只认 POST、鉴权过了也 404。
 - 2026-12-09 17:30 `5951a12` — 心跳监控探测调度 cron 也加随机间隔：监控表单 cron 下同样出现「随机间隔 ±N 分钟」，以基准时刻为中心、前后 N 分钟内随机抽取触发探测（服务端与任务共用同一规则，推进防同一基准重复探测）；0 = 不随机，旧监控不变。新建/编辑/启停监控仍立即探测一次，之后按随机窗口推进。测试 221/221、类型检查通过、build:node 通过。随后发 v1.0.8.8 并站内升级部署。
 - 2026-12-09 16:50 `d4ae685` — 定时任务 cron 表达式加随机间隔：任务表单 cron 下新增「随机间隔 ±N 分钟」（0 = 不随机，旧任务不变），以 cron 基准时刻为中心、前后 N 分钟内均匀随机触发（带秒级随机，每次重新抽取），打散固定时刻的 bot 特征；推进按实际触发时刻算下一基准，提前触发不会把同一基准重复抽一次，实际时刻严格递增不漂移。N 达到 cron 周期一半时会跳过部分轮次（每天一次配 ±60、每小时配 ±10 为宜）。监控探测不随机。测试 219/219、类型检查通过、build:node 通过。随后发 v1.0.8.7 并站内升级部署。
 - 2026-12-09 16:31 `6a9190c` — install.sh 一批改动收尾发版：合并安装/卸载为 `install.sh`、默认域名按主机区分并转小写、默认 PHP 站点确认后重建 nodejs、空 nodejs 站点可直接部署；serv00 与 ct8 测试号新号路径（默认 PHP 站点 + binexec 关闭）实测均通过，冒烟 200、`/setup` 可达。站点程序 dist-node 未变，线上站不提示升级。发 v1.0.8.6。

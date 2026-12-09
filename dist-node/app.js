@@ -6402,13 +6402,13 @@ var tokens_default = tokenRoutes;
 // node_modules/hono/dist/helper/factory/index.js
 var createMiddleware = (middleware) => middleware;
 
-// src/server/routes/trigger.ts
-function requireApiToken(scope) {
+// src/server/routes/api-token.ts
+function requireApiToken() {
   return createMiddleware(async (c, next) => {
     const rl = c.env.RATE_LIMITER;
     if (rl) {
       const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
-      const r = await rl.limit({ key: `${scope}:${ip}` });
+      const r = await rl.limit({ key: `report:${ip}` });
       if (!r.success) return c.json({ ok: false, error: "\u8BF7\u6C42\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5" }, 429);
     }
     const m = /^Bearer\s+(\S+)$/.exec(c.req.header("Authorization") ?? "");
@@ -6420,36 +6420,11 @@ function requireApiToken(scope) {
     await next();
   });
 }
-var triggerRoutes = new Hono2();
-triggerRoutes.use("*", requireApiToken("trigger"));
-triggerRoutes.on(["GET", "HEAD", "POST"], "/", async (c) => {
-  const rl = c.env.RATE_LIMITER;
-  if (rl) {
-    const r = await rl.limit({ key: "api_trigger" });
-    if (!r.success) return c.json({ ok: false, error: "\u89E6\u53D1\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5" }, 429);
-  }
-  const now = Date.now();
-  let ctx2;
-  try {
-    ctx2 = c.executionCtx;
-  } catch {
-  }
-  const budget = new SubrequestBudget(WAKE_FETCH_BUDGET);
-  const [jobs, monitors] = await Promise.all([
-    runDueJobs(c.env, now, ctx2, budget),
-    runDueMonitors(c.env, now, ctx2, budget)
-  ]);
-  return c.json({
-    ok: true,
-    data: { triggered: jobs.triggered, failed: jobs.failed, probed: monitors.probed, down: monitors.down }
-  });
-});
-var trigger_default = triggerRoutes;
 
 // src/server/routes/report.ts
 var PLATFORM_RE = /^[a-z0-9_-]+$/i;
 var reportRoutes = new Hono2();
-reportRoutes.use("*", requireApiToken("report"));
+reportRoutes.use("*", requireApiToken());
 var MIN_LEAD_MS = 5 * 6e4;
 var MAX_LEAD_MS = 366 * 24 * 36e5;
 reportRoutes.post("/", async (c) => {
@@ -6743,7 +6718,7 @@ var MIGRATIONS = [
     ]
   },
   {
-    // 外部触发调度器的 API 令牌：管理后台创建，库存 SHA-256 哈希（不可逆），
+    // 脚本回写的 API 令牌：管理后台创建，库存 SHA-256 哈希（不可逆），
     // 明文仅创建响应返回一次。字段语义见 schema.sql api_tokens 表注释。
     id: 5,
     name: "api-tokens",
@@ -6836,7 +6811,6 @@ async function execMigration(env2, m) {
 // src/worker.ts
 var app = new Hono2();
 app.route("/api/auth", auth_default);
-app.route("/api/trigger", trigger_default);
 app.route("/api/report", report_default);
 app.route("/api/status", status_default);
 var protectedApi = new Hono2();
@@ -8568,29 +8542,27 @@ serve(
     })();
   }
 );
-if ((cfg("SCHEDULER_MODE") || "interval") === "interval") {
-  const nextDue = async () => {
-    try {
-      const row = await env.DB.prepare(
-        "SELECT MIN(next_run_at) AS due FROM (SELECT next_run_at FROM jobs WHERE enabled=1 UNION ALL SELECT next_run_at FROM monitors WHERE enabled=1)"
-      ).first();
-      return row?.due ?? 0;
-    } catch {
-      return 0;
-    }
-  };
-  let lastFull = 0;
-  const tick = async () => {
-    const now = Date.now();
-    const due = await nextDue();
-    if (due > 0 && due <= now || now - lastFull >= 6e4) {
-      lastFull = now;
-      await worker_default.scheduled({}, env, ctx).catch((e) => console.error("scheduled error:", e));
-      void runBackupIfDue(store, backupDeps).catch(
-        (e) => console.error("backup due check error:", e)
-      );
-    }
-    setTimeout(tick, 1e3);
-  };
-  tick();
-}
+var nextDue = async () => {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT MIN(next_run_at) AS due FROM (SELECT next_run_at FROM jobs WHERE enabled=1 UNION ALL SELECT next_run_at FROM monitors WHERE enabled=1)"
+    ).first();
+    return row?.due ?? 0;
+  } catch {
+    return 0;
+  }
+};
+var lastFull = 0;
+var tick = async () => {
+  const now = Date.now();
+  const due = await nextDue();
+  if (due > 0 && due <= now || now - lastFull >= 6e4) {
+    lastFull = now;
+    await worker_default.scheduled({}, env, ctx).catch((e) => console.error("scheduled error:", e));
+    void runBackupIfDue(store, backupDeps).catch(
+      (e) => console.error("backup due check error:", e)
+    );
+  }
+  setTimeout(tick, 1e3);
+};
+tick();
