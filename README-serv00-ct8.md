@@ -116,7 +116,7 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
-- 2026-12-09 16:31 — install.sh 一批改动收尾发版：合并安装/卸载为 `install.sh`、默认域名按主机区分并转小写、默认 PHP 站点确认后重建 nodejs、空 nodejs 站点可直接部署；serv00 与 ct8 测试号新号路径（默认 PHP 站点 + binexec 关闭）实测均通过，冒烟 200、`/setup` 可达。站点程序 dist-node 未变，线上站不提示升级。发 v1.0.8.6。
+- 2026-12-09 16:31 `6a9190c` — install.sh 一批改动收尾发版：合并安装/卸载为 `install.sh`、默认域名按主机区分并转小写、默认 PHP 站点确认后重建 nodejs、空 nodejs 站点可直接部署；serv00 与 ct8 测试号新号路径（默认 PHP 站点 + binexec 关闭）实测均通过，冒烟 200、`/setup` 可达。站点程序 dist-node 未变，线上站不提示升级。发 v1.0.8.6。
 - 2026-12-09 15:58 `6ae9065` — serv00 测试号卸载→全新安装实测通过（默认域名正确、冒烟 200、/setup 可达）；install 遇新账号自带默认 PHP 站点先让用户确认、确认后删掉重建为 nodejs，已手动创建的空 nodejs 站点（无 cronhub.db）直接部署、有数据或其他类型仍拒绝；卸载未打包时不再误报备份路径。
 - 2026-12-09 15:51 `a35e98f` — serv00 测试号实测发现合并时漏掉 `REPO`/`BRANCH` 赋值（`set -u` 下直接退出），已补回；默认域名按主机区分：ct8 `$USER.ct8.pl`、serv00 `$USER.serv00.net`；账号名含大写时域名统一转小写。
 - 2026-12-09 15:44 `f67a463` — `oneclick.sh` 与 `uninstall.sh` 合并为 `install.sh`（无参数全新安装，`uninstall` 子命令卸载，选项不变），删除旧两个脚本；全分支清理个人域名/账号事例（测试夹具、注释与文档改通用写法，源码仓库地址为拉取/升级必需保留）。只推分支，未发版未部署。
