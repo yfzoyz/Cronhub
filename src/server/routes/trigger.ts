@@ -36,7 +36,9 @@ triggerRoutes.use("*", requireApiToken("trigger"));
 // 跑一轮完整调度，与 scheduled 处理器同构：到期任务 + 到期监控探测，调度器
 // 心跳随 runDueJobs 开头自动写入（外部驱动时仪表盘判活依然成立）。两函数都
 // 绝不外抛；与平台 cron 并存也安全——任务认领靠乐观锁，重复唤醒只会空跑。
-triggerRoutes.post("/", async (c) => {
+// GET/HEAD 与 POST 同等对待：外部保活监控（如 Uptime Kuma）常用 HEAD 探测，
+// 只认 POST 时带对令牌也会 404。鉴权走 Bearer 头（非 cookie），无 CSRF 面。
+triggerRoutes.on(["GET", "HEAD", "POST"], "/", async (c) => {
   // 第二层限流：令牌校验通过后的全局配额，保护调度本体不被高频触发
   // （认证前还有一层按 IP 的洪水防护，见 requireApiToken）。
   const rl = c.env.RATE_LIMITER;

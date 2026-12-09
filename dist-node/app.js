@@ -6422,7 +6422,7 @@ function requireApiToken(scope) {
 }
 var triggerRoutes = new Hono2();
 triggerRoutes.use("*", requireApiToken("trigger"));
-triggerRoutes.post("/", async (c) => {
+triggerRoutes.on(["GET", "HEAD", "POST"], "/", async (c) => {
   const rl = c.env.RATE_LIMITER;
   if (rl) {
     const r = await rl.limit({ key: "api_trigger" });
