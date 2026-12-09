@@ -17,6 +17,8 @@ type Props = {
   onError: (msg: string | null) => void;
   /** 允许的调度类型；缺省全部三种（任务表单用）。监控只开放 interval + cron。 */
   types?: Array<Schedule["type"]>;
+  /** cron 随机间隔输入（任务表单开；监控探测不随机，保持固定时刻） */
+  cronJitter?: boolean;
 };
 
 const TABS: { type: Schedule["type"]; label: string }[] = [
@@ -33,7 +35,7 @@ function Divider() {
   return <div aria-hidden className="w-px shrink-0 bg-border" />;
 }
 
-export default function ScheduleEditor({ value, onChange, timezone, onTimezoneChange, onError, types }: Props) {
+export default function ScheduleEditor({ value, onChange, timezone, onTimezoneChange, onError, types, cronJitter }: Props) {
   const [preview, setPreview] = useState<{ ms: number; text: string }[]>([]);
   const [err, setErr] = useState("");
   // 预览请求序号守卫（见 utils/previewSeq）：防抖计时器只能取消未发出的
@@ -115,9 +117,10 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
           </span>
         </div>
       ) : value.type === "cron" ? (
-        // 连体输入组：左右均分——cron 表达式 | 「时区」标注 + 下拉。与间隔模式
-        // 的连体样式同构（一根边框、发丝分隔线、focus-within 整体强调）。
-        // 「时区」为纯视觉标注（aria-hidden），读屏走下拉自身的 aria-label。
+        <div className="space-y-2">
+        {/* 连体输入组：左右均分——cron 表达式 | 「时区」标注 + 下拉。与间隔模式
+            的连体样式同构（一根边框、发丝分隔线、focus-within 整体强调）。
+            「时区」为纯视觉标注（aria-hidden），读屏走下拉自身的 aria-label。 */}
         <div className={cx(
           "relative flex items-stretch rounded-lg border border-border bg-panel",
           "transition-colors duration-fast ease-smooth",
@@ -139,6 +142,29 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
             <TimezoneSelect label="生效时区" value={timezone || "UTC"}
               options={timezoneOptions(timezone)} onChange={onTimezoneChange} />
           </div>
+        </div>
+        {cronJitter && (
+          // 随机间隔：以 cron 基准时刻为中心，前后 N 分钟内随机触发，
+          // 每次重新抽取。0 = 不随机。N 达到 cron 周期一半时会跳过部分
+          // 轮次，由用户按任务周期自选（每天一次配 ±60、每小时配 ±10）。
+          <div className={cx(
+            "flex items-stretch overflow-hidden rounded-lg border border-border bg-panel",
+            "transition-colors duration-fast ease-smooth",
+            "focus-within:border-fg/60 focus-within:ring-2 focus-within:ring-fg/12",
+          )}>
+            <span aria-hidden className="shrink-0 self-center whitespace-nowrap pl-3 pr-1 text-xs text-fg-subtle">
+              随机间隔 ±
+            </span>
+            <div className="min-w-0 flex-1">
+              <NumInput bare min={0} max={1440} aria-label="随机间隔（分钟，前后）" className={cx("text-center", noSpin)}
+                value={value.jitter_minutes ?? 0}
+                onChange={jitter_minutes => onChange({ ...value, jitter_minutes })} />
+            </div>
+            <span aria-hidden className="shrink-0 self-center whitespace-nowrap px-3 text-xs text-fg-subtle">
+              分钟（0 = 不随机）
+            </span>
+          </div>
+        )}
         </div>
       ) : (
         // 连体输入组：外层只画一圈边框和一份 focus-within 强调，内部是裸控件 +
@@ -210,7 +236,9 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
         ) : (
           <div className="text-fg-muted">
             <p className="mb-1.5">
-              {value.type === "cron" ? `未来触发时间（${effTz}）` : "未来触发时间"}
+              {value.type === "cron"
+                ? `未来触发时间（${effTz}）${value.jitter_minutes ? `，基准时刻前后 ${value.jitter_minutes} 分钟内随机，每次重新抽取` : ""}`
+                : "未来触发时间"}
             </p>
             <ul className="space-y-1">
               {preview.map(p => (

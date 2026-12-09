@@ -95,7 +95,10 @@ export function parseSchedule(json: string): Schedule {
 /** 调度规则的紧凑描述（不含时区标注，仪表盘窄列用）：类型词统一前置 */
 export function describeRule(s: Schedule): string {
   if (s.type === "script") return "脚本回写";
-  if (s.type === "cron") return s.expr ? `cron ${s.expr}` : "cron";
+  if (s.type === "cron") {
+    const base = s.expr ? `cron ${s.expr}` : "cron";
+    return s.jitter_minutes ? `${base} ±${s.jitter_minutes} 分钟随机` : base;
+  }
   const u = UNIT_NAME[s.unit ?? "m"];
   if (s.mode === "random") return `随机 每 ${s.min}~${s.max} ${u}`;
   return `固定 每 ${s.value} ${u}`;

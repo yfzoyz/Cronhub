@@ -136,7 +136,7 @@ export async function runDueJobs(
       // 基于原计划时间累加，避免累积漂移；若算出的时间仍在过去（停机/漏跑积压），
       // 从 now 重算快进：本轮立即补发这一次，之后恢复正常节奏，而不是每分钟
       // 一轮逐个补发积压的每一次（补偿式连发）。
-      let newNext = computeNextRun(v.rule, job.next_run_at, Math.random, job.timezone ?? undefined);
+      let newNext = computeNextRun(v.rule, job.next_run_at, Math.random, job.timezone ?? undefined, { fromActual: true });
       if (newNext <= now) newNext = computeNextRun(v.rule, now, Math.random, job.timezone ?? undefined);
       // 预算预占须在乐观锁认领之前：耗尽时直接返回，任务保持到期状态留到
       // 下一分钟，不推进 next_run_at、不计失败（认领后才发现没预算会丢跑）

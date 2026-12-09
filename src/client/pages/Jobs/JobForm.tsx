@@ -318,7 +318,7 @@ export default function JobForm({
         </Group>
 
         <Group title="调度规则">
-          <ScheduleEditor value={form.schedule} timezone={form.timezone}
+          <ScheduleEditor value={form.schedule} timezone={form.timezone} cronJitter
             onTimezoneChange={tz => set({ timezone: tz })}
             onError={setSchedErr}
             onChange={schedule => set({ schedule })} />

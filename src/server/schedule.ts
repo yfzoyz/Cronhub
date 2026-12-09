@@ -2,7 +2,10 @@ import { nextCronTime, parseCron } from "./cron";
 
 export type Unit = "m" | "h" | "d" | "s";
 export type ScheduleRule =
-  | { type: "cron"; expr: string }
+  // jitter_minutes：以 cron 基准时刻为中心，前后 N 分钟内随机触发
+  // （实际时刻 = 基准 ± N 分钟内均匀抽取，带秒级随机；缺省/0 = 不随机，
+  // 旧规则不变）。N 应小于 cron 周期的一半，否则会跳过部分轮次。
+  | { type: "cron"; expr: string; jitter_minutes?: number }
   | { type: "interval"; mode: "fixed"; value: number; unit: Unit }
   | { type: "interval"; mode: "random"; min: number; max: number; unit: Unit }
   // 脚本回写：下次运行时间由被触发的 workflow 脚本经 POST /api/report 回写
@@ -47,7 +50,13 @@ export function validateSchedule(input: unknown): { ok: true; rule: ScheduleRule
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
-    return { ok: true, rule: { type: "cron", expr: r.expr.trim() } };
+    const jitter = r.jitter_minutes === undefined ? 0 : Number(r.jitter_minutes);
+    if (!Number.isInteger(jitter) || jitter < 0 || jitter > 1440)
+      return { ok: false, error: "随机间隔必须是 0-1440 的整数（分钟）" };
+    // 0 不入库：旧规则 JSON 保持原样，describe/比对不被无意义字段污染
+    return { ok: true, rule: jitter > 0
+      ? { type: "cron", expr: r.expr.trim(), jitter_minutes: jitter }
+      : { type: "cron", expr: r.expr.trim() } };
   }
   if (r.type === "interval") {
     const unit = r.unit as Unit;
@@ -77,9 +86,38 @@ export function validateSchedule(input: unknown): { ok: true; rule: ScheduleRule
   return { ok: false, error: "调度类型必须是 cron / interval / script" };
 }
 
-export function computeNextRun(rule: ScheduleRule, plannedAt: number, rand: () => number = Math.random, tz?: string): number {
+/**
+ * 算下次实际触发时刻。plannedAt 的两种口径（仅 cron ±随机时有区别）：
+ * - 缺省（新建/编辑/启用/停机快进/预览首个）：plannedAt 是「现在」，
+ *   取窗口尚未结束的最近基准（基准+N > 现在），在窗口剩余部分抽取，
+ *   结果恒在未来；
+ * - fromActual（调度器推进）：plannedAt 是本次实际触发时刻（基准±N 内），
+ *   下一基准必须 > plannedAt+N，否则会把同一基准再抽一次重复触发
+ *   （提前触发时 plannedAt 在基准之前，直接 nextCronTime 会算回同一基准）。
+ *   由此实际时刻严格递增、不重复、不漂移；N ≥ 周期一半时会跳过轮次。
+ */
+export function computeNextRun(
+  rule: ScheduleRule, plannedAt: number, rand: () => number = Math.random, tz?: string,
+  opts?: { fromActual?: boolean },
+): number {
   if (rule.type === "script") return plannedAt + rule.fallback_hours * 3_600_000;
-  if (rule.type === "cron") return nextCronTime(rule.expr, plannedAt, tz);
+  if (rule.type === "cron") {
+    const jitterMs = (rule.jitter_minutes ?? 0) * 60_000;
+    if (jitterMs <= 0) return nextCronTime(rule.expr, plannedAt, tz);
+    if (opts?.fromActual) {
+      const base = nextCronTime(rule.expr, plannedAt + jitterMs, tz);
+      return base - jitterMs + Math.floor(rand() * 2 * jitterMs);
+    }
+    // 窗口未结束的最近基准；抽取下限截到现在之后（至少晚 1 秒），
+    // 窗口只剩不到 1 秒时顺延到下一基准整窗抽取。
+    let base = nextCronTime(rule.expr, plannedAt - jitterMs, tz);
+    let low = Math.max(-jitterMs, plannedAt - base + 1_000);
+    if (low >= jitterMs) {
+      base = nextCronTime(rule.expr, base, tz);
+      low = -jitterMs;
+    }
+    return base + low + Math.floor(rand() * (jitterMs - low));
+  }
   const ms = UNIT_MS[rule.unit];
   if (rule.mode === "fixed") return plannedAt + rule.value * ms;
   return plannedAt + (rule.min + rand() * (rule.max - rule.min)) * ms;
@@ -89,7 +127,8 @@ const UNIT_NAME: Record<Unit, string> = { m: "分钟", h: "小时", d: "天", s:
 
 export function describeSchedule(rule: ScheduleRule): string {
   if (rule.type === "script") return "脚本回写";
-  if (rule.type === "cron") return `cron ${rule.expr}`;
+  if (rule.type === "cron")
+    return rule.jitter_minutes ? `cron ${rule.expr} ±${rule.jitter_minutes} 分钟随机` : `cron ${rule.expr}`;
   if (rule.mode === "fixed") return `每 ${rule.value} ${UNIT_NAME[rule.unit]}`;
   return `每 ${rule.min}~${rule.max} ${UNIT_NAME[rule.unit]}（随机）`;
 }
@@ -98,7 +137,8 @@ export function previewRuns(rule: ScheduleRule, count = 5, tz?: string): number[
   const out: number[] = [];
   let t = Date.now();
   for (let i = 0; i < count; i++) {
-    t = computeNextRun(rule, t, Math.random, tz);
+    // 首个按「现在」口径，之后按实际触发时刻推进（与调度器一致）
+    t = computeNextRun(rule, t, Math.random, tz, i > 0 ? { fromActual: true } : undefined);
     out.push(t);
   }
   return out;

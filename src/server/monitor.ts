@@ -453,7 +453,7 @@ export function nextProbeAt(
   }
   const v = validateSchedule(parsed);
   if (!v.ok || v.rule.type === "script") return { kind: "invalid" };
-  let next = computeNextRun(v.rule, monitor.next_run_at, Math.random, monitor.timezone ?? undefined);
+  let next = computeNextRun(v.rule, monitor.next_run_at, Math.random, monitor.timezone ?? undefined, { fromActual: true });
   if (next <= now) next = computeNextRun(v.rule, now, Math.random, monitor.timezone ?? undefined);
   return { kind: "ok", nextRunAt: next };
 }

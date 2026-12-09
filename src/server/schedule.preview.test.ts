@@ -5,7 +5,7 @@
 // 预览请求竞态（旧响应后到覆盖新预览），见 utils/previewSeq 的守卫。
 import { describe, expect, it } from "vitest";
 import miscRoutes from "./routes/misc";
-import { previewRuns } from "./schedule";
+import { computeNextRun, previewRuns, validateSchedule } from "./schedule";
 import { freshDb, makeEnv } from "./test-db";
 
 describe("previewRuns", () => {
@@ -35,6 +35,38 @@ describe("previewRuns", () => {
       expect(d.getUTCHours()).toBe(3);
       expect(d.getUTCMinutes()).toBe(30);
       if (i > 0) expect(times[i]).toBeGreaterThan(times[i - 1]);
+    }
+  });
+
+  it("cron 随机间隔：基准时刻前后 N 分钟内随机，不重复、不漂移", () => {
+    const rule = { type: "cron", expr: "30 3 * * *", jitter_minutes: 30 } as const;
+    const before = Date.UTC(2026, 0, 1, 0, 0, 0);
+    // 窗口外抽取：rand=0 → 基准-30 分，rand=0.5 → 基准本身，rand→1 → 基准+30 分内
+    expect(computeNextRun(rule, before, () => 0)).toBe(Date.UTC(2026, 0, 1, 3, 0, 0));
+    expect(computeNextRun(rule, before, () => 0.5)).toBe(Date.UTC(2026, 0, 1, 3, 30, 0));
+    expect(computeNextRun(rule, before, () => 0.999999)).toBeLessThan(Date.UTC(2026, 0, 1, 4, 0, 0));
+    // 已在窗口内（03:20，窗口 03:00~04:00）：抽取截到现在之后，不落过去
+    const inWindow = computeNextRun(rule, Date.UTC(2026, 0, 1, 3, 20, 0), () => 0);
+    expect(inWindow).toBeGreaterThan(Date.UTC(2026, 0, 1, 3, 20, 0));
+    expect(inWindow).toBeLessThanOrEqual(Date.UTC(2026, 0, 1, 4, 0, 0));
+    // 推进口径：本次提前到 03:00 触发，下一轮必须是次日窗口，不能把
+    // 当天 03:30 基准再抽一次重复触发
+    expect(computeNextRun(rule, Date.UTC(2026, 0, 1, 3, 0, 0), () => 0, undefined, { fromActual: true }))
+      .toBe(Date.UTC(2026, 0, 2, 3, 0, 0));
+    expect(computeNextRun(rule, Date.UTC(2026, 0, 1, 3, 59, 0), () => 0.5, undefined, { fromActual: true }))
+      .toBe(Date.UTC(2026, 0, 2, 3, 30, 0));
+    // 无 jitter 的旧规则行为不变
+    expect(computeNextRun({ type: "cron", expr: "30 3 * * *" }, before, () => 0.5))
+      .toBe(Date.UTC(2026, 0, 1, 3, 30, 0));
+  });
+
+  it("cron 随机间隔校验：0 不入库，非法值拒绝", () => {
+    expect(validateSchedule({ type: "cron", expr: "30 3 * * *", jitter_minutes: 0 }))
+      .toEqual({ ok: true, rule: { type: "cron", expr: "30 3 * * *" } });
+    expect(validateSchedule({ type: "cron", expr: "30 3 * * *", jitter_minutes: 30 }))
+      .toEqual({ ok: true, rule: { type: "cron", expr: "30 3 * * *", jitter_minutes: 30 } });
+    for (const bad of [-1, 1.5, 1441, "x"]) {
+      expect(validateSchedule({ type: "cron", expr: "30 3 * * *", jitter_minutes: bad }).ok).toBe(false);
     }
   });
 

@@ -4374,7 +4374,10 @@ function validateSchedule(input) {
     } catch (e) {
       return { ok: false, error: e.message };
     }
-    return { ok: true, rule: { type: "cron", expr: r.expr.trim() } };
+    const jitter = r.jitter_minutes === void 0 ? 0 : Number(r.jitter_minutes);
+    if (!Number.isInteger(jitter) || jitter < 0 || jitter > 1440)
+      return { ok: false, error: "\u968F\u673A\u95F4\u9694\u5FC5\u987B\u662F 0-1440 \u7684\u6574\u6570\uFF08\u5206\u949F\uFF09" };
+    return { ok: true, rule: jitter > 0 ? { type: "cron", expr: r.expr.trim(), jitter_minutes: jitter } : { type: "cron", expr: r.expr.trim() } };
   }
   if (r.type === "interval") {
     const unit = r.unit;
@@ -4401,9 +4404,23 @@ function validateSchedule(input) {
   }
   return { ok: false, error: "\u8C03\u5EA6\u7C7B\u578B\u5FC5\u987B\u662F cron / interval / script" };
 }
-function computeNextRun(rule, plannedAt, rand = Math.random, tz) {
+function computeNextRun(rule, plannedAt, rand = Math.random, tz, opts) {
   if (rule.type === "script") return plannedAt + rule.fallback_hours * 36e5;
-  if (rule.type === "cron") return nextCronTime(rule.expr, plannedAt, tz);
+  if (rule.type === "cron") {
+    const jitterMs = (rule.jitter_minutes ?? 0) * 6e4;
+    if (jitterMs <= 0) return nextCronTime(rule.expr, plannedAt, tz);
+    if (opts?.fromActual) {
+      const base2 = nextCronTime(rule.expr, plannedAt + jitterMs, tz);
+      return base2 - jitterMs + Math.floor(rand() * 2 * jitterMs);
+    }
+    let base = nextCronTime(rule.expr, plannedAt - jitterMs, tz);
+    let low = Math.max(-jitterMs, plannedAt - base + 1e3);
+    if (low >= jitterMs) {
+      base = nextCronTime(rule.expr, base, tz);
+      low = -jitterMs;
+    }
+    return base + low + Math.floor(rand() * (jitterMs - low));
+  }
   const ms = UNIT_MS[rule.unit];
   if (rule.mode === "fixed") return plannedAt + rule.value * ms;
   return plannedAt + (rule.min + rand() * (rule.max - rule.min)) * ms;
@@ -4411,7 +4428,8 @@ function computeNextRun(rule, plannedAt, rand = Math.random, tz) {
 var UNIT_NAME = { m: "\u5206\u949F", h: "\u5C0F\u65F6", d: "\u5929", s: "\u79D2" };
 function describeSchedule(rule) {
   if (rule.type === "script") return "\u811A\u672C\u56DE\u5199";
-  if (rule.type === "cron") return `cron ${rule.expr}`;
+  if (rule.type === "cron")
+    return rule.jitter_minutes ? `cron ${rule.expr} \xB1${rule.jitter_minutes} \u5206\u949F\u968F\u673A` : `cron ${rule.expr}`;
   if (rule.mode === "fixed") return `\u6BCF ${rule.value} ${UNIT_NAME[rule.unit]}`;
   return `\u6BCF ${rule.min}~${rule.max} ${UNIT_NAME[rule.unit]}\uFF08\u968F\u673A\uFF09`;
 }
@@ -4419,7 +4437,7 @@ function previewRuns(rule, count = 5, tz) {
   const out = [];
   let t = Date.now();
   for (let i = 0; i < count; i++) {
-    t = computeNextRun(rule, t, Math.random, tz);
+    t = computeNextRun(rule, t, Math.random, tz, i > 0 ? { fromActual: true } : void 0);
     out.push(t);
   }
   return out;
@@ -4905,7 +4923,7 @@ async function runDueJobs(env2, now = Date.now(), ctx2, budget) {
         ).bind(now + 30 * 6e4, now, job.id, job.next_run_at).run();
         return;
       }
-      let newNext = computeNextRun(v.rule, job.next_run_at, Math.random, job.timezone ?? void 0);
+      let newNext = computeNextRun(v.rule, job.next_run_at, Math.random, job.timezone ?? void 0, { fromActual: true });
       if (newNext <= now) newNext = computeNextRun(v.rule, now, Math.random, job.timezone ?? void 0);
       if (budget && !budget.tryAcquire()) return;
       const claim = await env2.DB.prepare(
@@ -5530,7 +5548,7 @@ function nextProbeAt(monitor, now) {
   }
   const v = validateSchedule(parsed);
   if (!v.ok || v.rule.type === "script") return { kind: "invalid" };
-  let next = computeNextRun(v.rule, monitor.next_run_at, Math.random, monitor.timezone ?? void 0);
+  let next = computeNextRun(v.rule, monitor.next_run_at, Math.random, monitor.timezone ?? void 0, { fromActual: true });
   if (next <= now) next = computeNextRun(v.rule, now, Math.random, monitor.timezone ?? void 0);
   return { kind: "ok", nextRunAt: next };
 }
