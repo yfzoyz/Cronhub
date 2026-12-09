@@ -17,7 +17,7 @@ type Props = {
   onError: (msg: string | null) => void;
   /** 允许的调度类型；缺省全部三种（任务表单用）。监控只开放 interval + cron。 */
   types?: Array<Schedule["type"]>;
-  /** cron 随机间隔输入（任务表单开；监控探测不随机，保持固定时刻） */
+  /** cron 随机间隔输入（任务与监控表单都开） */
   cronJitter?: boolean;
 };
 

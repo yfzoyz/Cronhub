@@ -69,6 +69,13 @@ describe("validateMonitorBody 调度校验", () => {
     if (r.ok) expect(r.data.schedule_json).toBe(cron);
   });
 
+  it("接受 cron 随机间隔并原样存入", () => {
+    const jitterCron = JSON.stringify({ type: "cron", expr: "30 3 * * *", jitter_minutes: 30 });
+    const r = validateMonitorBody({ ...base, schedule_json: jitterCron });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.data.schedule_json).toBe(jitterCron);
+  });
+
   it("拒绝非法 cron 与非法 JSON", () => {
     expect(validateMonitorBody({ ...base, schedule_json: JSON.stringify({ type: "cron", expr: "99 99 * * *" }) }).ok).toBe(false);
     expect(validateMonitorBody({ ...base, schedule_json: "{not json" }).ok).toBe(false);
@@ -230,6 +237,20 @@ describe("runDueMonitors 按 schedule_json 调度", () => {
 });
 
 describe("nextProbeAt 积压快进", () => {
+  it("cron 随机间隔：提前探测后下一轮进次日窗口，不重复同一基准", () => {
+    // 基准每天 03:30 UTC ±30 分；本次在窗口最早 03:00 已探测，
+    // 下一轮必须落在次日 03:00~04:00 窗口内，而不是当天再抽一次
+    const r = nextProbeAt(
+      { schedule_json: JSON.stringify({ type: "cron", expr: "30 3 * * *", jitter_minutes: 30 }), next_run_at: MON, timezone: null },
+      MON,
+    );
+    expect(r.kind).toBe("ok");
+    if (r.kind === "ok") {
+      expect(r.nextRunAt).toBeGreaterThanOrEqual(MON + 24 * 3600_000);
+      expect(r.nextRunAt).toBeLessThan(MON + 25 * 3600_000);
+    }
+  });
+
   it("算出的时间仍在过去时从 now 重算", () => {
     const r = nextProbeAt(
       { schedule_json: JSON.stringify({ type: "interval", mode: "fixed", value: 5, unit: "m" }), next_run_at: MON - 60 * 60_000, timezone: null },

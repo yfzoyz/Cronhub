@@ -234,9 +234,9 @@ export default function MonitorForm({
               )}
             </Field>
           </div>
-          <Field label="探测调度" hint="固定/随机间隔或 cron 表达式；cron 按下方时区算墙上时间">
+          <Field label="探测调度" hint="固定/随机间隔或 cron 表达式（可配前后随机）；cron 按下方时区算墙上时间">
             {() => (
-              <ScheduleEditor value={form.schedule} timezone={form.timezone}
+              <ScheduleEditor value={form.schedule} timezone={form.timezone} cronJitter
                 onTimezoneChange={tz => set({ timezone: tz })}
                 onError={setSchedErr} types={["interval", "cron"]}
                 onChange={schedule => set({ schedule })} />
