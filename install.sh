@@ -86,14 +86,20 @@ install_main() {
   echo "NODE=$NODE ($($NODE --version))"
 
   # --- 2. 建 nodejs 站点（全新安装；新账号自带的默认 PHP 站点自动删掉重建，
-  # 其他已存在站点拒绝覆盖、不升级） ---
+  # 其他已存在站点拒绝覆盖、不升级；删默认 PHP 站点前先让用户确认） ---
   _site_type() {
     devil www list 2>/dev/null | awk -v d="$DOMAIN" '$1 == d { print $2; exit }'
   }
   SITE_TYPE=$(_site_type)
   if [ -n "$SITE_TYPE" ]; then
     if [ "$SITE_TYPE" = "php" ]; then
-      echo "检测到默认 PHP 站点 $DOMAIN，删除后重建为 nodejs 站点 ..."
+      echo "检测到默认 PHP 站点 $DOMAIN。继续安装需先删除它，再重建为 nodejs 站点。"
+      printf "确认删除默认 PHP 站点 %s？[y/N] " "$DOMAIN"
+      read -r answer || answer=""
+      case "$answer" in
+        y|Y|yes|YES) ;;
+        *) echo "已取消（未删除默认 PHP 站点）"; exit 1 ;;
+      esac
       devil www del "$DOMAIN" || { echo "错误: 删除默认 PHP 站点失败"; exit 1; }
     else
       echo "错误: 站点 $DOMAIN 已存在（类型 $SITE_TYPE），全新安装拒绝覆盖。"
