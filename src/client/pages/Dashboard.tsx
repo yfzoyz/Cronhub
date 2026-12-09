@@ -67,6 +67,8 @@ export default function Dashboard() {
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [statsError, setStatsError] = useState(false);
+  // 保活提示只在 Node 版显示：CF 版没有 /api/version（404），也不需要外部保活
+  const [isNode, setIsNode] = useState(false);
   const [runsError, setRunsError] = useState(false);
   const [jobsError, setJobsError] = useState(false);
   const alive = useAlive();
@@ -89,6 +91,12 @@ export default function Dashboard() {
   }
 
   useEffect(load, []);
+
+  useEffect(() => {
+    fetch("/api/version", { signal: AbortSignal.timeout(5_000) })
+      .then(res => { if (alive.current && res.ok) setIsNode(true); })
+      .catch(() => { /* CF 版或网络异常：不显示保活提示 */ });
+  }, []);
 
   // 自动刷新：统计/最近运行/即将运行每 30 秒重拉，页面不可见时暂停
   useAutoRefresh(load, 30_000);
@@ -168,6 +176,11 @@ export default function Dashboard() {
             {hb === null
               ? "调度器尚未运行过"
               : `调度器 ${relativeTime(Math.min(hb, Date.now()))}活动${stale ? "，定时触发可能已停止" : ""}`}
+            {isNode && (
+              <span className="text-fg-subtle">
+                · 保活：外部监控每分钟访问 <code className="font-mono">/api/auth/me</code>（期望 401，不带令牌）
+              </span>
+            )}
           </p>
         );
       })()}
