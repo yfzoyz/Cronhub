@@ -10,6 +10,8 @@ import { cx } from "../../ui/styles";
 import { useAlive } from "../../utils/useAlive";
 import { useAutoRefresh } from "../../utils/useAutoRefresh";
 import { useDragSort } from "../../utils/useDragSort";
+import { byOrder } from "../../utils/dragSort";
+import { parseChannelIds } from "../../utils/channelIds";
 import { loadView, saveView, type ViewMode } from "../../utils/view";
 import MonitorCard from "./MonitorCard";
 import MonitorDetail from "./MonitorDetail";
@@ -85,11 +87,7 @@ export default function Monitors() {
   }
 
   function edit(m: Monitor) {
-    let channelIds: number[] | null = null;
-    try {
-      const parsed = JSON.parse(m.notify_channel_ids ?? "null") as unknown;
-      channelIds = Array.isArray(parsed) ? parsed.filter((x): x is number => typeof x === "number") : null;
-    } catch { /* 损坏按全部渠道处理 */ }
+    const channelIds = parseChannelIds(m.notify_channel_ids);
     open({
       id: m.id, name: m.name, url: m.url, method: m.method,
       expected_status: m.expected_status, keyword: m.keyword ?? "",
@@ -204,8 +202,6 @@ export default function Monitors() {
 
   // list 为 null（首屏加载中）时 filtered 是空数组，加载骨架屏由 list === null 分支负责
   // 启用在前、停用沉底，组内按手动拖动顺序 sort_order；派生排序让启停开关一点就即时沉底/上浮
-  const byOrder = (a: Monitor, b: Monitor) =>
-    b.enabled - a.enabled || (a.sort_order ?? 0) - (b.sort_order ?? 0) || b.id - a.id;
   const filtered = (list ?? []).filter(m => matchesFilter(m, filter)).sort(byOrder);
   const { dragId, dragProps } = useDragSort({
     list, setList, filtered, saveUrl: "/api/monitors/reorder",

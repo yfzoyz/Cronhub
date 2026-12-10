@@ -33,10 +33,8 @@ export function validateName(v: string, label: string): string | null {
   return !t || t.length > 100 ? `${label}必填（≤100 字）` : null;
 }
 
-/** 监控探测 URL：必填、≤2048 字符、http/https。 */
-export function validateMonitorUrl(v: string): string | null {
-  const t = v.trim();
-  if (!t || t.length > 2048) return "URL 必填（≤2048 字符）";
+/** URL 的 http/https 与格式校验（长度/必填由各入口先判，文案不同）。 */
+function validateHttpUrl(t: string): string | null {
   try {
     const u = new URL(t);
     if (u.protocol !== "http:" && u.protocol !== "https:") return "URL 必须是 http/https 地址";
@@ -46,18 +44,19 @@ export function validateMonitorUrl(v: string): string | null {
   }
 }
 
+/** 监控探测 URL：必填、≤2048 字符、http/https。 */
+export function validateMonitorUrl(v: string): string | null {
+  const t = v.trim();
+  if (!t || t.length > 2048) return "URL 必填（≤2048 字符）";
+  return validateHttpUrl(t);
+}
+
 /** 联动触发 URL：可选，≤2048 字符，http/https（公网校验在服务端）。 */
 export function validateTriggerUrl(v: string): string | null {
   const t = v.trim();
   if (!t) return null;
   if (t.length > 2048) return "URL 过长（≤2048 字符）";
-  try {
-    const u = new URL(t);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return "URL 必须是 http/https 地址";
-    return null;
-  } catch {
-    return "URL 格式无效";
-  }
+  return validateHttpUrl(t);
 }
 
 /** 关键词：可选，≤200 字符。 */

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { errText, put } from "../api";
 import type { DragProps } from "../types";
-import { computeReorderIds } from "./dragSort";
+import { byOrder, computeReorderIds } from "./dragSort";
 
 type DragItem = { id: number; enabled: number; sort_order: number };
 
@@ -44,8 +44,6 @@ export function useDragSort<T extends DragItem>(opts: {
       if (!drag || drag.overId === null) return;
       const { list, setList, filtered, saveUrl, onError } = stateRef.current;
       if (!list) return;
-      const byOrder = (a: T, b: T) =>
-        b.enabled - a.enabled || (a.sort_order ?? 0) - (b.sort_order ?? 0) || b.id - a.id;
       const fullIds = computeReorderIds(
         [...list].sort(byOrder).map((x) => x.id),
         filtered.map((x) => x.id),

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useRef, useState, type ReactNod
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 
-export type ConfirmOptions = {
+type ConfirmOptions = {
   title: string;
   description?: string;
   confirmText?: string;

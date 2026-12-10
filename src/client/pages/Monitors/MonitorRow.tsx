@@ -1,5 +1,4 @@
-import { Badge, Switch, iconActionDanger, iconActionInfo, iconActionSuccess } from "../../ui";
-import { Activity, GripVertical, LoaderCircle, Pencil, Play, Trash2 } from "../../ui/icons";
+import { Badge, DragHandle, RowActions, Switch } from "../../ui";
 import { cx } from "../../ui/styles";
 import type { DragProps, Heartbeat, Monitor } from "../../types";
 import { relativeTime } from "../../utils/time";
@@ -34,11 +33,7 @@ export default function MonitorRow({ monitor: m, beats, probing, onToggle, onPro
       )}>
       <td className="py-2.5 pl-2 pr-3">
         <div className="flex items-start gap-1">
-          <span title="拖动排序" aria-label={`拖动「${m.name}」排序`}
-            onPointerDown={drag.onHandlePointerDown}
-            className="mt-0.5 shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
-            <GripVertical className="size-4" aria-hidden />
-          </span>
+          <DragHandle name={m.name} drag={drag} className="mt-0.5 shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing" />
           <div className="min-w-0">
         <div className="max-w-48 truncate font-medium text-fg">{m.name}</div>
         {safeUrl ? (
@@ -81,23 +76,8 @@ export default function MonitorRow({ monitor: m, beats, probing, onToggle, onPro
       </td>
       <td className="py-2.5 pr-3 pl-3">
         {/* 详情/检测/编辑语义配色：蓝/绿/红，与卡片视图一致 */}
-        <div className="flex items-center justify-center gap-1">
-          <button type="button" className={iconActionInfo} aria-label="查看详情" title="查看详情" onClick={onDetail}>
-            <Activity className="size-4" aria-hidden />
-          </button>
-          <button type="button" className={iconActionSuccess} aria-label="立即检测" title="立即检测"
-            disabled={probing} onClick={onProbe}>
-            {probing
-              ? <LoaderCircle className="size-4 animate-spin" aria-hidden />
-              : <Play className="size-4" aria-hidden />}
-          </button>
-          <button type="button" className={iconActionInfo} aria-label="编辑" title="编辑" onClick={onEdit}>
-            <Pencil className="size-4" aria-hidden />
-          </button>
-          <button type="button" className={iconActionDanger} aria-label="删除" title="删除" onClick={onRemove}>
-            <Trash2 className="size-4" aria-hidden />
-          </button>
-        </div>
+        <RowActions className="flex items-center justify-center gap-1" triggerLabel="立即检测" triggering={probing}
+          onTrigger={onProbe} onEdit={onEdit} onRemove={onRemove} onDetail={onDetail} />
       </td>
     </tr>
   );

@@ -1,6 +1,5 @@
 import { cx } from "./styles";
 import { fmtTime } from "../utils/time";
-import type { Heartbeat } from "../types";
 
 type Props = {
   /** 旧→新排序的心跳；不足 slots 时左侧补空格。只需 created_at/status（公开页数据经裁剪后无 id） */

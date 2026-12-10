@@ -57,7 +57,7 @@ export function describeMonitorSchedule(m: Pick<Monitor, "schedule_json" | "inte
 }
 
 /** 当前是否处于暂停窗口（跨天窗口已处理；起止相同视为零长不暂停） */
-export function isPausedNow(m: Monitor, now = Date.now()): boolean {
+function isPausedNow(m: Monitor, now = Date.now()): boolean {
   if (m.enabled !== 1) return false;
   const start = hhmmMinute(m.pause_start);
   const end = hhmmMinute(m.pause_end);

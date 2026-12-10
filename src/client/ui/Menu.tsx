@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import { MoreHorizontal } from "./icons";
 import { cx, focusRing } from "./styles";
 
-export type MenuItem = {
+type MenuItem = {
   label: string;
   icon?: ReactNode;
   onSelect: () => void;
