@@ -6391,6 +6391,43 @@ githubRoutes.get("/workflows", async (c) => {
   }));
   return c.json({ ok: true, data: { workflows } });
 });
+githubRoutes.get("/branches", async (c) => {
+  const repo = (c.req.query("repo") ?? "").trim();
+  if (!isValidRepo(repo)) {
+    return c.json({ ok: false, error: "\u8BF7\u5148\u9009\u62E9\u8D26\u53F7\u5E76\u586B\u5199 owner/repo" }, 400);
+  }
+  const auth = await accountToken(c);
+  if (!auth.ok) {
+    if (auth.status === 400) return c.json({ ok: false, error: "\u8BF7\u5148\u9009\u62E9\u8D26\u53F7\u5E76\u586B\u5199 owner/repo" }, 400);
+    return c.json({ ok: false, error: auth.error }, auth.status);
+  }
+  const branches = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (let page = 1; page <= 10; page++) {
+    const res = await fetch(
+      `https://api.github.com/repos/${encodeRepo(repo)}/branches?per_page=100&page=${page}`,
+      { headers: githubHeaders(auth.token, false), signal: AbortSignal.timeout(15e3) }
+    ).catch(() => null);
+    if (!res) return c.json({ ok: false, error: "\u8BF7\u6C42 GitHub \u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5" }, 502);
+    if (!res.ok) {
+      await drainBody(res);
+      if (res.status === 401) return c.json({ ok: false, error: "PAT \u65E0\u6548\u6216\u5DF2\u8FC7\u671F" }, 401);
+      if (res.status === 404) return c.json({ ok: false, error: "\u4ED3\u5E93\u4E0D\u5B58\u5728\uFF0C\u6216 PAT \u65E0\u6743\u8BBF\u95EE\u8BE5\u4ED3\u5E93" }, 404);
+      if (res.status === 403) return c.json({ ok: false, error: "PAT \u7F3A\u5C11\u5143\u6570\u636E\u8BFB\u53D6\u6743\u9650\uFF08fine-grained \u9700\u52FE\u9009 Metadata: Read\uFF09" }, 403);
+      return c.json({ ok: false, error: `GitHub API ${res.status}` }, 502);
+    }
+    const data = await res.json();
+    if (!Array.isArray(data)) return c.json({ ok: false, error: "GitHub \u8FD4\u56DE\u683C\u5F0F\u5F02\u5E38" }, 502);
+    for (const b of data) {
+      const name = typeof b.name === "string" ? b.name : "";
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      branches.push(name);
+    }
+    if (data.length < 100) break;
+  }
+  return c.json({ ok: true, data: { branches } });
+});
 var github_default = githubRoutes;
 
 // src/server/routes/tokens.ts
@@ -8167,32 +8204,32 @@ async function syncBackupRepo(repo, deps, branch = "") {
   );
   if (!(0, import_node_fs2.existsSync)((0, import_node_path3.join)(dir, ".git"))) {
     if (branch) {
-      const r = await exec("git", ["clone", "-b", branch, remoteUrl, dir], { env: env2 });
+      const r = await exec("git", ["clone", "-b", branch, remoteUrl, dir], { env: env2, timeout: deps.timeoutMs });
       if (!r.ok) {
-        const r2 = await exec("git", ["clone", remoteUrl, dir], { env: env2 });
+        const r2 = await exec("git", ["clone", remoteUrl, dir], { env: env2, timeout: deps.timeoutMs });
         if (!r2.ok) throw cloneFailed;
-        const r3 = await exec("git", ["-C", dir, "checkout", "-b", branch], { env: env2 });
+        const r3 = await exec("git", ["-C", dir, "checkout", "-b", branch], { env: env2, timeout: deps.timeoutMs });
         if (!r3.ok) throw new Error("\u521B\u5EFA\u5907\u4EFD\u5206\u652F\u5931\u8D25");
       }
     } else {
-      const r = await exec("git", ["clone", remoteUrl, dir], { env: env2 });
+      const r = await exec("git", ["clone", remoteUrl, dir], { env: env2, timeout: deps.timeoutMs });
       if (!r.ok) throw cloneFailed;
     }
   } else if (branch) {
-    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env: env2 });
-    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env: env2 });
-    await exec("git", ["-C", dir, "fetch", "origin"], { env: env2 });
-    const co = await exec("git", ["-C", dir, "checkout", branch], { env: env2 });
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env: env2, timeout: deps.timeoutMs });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env: env2, timeout: deps.timeoutMs });
+    await exec("git", ["-C", dir, "fetch", "origin"], { env: env2, timeout: deps.timeoutMs });
+    const co = await exec("git", ["-C", dir, "checkout", branch], { env: env2, timeout: deps.timeoutMs });
     if (!co.ok) {
-      const nb = await exec("git", ["-C", dir, "checkout", "-b", branch], { env: env2 });
+      const nb = await exec("git", ["-C", dir, "checkout", "-b", branch], { env: env2, timeout: deps.timeoutMs });
       if (!nb.ok) throw new Error("\u5207\u6362\u5907\u4EFD\u5206\u652F\u5931\u8D25");
     } else {
-      await exec("git", ["-C", dir, "pull", "--ff-only", "origin", branch], { env: env2 });
+      await exec("git", ["-C", dir, "pull", "--ff-only", "origin", branch], { env: env2, timeout: deps.timeoutMs });
     }
   } else {
-    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env: env2 });
-    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env: env2 });
-    const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env: env2 });
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env: env2, timeout: deps.timeoutMs });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env: env2, timeout: deps.timeoutMs });
+    const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env: env2, timeout: deps.timeoutMs });
     if (!r.ok) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u66F4\u65B0\u5931\u8D25");
   }
 }
@@ -8375,7 +8412,7 @@ async function handleBackupAdmin(req, admin) {
       if (repo) {
         await syncBackupRepo(
           repo,
-          { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token },
+          { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token, timeoutMs: 2e4 },
           branch
         );
       }
