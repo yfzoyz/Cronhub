@@ -1,4 +1,4 @@
-// Node 版 admin 接口共用的 JSON 响应 helper（upgrade/backup/setup 三处原先各写一份）。
+// Node 入口 admin 接口共用的 JSON 响应 helper（upgrade/backup/setup 三处原先各写一份）。
 export const jsonOk = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
 export const jsonErr = (error: string, status: number) => Response.json({ ok: false, error }, { status });
 

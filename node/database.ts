@@ -1,8 +1,9 @@
-// D1 接口的 node:sqlite 实现：Cronhub 服务端代码零改动跑在普通 Node 上。
-// 只实现代码实际用到的子集：prepare/bind/all/first/run、batch；另加 Node 侧 execSync。
-// 语义对齐 D1：all→{results,meta}，run→{meta:{changes,last_row_id}}，
+// 数据库接口（src/server/types.ts 的 Database）的 node:sqlite 实现。
+// 只实现代码实际用到的子集：prepare/bind/all/first/run、batch；另加 execSync。
+// 语义：all→{results,meta}，run→{meta:{changes,last_row_id}}，
 // first→首行或 null，batch 在单个事务里顺序执行并返回每条结果。
 import { DatabaseSync } from "node:sqlite";
+import type { Database, DbStatement } from "../src/server/types";
 
 type Param = null | number | string | bigint | Uint8Array;
 
@@ -17,14 +18,14 @@ function normParams(params: unknown[]): Param[] {
 
 type Stmt = ReturnType<DatabaseSync["prepare"]>;
 
-class Prepared {
+class Prepared implements DbStatement {
   constructor(
     private stmtOf: (sql: string) => Stmt,
     readonly sql: string,
     readonly params: Param[] = [],
   ) {}
 
-  bind(...params: unknown[]): Prepared {
+  bind(...params: unknown[]): DbStatement {
     return new Prepared(this.stmtOf, this.sql, normParams(params));
   }
 
@@ -42,7 +43,7 @@ class Prepared {
 
   async run(): Promise<{ success: true; meta: { changes: number; last_row_id: number } }> {
     const stmt = this.stmtOf(this.sql);
-    // RETURNING 语句走 run() 时 D1 仍执行写入；node:sqlite 的 run() 同样可用
+    // RETURNING 语句走 run() 时仍执行写入；node:sqlite 的 run() 同样可用
     const r = stmt.run(...this.params);
     return {
       success: true,
@@ -50,7 +51,7 @@ class Prepared {
     };
   }
 
-  /** batch 内部用：同步执行并返回与 D1 batch 元素同形的結果 */
+  /** batch 内部用：同步执行并返回 batch 元素同形的结果 */
   runSync(): { results: unknown[]; success: true; meta: { changes: number; last_row_id: number } } {
     const stmt = this.stmtOf(this.sql);
     if (/^\s*(select|with)\b/i.test(this.sql) || /\breturning\b/i.test(this.sql)) {
@@ -66,7 +67,7 @@ class Prepared {
   }
 }
 
-export class D1Shim {
+export class SqliteDatabase implements Database {
   private db: DatabaseSync;
   /** 有界语句缓存：同一 SQL 反复 prepare 是纯开销（tick 每秒、beats 逐监控） */
   private stmtCache = new Map<string, Stmt>();
@@ -91,15 +92,15 @@ export class D1Shim {
     return stmt;
   };
 
-  prepare(sql: string): Prepared {
+  prepare(sql: string): DbStatement {
     return new Prepared(this.stmtOf, sql);
   }
 
-  async batch(stmts: Prepared[]): Promise<unknown[]> {
+  async batch(stmts: DbStatement[]): Promise<unknown[]> {
     const out: unknown[] = [];
     this.db.exec("BEGIN");
     try {
-      for (const s of stmts) out.push(s.runSync());
+      for (const s of stmts) out.push((s as Prepared).runSync());
       this.db.exec("COMMIT");
     } catch (e) {
       this.db.exec("ROLLBACK");

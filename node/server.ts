@@ -1,11 +1,11 @@
-// Cronhub Node 入口：复用 Workers 版 src/worker.ts 的 fetch/scheduled 处理器，
-// 只替换运行时绑定（D1→node:sqlite、ASSETS→本地文件、Ratelimit→进程内）。
+// Cronhub Node 入口：调用 src/app.ts 的 fetch/scheduled 处理器，
+// 注入运行时实现（数据库 node:sqlite、静态资源本地文件、限流进程内）。
 // 调度进程内精确自驱：每秒查库里最近的 next_run_at，到点唤醒跑一轮
 // （秒级精度，上限 60 秒保底轮询 runtrack）。外部触发接口已删除。
 // Passenger 托管时进程可能被空闲回收，建议配一个低频保活 ping
 // （只保活进程，不参与调度，见 install.sh）
 //
-// 仅 Node 版的附加接口（不进 src/server，CF 版没有）：
+// Node 入口专属接口（不进 src/server）：
 //  - 首次访问设置 /api/setup/*（见 node/setup.ts）：全新安装后没有管理员密码，
 //    首次访问必须先设置密码或从备份恢复（/api/setup/backups 拉取备份列表选备份）；
 //    设置完成前登录一律 401
@@ -19,10 +19,11 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { serve } from "@hono/node-server";
-import worker from "../src/worker";
+import app from "../src/app";
 import { verifySessionToken } from "../src/server/crypto";
+import type { Env } from "../src/server/types";
 import { getAuthState, getSetting, KEY_PASSWORD_HASH, setSetting } from "../src/server/settings";
-import { D1Shim } from "./d1shim";
+import { SqliteDatabase } from "./database";
 import { applyApiCacheHeaders } from "./http";
 import { makeAssets } from "./assets";
 import { makeRateLimiter } from "./ratelimit";
@@ -56,10 +57,10 @@ const cfg = (k: string) => process.env[k] ?? fileCfg[k] ?? "";
 const configPath = join(root, "config.json");
 
 const dbPath = cfg("DB_PATH") || join(root, "cronhub.db");
-const db = new D1Shim(dbPath);
+const db = new SqliteDatabase(dbPath);
 db.execSync(readFileSync(join(root, "src/schema.sql"), "utf8"));
 
-const env = {
+const env: Env = {
   DB: db,
   ASSETS: makeAssets(join(root, "public")),
   RATE_LIMITER: makeRateLimiter(),
@@ -76,13 +77,12 @@ const ctx = {
   waitUntil(p: Promise<unknown>) {
     Promise.resolve(p).catch((e) => console.error("waitUntil error:", e));
   },
-  passThroughOnException() {},
 };
 
 // settings 表读写（备份模块与设置模块共用；getSetting/setSetting 直接读库，无缓存）
 const store: SettingsStore = {
-  get: (k) => getSetting(env as never, k),
-  set: (k, v) => setSetting(env as never, k, v),
+  get: (k) => getSetting(env, k),
+  set: (k, v) => setSetting(env, k, v),
 };
 
 // 外部触发备份：POST/GET /api/backup（Bearer BACKUP_TOKEN 或 ?token=），
@@ -131,7 +131,7 @@ const handleBackup = async (req: Request): Promise<Response> => {
 
 const port = Number(process.env.PORT ?? 3000);
 
-// ---- 热升级与备份恢复（仅 Node 版）----
+// ---- 热升级与备份恢复 ----
 // 站点目录：生产上 app.js 与 version.json 同在站点根；源码直跑时用 dist-node/
 const appDir = existsSync(join(here, "version.json"))
   ? here
@@ -143,7 +143,7 @@ const appDir = existsSync(join(here, "version.json"))
 const upgradeDomain = process.env.DOMAIN || basename(dirname(appDir));
 const homeDir = process.env.HOME || root;
 
-// 管理员会话校验（复用 Workers 版同一套会话 Cookie + epoch，与 requireAuth 一致）
+// 管理员会话校验（会话 Cookie + epoch，与 requireAuth 一致）
 const isAdmin = async (req: Request): Promise<boolean> => {
   const cookie = req.headers.get("cookie") || "";
   let token = "";
@@ -152,7 +152,7 @@ const isAdmin = async (req: Request): Promise<boolean> => {
     if (k === "session") token = rest.join("=");
   }
   if (!token) return false;
-  const { epoch } = await getAuthState(env as never);
+  const { epoch } = await getAuthState(env);
   return verifySessionToken(token, env.TOKEN_ENC_KEY, epoch);
 };
 const upgradeDeps = {
@@ -175,12 +175,12 @@ const backupDeps: BackupDeps = {
   checkpoint: async () => {
     db.execSync("PRAGMA wal_checkpoint(TRUNCATE)");
   },
-  notifyFailure: makeNotifyFailure(env as never),
+  notifyFailure: makeNotifyFailure(env),
 };
 const backupAdminDeps = { isAdmin, store, deps: backupDeps };
 
 const setupDeps: SetupDeps = {
-  env: env as never,
+  env: env,
   store,
   configPath,
   backupDeps,
@@ -191,8 +191,8 @@ const setupDeps: SetupDeps = {
   },
 };
 
-// 入口路由（仅 Node 版）：/api/* 先走 Node 专属 handler，其余交给 worker
-//（Hono 应用 + ASSETS 静态资源）。入口统一给 /api/* 动态响应补 no-store
+// 入口路由：/api/* 先走 Node 入口专属 handler，其余交给 app
+//（Hono 应用 + 静态资源）。入口统一给 /api/* 动态响应补 no-store
 //（见 node/http.ts 的 applyApiCacheHeaders），静态资源缓存头由 makeAssets 定。
 async function handleNodeRequest(req: Request): Promise<Response> {
   const p = new URL(req.url).pathname;
@@ -210,7 +210,7 @@ async function handleNodeRequest(req: Request): Promise<Response> {
         return Response.json({ ok: false, error: "请先完成首次设置" }, { status: 401 });
       }
     } catch {
-      /* 设置状态读失败时不阻断登录，走 worker 的正常校验 */
+      /* 设置状态读失败时不阻断登录，走 app 的正常校验 */
     }
   }
   if (
@@ -227,7 +227,7 @@ async function handleNodeRequest(req: Request): Promise<Response> {
   if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
   if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
   if (p === "/api/upgrade/progress") return handleUpgradeProgress(req, upgradeDeps);
-  return worker.fetch(req, env as never, ctx as never);
+  return app.fetch(req, env);
 }
 
 serve(
@@ -240,7 +240,7 @@ serve(
     console.log(`cronhub-node listening on :${info.port} (db=${dbPath}) version=${readVersion(appDir).commit}`);
     void (async () => {
       try {
-        const hash = await getSetting(env as never, KEY_PASSWORD_HASH);
+        const hash = await getSetting(env, KEY_PASSWORD_HASH);
         if (!hash && !cfg("ADMIN_PASSWORD")) {
           console.log("尚未设置管理员密码：首次访问请打开 /setup 设置密码或从备份恢复");
         }
@@ -270,8 +270,8 @@ const tick = async () => {
   const due = await nextDue();
   if ((due > 0 && due <= now) || now - lastFull >= 60_000) {
     lastFull = now;
-    await worker
-      .scheduled({} as never, env as never, ctx as never)
+    await app
+      .scheduled(env, ctx)
       .catch((e) => console.error("scheduled error:", e));
     // 定时备份（内置定时，每天最多一次）：不阻塞 tick
     void runBackupIfDue(store, backupDeps).catch((e) =>

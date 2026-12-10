@@ -1,4 +1,4 @@
-// Workers Ratelimit binding（simple: 5 次 / 60 秒）的进程内实现。
+// 进程内限流（默认 5 次 / 60 秒滑动窗口）。
 // 单进程部署足够；进程重启计数清零，与原内存计数方案的取舍一致。
 export function makeRateLimiter(limit = 5, windowMs = 60_000) {
   const hits = new Map<string, number[]>();

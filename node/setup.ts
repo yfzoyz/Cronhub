@@ -1,6 +1,5 @@
-// 首次访问设置（仅 Node 版）：全新安装后第一次打开站点，没有管理员密码，
-// 必须先设置密码，或从备份仓库拉取还原。挂 node/server.ts，不进 src/server
-// （CF 版有自己的部署变量，不走这套）。
+// 首次访问设置：全新安装后第一次打开站点，没有管理员密码，
+// 必须先设置密码，或从备份仓库拉取还原。挂 node/server.ts，不进 src/server。
 // 安全要点：未设置完成前，登录一律拒绝（node/server.ts 在 /api/auth/login
 // 前拦截）；设置接口只在 needsSetup 时可用，成功一次后永久关闭；
 // TOKEN_ENC_KEY 生成后立即写 config.json 并更新内存，不用重启。

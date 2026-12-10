@@ -1,14 +1,13 @@
-// 热升级（仅 Node 版）：版本检查与一键升级。
+// 热升级：版本检查与一键升级。
 // 只按发行版检查，不跟分支的每次推送：只有发布了 GitHub Release 才算
 // 新版本，小修小改不触发更新。流程：先调 Releases API 取最新发行版
 // 的 tag，没有发行版时直接返回无更新（带说明，不是错误）；有 tag 后
 // 用 git/trees API 取该 tag 的整棵树，按 "path blob-sha" 行清单算
 // dist-node/ 的组合哈希（version.json 每次构建的 builtAt 都不同，排
 // 除在外），与本地站点目录的哈希比对；commit 与 tag 只做展示。
-// 检查只在用户点开「检查更新」弹窗时触发；菜单入口是否显示靠本地的
-// GET /api/version 探测，不连 GitHub。
-// 接口只挂在 node/server.ts，不进 src/server——CF Workers 版无法自我
-// 升级；升级不碰用户数据与配置：内置升级步骤只换 app.js/public/
+// 检查只在用户点开「检查更新」弹窗时触发，不连 GitHub 的菜单探测不存在。
+// 接口只挂在 node/server.ts，不进 src/server；
+// 升级不碰用户数据与配置：内置升级步骤只换 app.js/public/
 // version.json/schema.sql，不覆盖 config.json 与 cronhub.db。
 // 注意：升级不再调 install.sh（install.sh 只做全新安装与卸载）；升级步骤
 // 由 buildUpgradeCommand 拼装（git 拉取发行版 tag + 拷文件 + devil 重启），
@@ -32,7 +31,6 @@ export function isValidReleaseTag(tag: string): boolean {
   return RELEASE_TAG_RE.test(tag);
 }
 
-const GITHUB_BRANCH = "serv00-ct8";
 const GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
 /** 发行版列表（最新在前），用来把本地内容哈希反查成发行版号。 */
 const GITHUB_RELEASES_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases?per_page=20";
@@ -445,35 +443,6 @@ async function loadGitHubReleaseSnapshot(
   }
 }
 
-/** 把本地内容哈希反查成发行版号：逐个发行版算 dist-node 哈希，第一个
- * 与本地相同的 tag 就是当前版本（如 v1.0.1）；都对不上（本地比所有发行版
- * 都新，或列表取不到）时回退到 version.json 的构建 commit。升级判定本身
- * 不走这里，只改“当前版本”的显示，失败时绝不让整个检查报错。 */
-export async function resolveCurrentDisplayVersion(
-  localHash: string | null,
-  fallback: string,
-  fetchFn: typeof fetch = fetch,
-): Promise<string> {
-  if (!localHash) return fallback;
-  try {
-    const tags = await fetchReleaseTags(fetchFn);
-    const hashByTag = new Map<string, string>();
-    for (const tag of tags) {
-      try {
-        const hash = await fetchRemoteDirHash(fetchFn, tag);
-        hashByTag.set(tag, hash);
-        if (hash === localHash) break;
-      } catch {
-        // 某个发行版的树取不到就跳过，不拖垮整个检查
-      }
-    }
-    return resolveDisplayVersionFromHashes(localHash, fallback, tags, hashByTag);
-  } catch {
-    // 列表取不到就回退显示，不报错
-  }
-  return fallback;
-}
-
 /** 取最新发行版的 tag；仓库还没有任何发行版时返回 null（404 不是错误）。
  * 只有正式发布的版本才算更新，小修小改的推送不触发。 */
 export async function fetchLatestRelease(fetchFn: typeof fetch = fetch): Promise<{ tag: string } | null> {
@@ -488,10 +457,10 @@ export async function fetchLatestRelease(fetchFn: typeof fetch = fetch): Promise
   return { tag: data.tag_name };
 }
 
-/** 取指定 ref（发行版 tag，默认分支）上 dist-node/ 的组合哈希（决定是否有更新）。
+/** 取指定发行版 tag 上 dist-node/ 的组合哈希（决定是否有更新）。
  * 用 git/trees API 一次拿到整棵树，只取 blob 类型的 dist-node/ 文件，
  * 排除每次构建都变的 version.json；树被截断时直接抛错，不拿半棵树比较。 */
-export async function fetchRemoteDirHash(fetchFn: typeof fetch = fetch, ref: string = GITHUB_BRANCH): Promise<string> {
+export async function fetchRemoteDirHash(fetchFn: typeof fetch, ref: string): Promise<string> {
   const res = await fetchFn(treesUrl(ref), {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(10_000),

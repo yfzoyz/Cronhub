@@ -22,11 +22,9 @@ import {
   handleVersion,
   hasContentUpdate,
   isValidReleaseTag,
-  isValidSha,
   readLocalDirHash,
   readUpgradeProgress,
   readVersion,
-  resolveCurrentDisplayVersion,
   resolveDisplayVersionFromHashes,
   UPGRADE_BACKUP_CLEANUP_GRACE_MS,
   UPGRADE_CHECK_CACHE_TTL_MS,
@@ -192,7 +190,7 @@ describe("fetchRemoteDirHash", () => {
 
   it("只取 dist-node/ 下的 blob，排除 version.json 与目录项", async () => {
     const fakeFetch = vi.fn(async () => new Response(JSON.stringify(treeBody), { status: 200 }));
-    await expect(fetchRemoteDirHash(fakeFetch as unknown as typeof fetch)).resolves.toBe(expected);
+    await expect(fetchRemoteDirHash(fakeFetch as unknown as typeof fetch, "v1.0.0")).resolves.toBe(expected);
   });
 
   it("按传入的 ref（发行版 tag）取树", async () => {
@@ -207,13 +205,13 @@ describe("fetchRemoteDirHash", () => {
 
   it("API 失败 / 树被截断 / 树缺失 / 没有 dist-node 文件时抛错", async () => {
     const bad = vi.fn(async () => new Response("nope", { status: 500 }));
-    await expect(fetchRemoteDirHash(bad as unknown as typeof fetch)).rejects.toThrow();
+    await expect(fetchRemoteDirHash(bad as unknown as typeof fetch, "v1.0.0")).rejects.toThrow();
     const truncated = vi.fn(async () => new Response(JSON.stringify({ ...treeBody, truncated: true }), { status: 200 }));
-    await expect(fetchRemoteDirHash(truncated as unknown as typeof fetch)).rejects.toThrow(/截断/);
+    await expect(fetchRemoteDirHash(truncated as unknown as typeof fetch, "v1.0.0")).rejects.toThrow(/截断/);
     const noTree = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
-    await expect(fetchRemoteDirHash(noTree as unknown as typeof fetch)).rejects.toThrow();
+    await expect(fetchRemoteDirHash(noTree as unknown as typeof fetch, "v1.0.0")).rejects.toThrow();
     const noDist = vi.fn(async () => new Response(JSON.stringify({ tree: [{ path: "README.md", sha: "e".repeat(40), type: "blob" }], truncated: false }), { status: 200 }));
-    await expect(fetchRemoteDirHash(noDist as unknown as typeof fetch)).rejects.toThrow(/dist-node/);
+    await expect(fetchRemoteDirHash(noDist as unknown as typeof fetch, "v1.0.0")).rejects.toThrow(/dist-node/);
   });
 });
 
@@ -514,7 +512,7 @@ describe("handleUpgradeCheck GitHub 缓存（只缓存 GitHub 侧数据）", () 
   });
 });
 
-describe("resolveCurrentDisplayVersion（当前版本显示发行版号）", () => {
+describe("当前版本显示发行版号", () => {
   const treeFor = (appJs: string, index: string) => ({
     tree: [
       { path: "dist-node/app.js", sha: appJs, type: "blob" },
@@ -545,39 +543,9 @@ describe("resolveCurrentDisplayVersion（当前版本显示发行版号）", () 
       return new Response(JSON.stringify(tree), { status: 200 });
     });
 
-  it("本地与旧发行版一致时显示旧发行版号", async () => {
-    const f = stub({ "v1.0.2": v102Tree, "v1.0.1": v101Tree });
-    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", f as unknown as typeof fetch)).resolves.toBe("v1.0.1");
-  });
 
-  it("本地与最新发行版一致时显示最新发行版号", async () => {
-    const f = stub({ "v1.0.2": v101Tree, "v1.0.1": v101Tree });
-    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", f as unknown as typeof fetch)).resolves.toBe("v1.0.2");
-  });
 
-  it("本地与任何发行版都不一致时回退到构建 commit", async () => {
-    const f = stub({ "v1.0.2": v102Tree, "v1.0.1": v102Tree });
-    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", f as unknown as typeof fetch)).resolves.toBe("13ffdd8");
-  });
 
-  it("本地算不出哈希 / 列表取不到 / 某发行版树失败时都不抛错，回退显示", async () => {
-    await expect(resolveCurrentDisplayVersion(null, "13ffdd8", stub({}) as unknown as typeof fetch)).resolves.toBe("13ffdd8");
-    const listFail = vi.fn(async (url: string) => {
-      if (String(url).includes("/releases?")) return new Response("nope", { status: 500 });
-      return new Response(JSON.stringify(v101Tree), { status: 200 });
-    });
-    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", listFail as unknown as typeof fetch)).resolves.toBe("13ffdd8");
-    // v1.0.2 的树 500，跳过后在 v1.0.1 匹配上
-    const treeFail = vi.fn(async (url: string) => {
-      const u = String(url);
-      if (u.includes("/releases?")) {
-        return new Response(JSON.stringify([{ tag_name: "v1.0.2" }, { tag_name: "v1.0.1" }]), { status: 200 });
-      }
-      if (u.includes("git/trees/v1.0.2")) return new Response("nope", { status: 500 });
-      return new Response(JSON.stringify(v101Tree), { status: 200 });
-    });
-    await expect(resolveCurrentDisplayVersion(localHash, "13ffdd8", treeFail as unknown as typeof fetch)).resolves.toBe("v1.0.1");
-  });
 
   it("fetchReleaseTags：解析发行版列表，404 返回空数组", async () => {
     const f = stub({});
