@@ -1,1 +1,0 @@
-import{j as e,b as o,E as t,F as x}from"./index-Bb7CyiWM.js";function n({invalid:r,className:a,...s}){return e.jsx("textarea",{"aria-invalid":r||void 0,className:o(x,"resize-y",r&&t,a),...s})}export{n as T};

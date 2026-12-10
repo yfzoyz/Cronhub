@@ -5926,7 +5926,7 @@ monitorRoutes.get("/", async (c) => {
      FROM monitors m
      LEFT JOIN jobs jd ON m.on_down_job_id=jd.id
      LEFT JOIN jobs ju ON m.on_up_job_id=ju.id
-     ORDER BY m.enabled DESC, m.id DESC`
+     ORDER BY m.enabled DESC, m.sort_order ASC, m.id DESC`
   ).all();
   const monitors = monRows.results ?? [];
   const ids = monitors.map((m) => m.id);
@@ -5997,8 +5997,9 @@ monitorRoutes.post("/", async (c) => {
   const monitor = await c.env.DB.prepare(
     `INSERT INTO monitors (name, url, method, expected_status, keyword, headers_json, timeout_ms, schedule_json,
        enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id, on_down_url, on_up_url,
-       pause_start, pause_end, timezone, status, fail_streak, next_run_at, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?, 'pending', 0, ?, ?, ?) RETURNING *`
+       pause_start, pause_end, timezone, sort_order, status, fail_streak, next_run_at, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?,
+       (SELECT COALESCE(MIN(sort_order), 0) - 1 FROM monitors), 'pending', 0, ?, ?, ?) RETURNING *`
   ).bind(
     v.data.name,
     v.data.url,
@@ -6024,6 +6025,21 @@ monitorRoutes.post("/", async (c) => {
     now
   ).first();
   return c.json({ ok: true, data: monitor }, 201);
+});
+monitorRoutes.put("/reorder", async (c) => {
+  const body = await parseJsonObject(c);
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1e3 || !ids.every((x) => Number.isInteger(x) && x > 0) || new Set(ids).size !== ids.length) {
+    return c.json({ ok: false, error: "ids \u5FC5\u987B\u662F\u4E0D\u91CD\u590D\u7684\u6B63\u6574\u6570\u6570\u7EC4" }, 400);
+  }
+  const found = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM monitors WHERE id IN (${ids.map(() => "?").join(",")})`
+  ).bind(...ids).first();
+  if (!found || found.n !== ids.length) {
+    return c.json({ ok: false, error: "\u76D1\u63A7\u4E0D\u5B58\u5728" }, 404);
+  }
+  await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare("UPDATE monitors SET sort_order=? WHERE id=?").bind(i, id)));
+  return c.json({ ok: true, data: { ids } });
 });
 monitorRoutes.put("/:id", async (c) => {
   const id = parseIdParam(c);
@@ -6867,6 +6883,16 @@ var MIGRATIONS = [
     statements: [
       "DROP INDEX IF EXISTS idx_heartbeats_monitor",
       `CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC, id DESC)`
+    ]
+  },
+  {
+    // 监控手动拖动排序：sort_order 越小越靠前（启用/停用分组内生效）。
+    // 存量按原顺序（id 倒序）回填为 -id，升级后排列与之前一致。
+    id: 9,
+    name: "monitor-sort-order",
+    statements: [
+      "ALTER TABLE monitors ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+      "UPDATE monitors SET sort_order = -id"
     ]
   }
 ];

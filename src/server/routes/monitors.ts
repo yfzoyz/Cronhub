@@ -201,6 +201,7 @@ monitorRoutes.get("/", async (c) => {
   const now = Date.now();
   // 监控行 + 最近一条心跳：last_status/last_heartbeat_at 是
   // ORDER BY created_at DESC, id DESC LIMIT 1 的索引查找（只读 1 行）。
+  // 排序：启用在前、停用沉底；组内按手动拖动顺序 sort_order，相同则 id 倒序。
   const monRows = await c.env.DB.prepare(
     `SELECT m.*,
        jd.name AS on_down_job_name,
@@ -210,7 +211,7 @@ monitorRoutes.get("/", async (c) => {
      FROM monitors m
      LEFT JOIN jobs jd ON m.on_down_job_id=jd.id
      LEFT JOIN jobs ju ON m.on_up_job_id=ju.id
-     ORDER BY m.enabled DESC, m.id DESC`,
+     ORDER BY m.enabled DESC, m.sort_order ASC, m.id DESC`,
   ).all();
   const monitors = (monRows.results ?? []) as Array<Record<string, unknown>>;
   // 24h/7d 统计：一条条件聚合 GROUP BY（见 ../monitor-stats），
@@ -296,8 +297,9 @@ monitorRoutes.post("/", async (c) => {
   const monitor = await c.env.DB.prepare(
     `INSERT INTO monitors (name, url, method, expected_status, keyword, headers_json, timeout_ms, schedule_json,
        enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id, on_down_url, on_up_url,
-       pause_start, pause_end, timezone, status, fail_streak, next_run_at, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?, 'pending', 0, ?, ?, ?) RETURNING *`,
+       pause_start, pause_end, timezone, sort_order, status, fail_streak, next_run_at, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?,
+       (SELECT COALESCE(MIN(sort_order), 0) - 1 FROM monitors), 'pending', 0, ?, ?, ?) RETURNING *`,
   )
     .bind(v.data.name, v.data.url, v.data.method, v.data.expected_status, v.data.keyword, v.data.headers_json,
       v.data.timeout_ms, v.data.schedule_json, v.data.enabled, v.data.notify, v.data.notify_channel_ids,
@@ -305,6 +307,27 @@ monitorRoutes.post("/", async (c) => {
       v.data.pause_start, v.data.pause_end, v.data.timezone, now, now, now)
     .first<MonitorRow>();
   return c.json({ ok: true, data: monitor }, 201);
+});
+
+// 手动拖动排序：ids 为拖动后的完整顺序，依次写入 sort_order 0..n-1。
+// 必须注册在 PUT /:id 之前，否则 "reorder" 会被当作 id。
+monitorRoutes.put("/reorder", async (c) => {
+  const body = await parseJsonObject(c);
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000
+    || !ids.every((x) => Number.isInteger(x) && (x as number) > 0)
+    || new Set(ids).size !== ids.length) {
+    return c.json({ ok: false, error: "ids 必须是不重复的正整数数组" }, 400);
+  }
+  const found = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM monitors WHERE id IN (${ids.map(() => "?").join(",")})`,
+  ).bind(...ids).first<{ n: number }>();
+  if (!found || found.n !== ids.length) {
+    return c.json({ ok: false, error: "监控不存在" }, 404);
+  }
+  await c.env.DB.batch(ids.map((id, i) =>
+    c.env.DB.prepare("UPDATE monitors SET sort_order=? WHERE id=?").bind(i, id)));
+  return c.json({ ok: true, data: { ids } });
 });
 
 monitorRoutes.put("/:id", async (c) => {

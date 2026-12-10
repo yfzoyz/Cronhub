@@ -48,6 +48,8 @@ export default function Monitors() {
   const [busy, setBusy] = useState(false);
   const [probingId, setProbingId] = useState<number | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
+  const [dragId, setDragId] = useState<number | null>(null);
+  const [dragOverId, setDragOverId] = useState<number | null>(null);
   const [view, setView] = useState<ViewMode>(() => loadView(VIEW_KEY));
   const [retention, setRetention] = useState(30);
   const [cleanupOpen, setCleanupOpen] = useState(false);
@@ -78,7 +80,7 @@ export default function Monitors() {
   }, []);
 
   // 自动刷新（60 秒）；表单打开时暂停，避免与表单快照竞态
-  useAutoRefresh(() => { load().catch(() => {}); }, 60_000, !form && detailId === null);
+  useAutoRefresh(() => { load().catch(() => {}); }, 60_000, !form && detailId === null && dragId === null);
 
   function open(data: MonitorFormData) {
     setForm(data);
@@ -204,10 +206,58 @@ export default function Monitors() {
   const detail = detailId === null ? null : (list ?? []).find(m => m.id === detailId) ?? null;
 
   // list 为 null（首屏加载中）时 filtered 是空数组，加载骨架屏由 list === null 分支负责
-  // 启用在前、停用沉底，组内 id 倒序；派生排序让启停开关一点就即时沉底/上浮（筛选结果内部同样排序）
-  const filtered = (list ?? [])
-    .filter(m => matchesFilter(m, filter))
-    .sort((a, b) => b.enabled - a.enabled || b.id - a.id);
+  // 启用在前、停用沉底，组内按手动拖动顺序 sort_order；派生排序让启停开关一点就即时沉底/上浮
+  const byOrder = (a: Monitor, b: Monitor) =>
+    b.enabled - a.enabled || (a.sort_order ?? 0) - (b.sort_order ?? 0) || b.id - a.id;
+  const filtered = (list ?? []).filter(m => matchesFilter(m, filter)).sort(byOrder);
+
+  /** 拖放落点：算出新顺序（筛选外监控位置不动），乐观更新后保存，失败回滚。 */
+  async function dropOn(targetId: number) {
+    const fromId = dragId;
+    setDragId(null);
+    setDragOverId(null);
+    if (!list || fromId === null || fromId === targetId) return;
+    const ids = filtered.map(m => m.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    ids.splice(from, 1);
+    ids.splice(to, 0, fromId);
+    // 合并回完整顺序：筛选内的槽位依次填新顺序，筛选外保持原位
+    const inFilter = new Set(filtered.map(m => m.id));
+    let k = 0;
+    const fullIds = [...list].sort(byOrder).map(m => (inFilter.has(m.id) ? ids[k++] : m.id));
+    const prev = list;
+    const rank = new Map(fullIds.map((id, i) => [id, i]));
+    setList(list.map(m => ({ ...m, sort_order: rank.get(m.id) ?? m.sort_order })));
+    try {
+      await put("/api/monitors/reorder", { ids: fullIds });
+    } catch (e) {
+      setList(prev);
+      toast(errText(e), "err");
+    }
+  }
+
+  const dragProps = (m: Monitor) => ({
+    dragging: dragId === m.id,
+    dragOver: dragOverId === m.id && dragId !== null && dragId !== m.id,
+    onDragStart: (e: React.DragEvent) => {
+      setDragId(m.id);
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", String(m.id));
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (dragId === null) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      if (dragOverId !== m.id) setDragOverId(m.id);
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      void dropOn(m.id);
+    },
+    onDragEnd: () => { setDragId(null); setDragOverId(null); },
+  });
 
   return (
     <div>
@@ -276,6 +326,7 @@ export default function Monitors() {
               onEdit={() => edit(m)}
               onRemove={() => void remove(m)}
               onDetail={() => setDetailId(m.id)}
+              drag={dragProps(m)}
             />
           ))}
         </div>
@@ -291,6 +342,7 @@ export default function Monitors() {
               onEdit={() => edit(m)}
               onRemove={() => void remove(m)}
               onDetail={() => setDetailId(m.id)}
+              drag={dragProps(m)}
             />
           ))}
         </TableShell>

@@ -131,6 +131,8 @@ export type Monitor = {
   timezone: string | null;
   on_down_job_name: string | null;
   on_up_job_name: string | null;
+  /** 手动拖动排序（越小越靠前，启用/停用分组内生效） */
+  sort_order: number;
   /** 调度器维护的运行状态 */
   status: "pending" | "up" | "down";
   fail_streak: number;

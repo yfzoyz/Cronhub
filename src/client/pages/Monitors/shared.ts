@@ -1,5 +1,16 @@
+import type { DragEvent } from "react";
 import type { Monitor, Schedule } from "../../types";
 import { describeLocal } from "../Jobs/schedule";
+
+/** 手动拖动排序：卡片/列表行共用的拖拽 props（手柄发起，整行/整卡为落点） */
+export type MonitorDragProps = {
+  dragging: boolean;
+  dragOver: boolean;
+  onDragStart: (e: DragEvent) => void;
+  onDragOver: (e: DragEvent) => void;
+  onDrop: (e: DragEvent) => void;
+  onDragEnd: () => void;
+};
 
 /** 监控状态 → 徽章文案与色调。停用优先于运行状态（停用是管理动作）。 */
 export function statusBadge(m: Monitor): { tone: "success" | "danger" | "warn" | "neutral"; label: string } {

@@ -82,6 +82,8 @@ export type MonitorRow = {
   pause_end: string | null;
   /** 暂停时段生效时区（IANA 名称，NULL = UTC） */
   timezone: string | null;
+  /** 手动拖动排序（越小越靠前，启用/停用分组内生效） */
+  sort_order: number;
   /** 运行状态（调度器维护）：pending=尚未探测 / up / down */
   status: "pending" | "up" | "down";
   /** 连续失败计数；成功清零；手动启停时重置 */

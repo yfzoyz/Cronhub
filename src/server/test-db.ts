@@ -4,7 +4,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import schemaSql from "../schema.sql?raw";
 import type { Env } from "./types";
 
-/** D1 最小适配：prepare/bind/first/all/run；其余 D1 方法本测试不涉及 */
+/** D1 最小适配：prepare/bind/first/all/run/batch；其余 D1 方法本测试不涉及 */
 class Stmt {
   constructor(private db: DatabaseSync, private sql: string, private params: unknown[] = []) {}
   bind(...params: unknown[]) {
@@ -24,7 +24,10 @@ class Stmt {
 }
 
 export function makeEnv(db: DatabaseSync): Env {
-  const fake = { prepare: (sql: string) => new Stmt(db, sql) };
+  const fake = {
+    prepare: (sql: string) => new Stmt(db, sql),
+    batch: (stmts: Stmt[]) => stmts.map((s) => s.run()),
+  };
   return { DB: fake } as unknown as Env;
 }
 

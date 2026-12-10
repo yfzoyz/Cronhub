@@ -1,4 +1,5 @@
 // 列表顺序：启用在前、停用沉底，组内 id 倒序（任务 / 监控两个列表接口）。
+// 监控额外：组内按手动拖动顺序 sort_order（PUT /reorder 保存）。
 // 直接调用路由实例（jobRoutes / monitorRoutes）的 .request()，不走鉴权中间件；
 // D1 用 node:sqlite 内存库 + 轻量适配器（与 monitor.schedule.test.ts 同款）。
 // 测试库：node:sqlite 内存库 + test-db.ts 的轻量适配器；schema.sql 用 ?raw 内联。
@@ -17,11 +18,11 @@ function insertJob(db: DatabaseSync, enabled: number): number {
   return Number(info.lastInsertRowid);
 }
 
-function insertMonitor(db: DatabaseSync, enabled: number): number {
+function insertMonitor(db: DatabaseSync, enabled: number, name = "M"): number {
   const info = db.prepare(
     `INSERT INTO monitors (name, url, method, expected_status, timeout_ms, interval_seconds, enabled, next_run_at, created_at, updated_at)
-     VALUES ('M', 'https://example.com/health', 'GET', '200-299', 10000, 300, ?, 0, 0, 0)`,
-  ).run(enabled);
+     VALUES (?, 'https://example.com/health', 'GET', '200-299', 10000, 300, ?, 0, 0, 0)`,
+  ).run(name, enabled);
   return Number(info.lastInsertRowid);
 }
 
@@ -79,5 +80,38 @@ describe("监控列表顺序", () => {
     const db = freshDb();
     const ids = [insertMonitor(db, 0), insertMonitor(db, 0), insertMonitor(db, 0)];
     await expect(getIds(monitorRoutes as never, makeEnv(db))).resolves.toEqual(ids.reverse());
+  });
+
+  it("手动拖动顺序：reorder 后按 sort_order 排，停用仍沉底", async () => {
+    const db = freshDb();
+    const a = insertMonitor(db, 1, "PHP 哪吒");
+    const b = insertMonitor(db, 1, "CF 隧道 A");
+    const c = insertMonitor(db, 1, "GD 主站 api");
+    const off = insertMonitor(db, 0, "ZZ 其它");
+    const env = makeEnv(db);
+    const res = await (monitorRoutes as never as {
+      request: (input: string, init: RequestInit, env: Env) => Promise<Response>;
+    }).request("/reorder", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids: [off, a, c, b] }),
+    }, env);
+    expect(res.status).toBe(200);
+    await expect(getIds(monitorRoutes as never, env)).resolves.toEqual([a, c, b, off]);
+  });
+
+  it("reorder 校验：重复 id 400、不存在 id 404", async () => {
+    const db = freshDb();
+    const a = insertMonitor(db, 1);
+    const env = makeEnv(db);
+    const req = (ids: number[]) => (monitorRoutes as never as {
+      request: (input: string, init: RequestInit, env: Env) => Promise<Response>;
+    }).request("/reorder", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }, env);
+    expect((await req([a, a])).status).toBe(400);
+    expect((await req([a, 99999])).status).toBe(404);
   });
 });

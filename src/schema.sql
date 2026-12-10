@@ -112,6 +112,8 @@ CREATE TABLE IF NOT EXISTS monitors (
   pause_end TEXT,
   -- 暂停时段生效时区（IANA 名称，NULL = UTC）
   timezone TEXT,
+  -- 手动拖动排序（越小越靠前；启用/停用分组内生效，新建取当前最小值-1 置顶）
+  sort_order INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

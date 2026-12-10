@@ -165,6 +165,16 @@ const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_heartbeats_monitor ON heartbeats(monitor_id, created_at DESC, id DESC)`,
     ],
   },
+  {
+    // 监控手动拖动排序：sort_order 越小越靠前（启用/停用分组内生效）。
+    // 存量按原顺序（id 倒序）回填为 -id，升级后排列与之前一致。
+    id: 9,
+    name: "monitor-sort-order",
+    statements: [
+      "ALTER TABLE monitors ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+      "UPDATE monitors SET sort_order = -id",
+    ],
+  },
 ];
 
 let migrated = false;
