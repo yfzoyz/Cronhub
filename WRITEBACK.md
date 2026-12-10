@@ -22,7 +22,7 @@
 
 ## 回写接口 POST /api/report
 
-鉴权：`Authorization: Bearer <Cronhub API 令牌>`（账户菜单 → API 令牌创建，明文只展示一次）。
+鉴权：链接带 `?token=<Cronhub API 令牌>`（账户菜单 → API 令牌创建，明文只展示一次）；也兼容 `Authorization: Bearer <令牌>` 请求头。
 
 请求体（JSON）：
 
@@ -54,8 +54,7 @@ workflow 里在执行步骤之后加一个回写步骤（全自动，不写死�
       - name: 回写 Cronhub 下次运行时间
         if: always() && steps.check_acc.outputs.has_acc == 'true'
         env:
-          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
-          CF_WORKER_TOKEN: ${{ secrets.CF_WORKER_TOKEN }}
+          CRONJOB_REPORT: ${{ secrets.CRONJOB_REPORT }}
         run: |
           if [ ! -f output.log ]; then
             echo "未找到 output.log，跳过回写"
@@ -68,8 +67,7 @@ workflow 里在执行步骤之后加一个回写步骤（全自动，不写死�
           fi
           WF_FILE=$(basename "$(echo "${{ github.workflow_ref }}" | cut -d@ -f1)")
           echo "回写下次运行时间 (UTC): $NEXT_RUN_UTC (workflow: $WF_FILE)"
-          curl -sS -X POST "$CF_WORKER_URL/report" \
-            -H "Authorization: Bearer $CF_WORKER_TOKEN" \
+          curl -sS -X POST "$CRONJOB_REPORT" \
             -H "Content-Type: application/json" \
             -d "{\"repo\":\"${{ github.repository }}\",\"workflow\":\"$WF_FILE\",\"next_run_utc\":\"$NEXT_RUN_UTC\"}" \
             --max-time 15 || echo "⚠️ 回写失败（不影响本次续期）"
@@ -82,10 +80,7 @@ workflow 里在执行步骤之后加一个回写步骤（全自动，不写死�
 
 GitHub Secrets（workflow 所在仓库）：
 
-- `CF_WORKER_URL` = `https://<Cronhub 域名>/api`（末尾不加斜杠；Node 版部署同理，secret 名沿用不改）
-- `CF_WORKER_TOKEN` = Cronhub API 令牌字符串本身
-
-注：`CF_WORKER_URL` 填部署域名即可，自定义域与 workers.dev 子域指向同一 Worker 时任一均可。
+- `CRONJOB_REPORT` = `https://<你的 Cronhub 域名>/api/report?token=<Cronhub API 令牌>`（完整请求链接，只配这一个变量）
 
 ## Cronhub 侧配置
 
