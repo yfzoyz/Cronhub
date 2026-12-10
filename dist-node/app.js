@@ -6473,8 +6473,8 @@ function requireApiToken() {
       if (!r.success) return c.json({ ok: false, error: "\u8BF7\u6C42\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5" }, 429);
     }
     const m = /^Bearer\s+(\S+)$/.exec(c.req.header("Authorization") ?? "");
-    const token = m?.[1] ?? "";
-    if (!token) return c.json({ ok: false, error: "\u7F3A\u5C11 API Token\uFF08Authorization: Bearer <token>\uFF09" }, 401);
+    const token = m?.[1] ?? c.req.query("token") ?? "";
+    if (!token) return c.json({ ok: false, error: "\u7F3A\u5C11 API Token\uFF08Authorization: Bearer <token> \u6216 ?token=<token>\uFF09" }, 401);
     const row = await c.env.DB.prepare("SELECT * FROM api_tokens WHERE token_hash=?").bind(await sha256Hex(token)).first();
     if (!row) return c.json({ ok: false, error: "API Token \u65E0\u6548\u6216\u5DF2\u64A4\u9500" }, 401);
     await c.env.DB.prepare("UPDATE api_tokens SET last_used_at=? WHERE id=?").bind(Date.now(), row.id).run();

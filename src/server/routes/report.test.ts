@@ -37,6 +37,16 @@ describe("/api/report 脚本回写", () => {
     expect(row.next_run_at).toBe(target);
   });
 
+  it("?token= 查询参数回写成功", async () => {
+    const { env } = await setup();
+    const res = await reportRoutes.request(`/?token=${TOKEN}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job_id: 1, next_run_at: Date.now() + 3600_000 }),
+    }, env);
+    expect(res.status).toBe(200);
+  });
+
   it("无令牌 401", async () => {
     const { env } = await setup();
     const res = await reportRoutes.request("/", {
