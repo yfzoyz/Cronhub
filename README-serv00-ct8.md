@@ -128,6 +128,8 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
+- 2026-12-10 13:08 — 通知设置改两步式（参考 baihu-panel）：添加先出「选择通知渠道」卡片网格（搜索 + 全部/办公协作/移动推送/基础服务分类、图标卡片），选中后「配置通知渠道」按类型填字段（Telegram Bot Token/Chat ID/API 地址、Bark Key、钉钉 Token/加签密钥、PushPlus Token 等），保存时拼成后端单 URL，编辑时反解预填；渠道列表加类型图标。类型检查通过、build:node 通过。只推分支，未发版未部署。
+
 - 2026-12-10 12:34 `d27cb6d` — 通知渠道扩充（参考 baihu-panel，只收单 URL 简单渠道）：新增钉钉（含加签）、PushPlus、Server酱、PushMe、Gotify、ntfy，加上原有企业微信/飞书/Telegram/Bark/通用 JSON 共 11 种；邮件/短信/企业微信应用/微信公众号/WxPusher/VoceChat 等多字段渠道未收。令牌编码在渠道 URL 里，弹窗有格式提示。测试 227/227、类型检查通过、build:node 通过。曾发 v1.0.8.10（复用已删版号）但服务器本地旧 tag 冲突致拉取代码失败、自动回退；删版改发 v1.0.8.11 并给升级拉取加 `--force` 防同类冲突，随后站内升级部署。
 
 - 2026-12-10 12:07 `ae1c3e5` — 分支一并撤回 v1.0.8.9 内容：绿字改动与 WRITEBACK-TEMPLATE.md 移除，分支树与 v1.0.8.9 tag 一致（仅本条记录除外）。线上已回退 v1.0.8.9，v1.0.8.10 Release+tag 已删。
