@@ -66,7 +66,7 @@ export default function MonitorCard({ monitor: m, beats, probing, onToggle, onPr
         )}
         {m.avg_latency_24h !== null && <span className="tabular-nums">均 {m.avg_latency_24h}ms</span>}
         {m.enabled === 1 && m.next_run_at > 0 && (
-          <span className="ml-auto tabular-nums text-success">下次 {relativeTime(m.next_run_at)}</span>
+          <span className="ml-auto tabular-nums text-fg-subtle">下次 {relativeTime(m.next_run_at)}</span>
         )}
       </div>
 

@@ -55,7 +55,7 @@ export default function MonitorRow({ monitor: m, beats, probing, onToggle, onPro
         <div className="text-fg-muted">{describeMonitorSchedule(m)}</div>
         {m.enabled === 1 ? (
           <div className="mt-0.5 tabular-nums text-fg-muted">
-            下次 <span className="text-success">{relativeTime(m.next_run_at)}</span>
+            下次 <span className="text-fg-subtle">{relativeTime(m.next_run_at)}</span>
           </div>
         ) : (
           <div className="mt-0.5 text-fg-subtle">—</div>
