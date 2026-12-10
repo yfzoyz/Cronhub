@@ -111,4 +111,47 @@ githubRoutes.get("/workflows", async (c) => {
   return c.json({ ok: true, data: { workflows } });
 });
 
+/**
+ * 列出仓库的分支（供备份设置分支下拉）。分页上限同仓库列表；
+ * 分支名只回名字，选中或手填新分支名都由备份同步逻辑处理（不存在自动新建）。
+ */
+githubRoutes.get("/branches", async (c) => {
+  const repo = (c.req.query("repo") ?? "").trim();
+  if (!isValidRepo(repo)) {
+    return c.json({ ok: false, error: "请先选择账号并填写 owner/repo" }, 400);
+  }
+  const auth = await accountToken(c);
+  if (!auth.ok) {
+    if (auth.status === 400) return c.json({ ok: false, error: "请先选择账号并填写 owner/repo" }, 400);
+    return c.json({ ok: false, error: auth.error }, auth.status);
+  }
+
+  const branches: string[] = [];
+  const seen = new Set<string>();
+  for (let page = 1; page <= 10; page++) {
+    const res = await fetch(
+      `https://api.github.com/repos/${encodeRepo(repo)}/branches?per_page=100&page=${page}`,
+      { headers: githubHeaders(auth.token, false), signal: AbortSignal.timeout(15_000) },
+    ).catch(() => null);
+    if (!res) return c.json({ ok: false, error: "请求 GitHub 失败，请稍后重试" }, 502);
+    if (!res.ok) {
+      await drainBody(res);
+      if (res.status === 401) return c.json({ ok: false, error: "PAT 无效或已过期" }, 401);
+      if (res.status === 404) return c.json({ ok: false, error: "仓库不存在，或 PAT 无权访问该仓库" }, 404);
+      if (res.status === 403) return c.json({ ok: false, error: "PAT 缺少元数据读取权限（fine-grained 需勾选 Metadata: Read）" }, 403);
+      return c.json({ ok: false, error: `GitHub API ${res.status}` }, 502);
+    }
+    const data = (await res.json()) as Array<{ name?: unknown }>;
+    if (!Array.isArray(data)) return c.json({ ok: false, error: "GitHub 返回格式异常" }, 502);
+    for (const b of data) {
+      const name = typeof b.name === "string" ? b.name : "";
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      branches.push(name);
+    }
+    if (data.length < 100) break;
+  }
+  return c.json({ ok: true, data: { branches } });
+});
+
 export default githubRoutes;

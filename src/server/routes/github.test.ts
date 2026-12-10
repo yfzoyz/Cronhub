@@ -79,3 +79,25 @@ describe("/api/github/repos 仓库列表", () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe("/api/github/branches 分支列表", () => {
+  it("返回分支名并去重", async () => {
+    const env = await setup();
+    const fetchMock = vi.fn(async (_url: string) => jsonRes([
+      { name: "main" }, { name: "cronhub-ct8" }, { name: "main" }, { name: "" },
+    ]));
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await githubRoutes.request("/branches?account_id=1&repo=alice%2Fbackup", {}, env);
+    expect(res.status).toBe(200);
+    const body = await res.json() as { data: { branches: string[] } };
+    expect(body.data.branches).toEqual(["main", "cronhub-ct8"]);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/repos/alice/backup/branches");
+  });
+
+  it("仓库格式不对 400、仓库不存在 404", async () => {
+    const env = await setup();
+    vi.stubGlobal("fetch", vi.fn(async () => jsonRes({ message: "Not Found" }, 404)));
+    expect((await githubRoutes.request("/branches?account_id=1&repo=nope", {}, env)).status).toBe(400);
+    expect((await githubRoutes.request("/branches?account_id=1&repo=alice%2Fbackup", {}, env)).status).toBe(404);
+  });
+});

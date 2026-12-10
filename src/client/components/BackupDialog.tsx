@@ -7,6 +7,7 @@ import { Link } from "react-router-dom";
 import { errText, get, post } from "../api";
 import { Button, Dialog, Field, Input, Select, Switch, useConfirm } from "../ui";
 import type { Account } from "../types";
+import { BranchPicker, RepoPicker } from "./RepoPicker";
 import { sleep } from "../utils/sleep";
 import { fmtTimeTz } from "../utils/time";
 
@@ -51,6 +52,7 @@ export default function BackupDialog({ open, onClose }: Props) {
   const confirm = useConfirm();
   const [status, setStatus] = useState<BackupStatusData | null>(null);
   const [list, setList] = useState<BackupListData | null>(null);
+  const [listError, setListError] = useState("");
   const [enabled, setEnabled] = useState(false);
   const [time, setTime] = useState("02:30");
   const [timezone, setTimezone] = useState("Asia/Shanghai");
@@ -79,9 +81,14 @@ export default function BackupDialog({ open, onClose }: Props) {
       get<Account[]>("/api/accounts")
         .then(a => { if (alive.current) { setAccounts(a); setAccountsLoaded(true); } })
         .catch(() => {});
-      const l = await get<BackupListData>("/api/backup/list");
-      if (!alive.current) return;
-      setList(l);
+      setListError("");
+      get<BackupListData>("/api/backup/list")
+        .then(l => { if (alive.current) setList(l); })
+        .catch(err => {
+          if (!alive.current) return;
+          setList({ zips: [], tars: [] });
+          setListError(errText(err));
+        });
     } catch (err) {
       if (!alive.current) return;
       setError(errText(err));
@@ -292,15 +299,17 @@ export default function BackupDialog({ open, onClose }: Props) {
                 <div className="col-span-2">
                   <Field label="仓库">
                     {({ id, describedBy }) => (
-                      <Input id={id} autoComplete="off" placeholder="账号/仓库"
-                        aria-describedby={describedBy} value={repo} onChange={e => setRepo(e.target.value)} />
+                      <RepoPicker id={id} describedBy={describedBy}
+                        accountId={open ? accountId : 0} value={repo} placeholder="账号/仓库"
+                        onChange={setRepo} />
                     )}
                   </Field>
                 </div>
                 <Field label="分支">
                   {({ id, describedBy }) => (
-                    <Input id={id} autoComplete="off" placeholder="main"
-                      aria-describedby={describedBy} value={branch} onChange={e => setBranch(e.target.value)} />
+                    <BranchPicker id={id} describedBy={describedBy}
+                      accountId={open ? accountId : 0} repo={repo} value={branch} placeholder="main"
+                      onChange={setBranch} />
                   )}
                 </Field>
               </div>
@@ -329,6 +338,7 @@ export default function BackupDialog({ open, onClose }: Props) {
         <section className="space-y-3 border-t border-border pt-4">
           <h3 className="font-medium">恢复备份</h3>
           {!list && <p className="text-fg-muted">正在读取备份列表…</p>}
+          {listError && <p className="text-danger">读取备份列表失败：{listError}</p>}
           {list && list.zips.length === 0 && list.tars.length === 0 && (
             <p className="text-fg-muted">还没有可恢复的备份。</p>
           )}

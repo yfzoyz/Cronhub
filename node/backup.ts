@@ -900,7 +900,7 @@ export function validateRestoreTarget(sel: { file?: string; tar?: string }): {
  */
 export async function syncBackupRepo(
   repo: string,
-  deps: { home: string; backupDir?: string; exec?: ExecFn; token: string },
+  deps: { home: string; backupDir?: string; exec?: ExecFn; token: string; timeoutMs?: number },
   branch = "",
 ): Promise<void> {
   const parsed = parseBackupRepo(repo);
@@ -916,37 +916,37 @@ export async function syncBackupRepo(
   );
   if (!existsSync(join(dir, ".git"))) {
     if (branch) {
-      const r = await exec("git", ["clone", "-b", branch, remoteUrl, dir], { env });
+      const r = await exec("git", ["clone", "-b", branch, remoteUrl, dir], { env, timeout: deps.timeoutMs });
       if (!r.ok) {
         // 分支在远端还不存在：clone 默认分支，再新建本地分支
-        const r2 = await exec("git", ["clone", remoteUrl, dir], { env });
+        const r2 = await exec("git", ["clone", remoteUrl, dir], { env, timeout: deps.timeoutMs });
         if (!r2.ok) throw cloneFailed;
-        const r3 = await exec("git", ["-C", dir, "checkout", "-b", branch], { env });
+        const r3 = await exec("git", ["-C", dir, "checkout", "-b", branch], { env, timeout: deps.timeoutMs });
         if (!r3.ok) throw new Error("创建备份分支失败");
       }
     } else {
-      const r = await exec("git", ["clone", remoteUrl, dir], { env });
+      const r = await exec("git", ["clone", remoteUrl, dir], { env, timeout: deps.timeoutMs });
       if (!r.ok) throw cloneFailed;
     }
   } else if (branch) {
     // 换过备份仓库时旧克隆的 origin 还是旧地址：先改过来再 fetch，
     // 否则列表/恢复/备份全都还在读旧仓库
-    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env });
-    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env });
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env, timeout: deps.timeoutMs });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env, timeout: deps.timeoutMs });
     // fetch 失败不阻断：本地已有该分支时仍可切过去用（离线也能列出/恢复本地备份）
-    await exec("git", ["-C", dir, "fetch", "origin"], { env });
-    const co = await exec("git", ["-C", dir, "checkout", branch], { env });
+    await exec("git", ["-C", dir, "fetch", "origin"], { env, timeout: deps.timeoutMs });
+    const co = await exec("git", ["-C", dir, "checkout", branch], { env, timeout: deps.timeoutMs });
     if (!co.ok) {
-      const nb = await exec("git", ["-C", dir, "checkout", "-b", branch], { env });
+      const nb = await exec("git", ["-C", dir, "checkout", "-b", branch], { env, timeout: deps.timeoutMs });
       if (!nb.ok) throw new Error("切换备份分支失败");
     } else {
       // 切到已有的分支后拉一次；远端还没有该分支时失败不阻断
-      await exec("git", ["-C", dir, "pull", "--ff-only", "origin", branch], { env });
+      await exec("git", ["-C", dir, "pull", "--ff-only", "origin", branch], { env, timeout: deps.timeoutMs });
     }
   } else {
-    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env });
-    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env });
-    const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env });
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env, timeout: deps.timeoutMs });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env, timeout: deps.timeoutMs });
+    const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env, timeout: deps.timeoutMs });
     if (!r.ok) throw new Error("备份仓库更新失败");
   }
 }
@@ -1178,7 +1178,7 @@ export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): P
       if (repo) {
         await syncBackupRepo(
           repo,
-          { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token },
+          { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token, timeoutMs: 20_000 },
           branch,
         );
       }
