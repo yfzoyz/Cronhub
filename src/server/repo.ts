@@ -7,7 +7,7 @@ export const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 export const SLUG_RE = /^(?!-)[\w.\-/]+(?<![\/.])$/;
 
 /** 路径段不得为 `.`/`..`（防拼进 GitHub API URL 时路径穿越）。 */
-export function hasDotSegment(s: string): boolean {
+function hasDotSegment(s: string): boolean {
   return s.split("/").some((p) => p === "." || p === "..");
 }
 

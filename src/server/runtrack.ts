@@ -1,29 +1,25 @@
 // GitHub workflow 真实执行结果追踪。dispatch API 只返回 204（HTTP 层成功），
 // workflow 是否真的跑完、成败与否由本模块轮询 GitHub Runs API 回填到 runs 表的
-// gh_* 列。与调度器同样遵循「尽力而为」：任何 GitHub/D1 异常只影响本轮追踪，
+// gh_* 列。与调度器同样遵循「尽力而为」：任何 GitHub/数据库异常只影响本轮追踪，
 // 绝不外抛、绝不影响触发循环本身。
-import type { SubrequestBudget } from "./budget";
 import { decryptText } from "./crypto";
 import { getWorkflowRun, listWorkflowRuns, type WorkflowRunSummary } from "./github";
-import { notifyTargets, notifyWorkflowFailed, sendNotifications, type ChannelRow, type QueuedNotification } from "./notify";
+import { getChannels, notifyTargets, notifyWorkflowFailed, sendNotifications, type ChannelRow, type QueuedNotification } from "./notify";
+import { runPool } from "./pool";
 import type { AccountRow, Env, JobRow } from "./types";
 
 /** 触发后超过这么久仍没等到 workflow 完成（或连 run 都没匹配到）就放弃，
  *  gh_state 置 unknown 停止轮询。取 24h：GitHub run 排队极端情况可达数小时。 */
-export const TRACK_WINDOW_MS = 24 * 3600 * 1000;
+const TRACK_WINDOW_MS = 24 * 3600 * 1000;
 
 /** 匹配 run 的时间窗口下沿：dispatch created_at 与 run created_at 之间允许的
  *  时钟偏差 + GitHub 侧入队延迟。 */
 const CREATED_BEFORE_MS = 2 * 60 * 1000;
 
-/** 单轮追踪的 runs 上限：与任务派发/监控探测共享免费版单次调用 50
- * subrequest 预算，压到 20 防极端积压拖长 scheduled 并挤占配额。 */
+/** 单轮追踪的 runs 上限：压到 20 防极端积压拖长单轮调度。 */
 const TRACK_LIMIT = 20;
 /** 追踪并发度：串行 20 条最坏 20×15s 拖满墙钟，有界并发 5 压住窗口。 */
 const TRACK_CONCURRENCY = 5;
-
-/** GitHub 列表分页大小：窗口内匹配足够；长跑 run 掉出分页时走 getWorkflowRun 兜底 */
-const LIST_PER_PAGE = 20;
 
 type TrackRow = {
   run_id: number;
@@ -41,7 +37,7 @@ type TrackRow = {
   notify_channel_ids: string | null;
 };
 
-export type RunTrackResult = { matched: number; updated: number; expired: number };
+type RunTrackResult = { matched: number; updated: number; expired: number };
 
 /**
  * 一轮追踪：
@@ -52,15 +48,14 @@ export type RunTrackResult = { matched: number; updated: number; expired: number
  * 4. conclusion ≠ success 时按任务级渠道配置发 workflow_failed 告警；
  * 5. 超窗口的行置 unknown 停止追踪。
  *
- * 所有 D1/网络异常消化在本轮内，失败的部分下轮自然重试。
+ * 所有数据库/网络异常消化在本轮内，失败的部分下轮自然重试。
  */
 export async function pollGhRuns(
   env: Env,
   now: number = Date.now(),
   fetchFn: typeof fetch = fetch,
-  opts?: { waitUntil?: (p: Promise<unknown>) => void; budget?: SubrequestBudget },
+  opts?: { waitUntil?: (p: Promise<unknown>) => void },
 ): Promise<RunTrackResult> {
-  const budget = opts?.budget;
   const cutoff = now - TRACK_WINDOW_MS;
 
   // 待追踪行：只追成功触发的（触发本身失败没有 run 可言）；waiting/running 都查，
@@ -105,7 +100,7 @@ export async function pollGhRuns(
   }
   let channels: ChannelRow[] = [];
   try {
-    channels = await env.DB.prepare("SELECT * FROM notify_channels ORDER BY id").all<ChannelRow>().then((r) => r.results ?? []);
+    channels = await getChannels(env);
   } catch { /* 视同无渠道，只回填状态不发通知 */ }
 
   const notifications: QueuedNotification[] = [];
@@ -137,7 +132,7 @@ export async function pollGhRuns(
 
       if (row.gh_run_id) {
         // 已绑定：直接按 id 刷新（列表分页可能已覆盖不到长跑 run）。
-        const res = await getWorkflowRun(account.token, row.repo, row.gh_run_id, fetchFn, 15_000, { budget });
+        const res = await getWorkflowRun(account.token, row.repo, row.gh_run_id, fetchFn, 15_000);
         if (res.ok) current = res.run;
       } else {
         // 未绑定：在窗口内匹配。同 repo 共享同一次列表拉取（Promise 合并）。
@@ -148,11 +143,11 @@ export async function pollGhRuns(
             repo: row.repo,
             workflowId: row.trigger_type === "workflow_dispatch" ? row.workflow_id : null,
             event: row.trigger_type === "repository_dispatch" ? "repository_dispatch" : "workflow_dispatch",
-          }, fetchFn, 15_000, { budget }).then((res) => (res.ok ? res.runs : null));
+          }, fetchFn, 15_000).then((res) => (res.ok ? res.runs : null));
           repoListCache.set(cacheKey, listPromise);
         }
         const list = await listPromise;
-        if (!list) return; // GitHub 侧异常/预算耗尽：本轮跳过，下轮重试
+        if (!list) return; // GitHub 侧异常：本轮跳过，下轮重试
         current = await matchRun(row, list, env, now, claimedRunIds);
       }
 
@@ -207,19 +202,10 @@ export async function pollGhRuns(
       }
     } catch { /* 单行失败不影响其余行 */ }
   }
-  let nextRow = 0;
-  async function trackWorker(): Promise<void> {
-    while (nextRow < rows.length) {
-      const row = rows[nextRow++];
-      await processRow(row);
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(TRACK_CONCURRENCY, rows.length) }, () => trackWorker()),
-  );
+  await runPool(rows, TRACK_CONCURRENCY, processRow);
 
   // 告警收尾统一发送：有 waitUntil 就交给运行时收尾，否则就地等待。
-  const all = sendNotifications(notifications, channels, fetchFn, budget);
+  const all = sendNotifications(notifications, channels, fetchFn);
   if (opts?.waitUntil) opts.waitUntil(all);
   else await all;
 

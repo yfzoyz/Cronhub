@@ -1,14 +1,33 @@
-/** Workers Ratelimit binding（wrangler.jsonc ratelimits）。测试环境可不注入。 */
-type RateLimiterBinding = {
+/** 数据库预编译语句（node/database.ts 的 Prepared 与测试适配器同形）。 */
+export type DbStatement = {
+  bind(...params: unknown[]): DbStatement;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  first<T = Record<string, unknown>>(col?: string): Promise<T | null>;
+  run(): Promise<{ meta: { changes: number; last_row_id?: number } }>;
+};
+
+/** SQLite 数据库（node:sqlite 实现，见 node/database.ts）。 */
+export type Database = {
+  prepare(sql: string): DbStatement;
+  batch(stmts: DbStatement[]): Promise<unknown[]>;
+};
+
+/** 静态资源服务（本地文件 + SPA 回退，见 node/assets.ts）。 */
+export type Assets = {
+  fetch(req: Request): Promise<Response>;
+};
+
+/** 进程内限流（见 node/ratelimit.ts）。测试环境可不注入。 */
+type RateLimiter = {
   limit(key: { key: string }): Promise<{ success: boolean }>;
 };
 
 export type Env = {
-  DB: D1Database;
-  ASSETS: Fetcher;
+  DB: Database;
+  ASSETS: Assets;
   ADMIN_PASSWORD: string;
   TOKEN_ENC_KEY: string;
-  RATE_LIMITER?: RateLimiterBinding;
+  RATE_LIMITER?: RateLimiter;
 };
 
 export type AccountRow = {

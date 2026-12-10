@@ -1,7 +1,7 @@
 // SSRF 防护：监控探测与通知 Webhook 只允许访问公网 http(s) 地址。
 // 校验在创建/更新时做一次、真正 fetch 前再复验一次（防存量脏数据），
 // 重定向逐跳复验 Location。仅拦截 IP 字面量与明显内网主机名——
-// 域名解析到私网（DNS rebinding）在 Workers 里无法预解析，属于残余风险。
+// 域名解析到私网（DNS rebinding）不做预解析，属于残余风险。
 
 function ipv4ToInt(ip: string): number | null {
   const parts = ip.split(".");

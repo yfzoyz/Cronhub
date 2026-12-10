@@ -3,7 +3,7 @@ import { sha256Hex } from "../crypto";
 import type { ApiTokenRow, Env } from "../types";
 
 /** 脚本回写令牌校验：Bearer 头或 ?token= 查询参数 → SHA-256 哈希查库，命中后更新 last_used_at。
- * 认证前先按 IP 限流：无令牌洪水也会烧 D1 读数配额，按 IP 压到 5 次/分。 */
+ * 认证前先按 IP 限流：无令牌洪水也会烧数据库读，按 IP 压到 5 次/分。 */
 export function requireApiToken() {
   return createMiddleware<{ Bindings: Env }>(async (c, next) => {
     const rl = c.env.RATE_LIMITER;

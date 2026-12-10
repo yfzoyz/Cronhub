@@ -5,14 +5,11 @@ import { getAuthState } from "../settings";
 import { parseJsonObject } from "../body";
 import type { Env } from "../types";
 
-// 登录限速：按 IP 每 60 秒 5 次（配额在 wrangler.jsonc 的 ratelimits 里
-// 配置——binding 的 simple 变体只支持 10/60 秒窗口），走 Workers
-// Ratelimit binding——跨实例共享计数，实例重启不丢。限流在 PBKDF2
-// 验密之前执行（先占配额再算哈希），被限流的请求不再消耗 CPU 预算；
-// 成功登录也计入配额（5 次/分/IP 对单管理员足够）。原先的模块级内存
-// 计数有两个问题：多实例各自计数，分布式爆破轻松绕过；且不分 IP，
-// 攻击者错 5 次就把全局锁 10 分钟，等于把合法管理员也锁在门外。
-// 按 IP 仍有 NAT 共享出口的误伤可能，属该方案的固有取舍。
+// 登录限速：按 IP 每 60 秒 5 次，进程内滑动窗口计数（单进程部署，
+// 重启清零）。限流在 PBKDF2 验密之前执行（先占配额再算哈希），
+// 被限流的请求不再消耗 CPU；成功登录也计入配额（5 次/分/IP 对
+// 单管理员足够）。按 IP 计数避免攻击者错几次就把合法管理员锁在门外；
+// NAT 共享出口的误伤可能属该方案的固有取舍。
 const authRoutes = new Hono<{ Bindings: Env }>();
 
 authRoutes.post("/login", async (c) => {

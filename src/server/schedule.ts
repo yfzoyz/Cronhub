@@ -1,6 +1,6 @@
 import { nextCronTime, parseCron } from "./cron";
 
-export type Unit = "m" | "h" | "d" | "s";
+type Unit = "m" | "h" | "d" | "s";
 export type ScheduleRule =
   // jitter_minutes：以 cron 基准时刻为中心，前后 N 分钟内随机触发
   // （实际时刻 = 基准 ± N 分钟内均匀抽取，带秒级随机；缺省/0 = 不随机，
@@ -14,7 +14,7 @@ export type ScheduleRule =
   // 崩溃/未配置）时按兜底间隔再次触发，永不断链。
   | { type: "script"; fallback_hours: number };
 
-export const UNIT_MS: Record<Unit, number> = { m: 60_000, h: 3_600_000, d: 86_400_000, s: 1_000 };
+const UNIT_MS: Record<Unit, number> = { m: 60_000, h: 3_600_000, d: 86_400_000, s: 1_000 };
 
 /** IANA 时区名是否可用（运行时全 ICU 下等价于该时区是否存在） */
 export function isValidTimezone(tz: string): boolean {

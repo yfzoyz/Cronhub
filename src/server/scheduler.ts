@@ -1,21 +1,21 @@
-import type { SubrequestBudget } from "./budget";
 import { computeNextRun, validateSchedule } from "./schedule";
 import { decryptText } from "./crypto";
 import { triggerGithub } from "./github";
 import { notifyAccountInvalid, notifyJobAutoPaused, notifyJobFailed, notifyTargets, sendNotifications, getChannels, type ChannelRow, type QueuedNotification } from "./notify";
+import { runPool } from "./pool";
 import { pollGhRuns } from "./runtrack";
 import { DEFAULT_RUN_RETENTION_DAYS, KEY_RUNS_RETENTION, KEY_SCHEDULER_HEARTBEAT, cleanupOldRows, getAutoPauseThreshold, setSetting } from "./settings";
 import type { AccountRow, Env, JobRow } from "./types";
 
 /** 运行记录来源：schedule=定时调度 / manual=手动触发 / monitor=监控联动 */
-export type TriggerSource = "schedule" | "manual" | "monitor";
+type TriggerSource = "schedule" | "manual" | "monitor";
 
-export type TriggerOutcome = { ok: boolean; httpStatus: number; error?: string; budgetExhausted?: boolean };
+type TriggerOutcome = { ok: boolean; httpStatus: number; error?: string };
 
 /** 单轮调度的派发并发度：见 runDueJobs 内注释 */
 const SCHEDULE_CONCURRENCY = 8;
 
-/** scheduled 入口的等待钩子（ExecutionContext 的结构子集），便于测试注入 */
+/** 调度收尾的等待钩子：尾巴任务挂上去后台跑，便于测试注入 */
 export type WaitUntilHost = { waitUntil(promise: Promise<unknown>): void };
 
 async function recordRun(env: Env, jobId: number, source: TriggerSource, status: string, httpStatus: number, error: string | null) {
@@ -29,13 +29,11 @@ async function recordRun(env: Env, jobId: number, source: TriggerSource, status:
     .run();
 }
 
-export async function dispatchJob(
+async function dispatchJob(
   env: Env,
   job: JobRow,
   account: AccountRow,
   source: TriggerSource,
-  // 共享子请求预算：唤醒路径传入（reserved=调用方已预占首个 fetch 名额）
-  opts?: { budget?: SubrequestBudget; reserved?: boolean },
 ): Promise<TriggerOutcome> {
   let token: string;
   try {
@@ -52,11 +50,7 @@ export async function dispatchJob(
     eventType: job.event_type,
     ref: job.ref,
     inputsJson: job.inputs_json,
-  }, fetch, 15_000, 1_000, opts);
-  // 预算耗尽不是派发失败：不写运行记录、不计失败计数，任务留到下轮再跑
-  if (!result.ok && result.budgetExhausted) {
-    return { ok: false, httpStatus: 0, error: result.error, budgetExhausted: true };
-  }
+  }, fetch, 15_000, 1_000);
   await recordRun(env, job.id, source, result.ok ? "success" : "failed", result.httpStatus, result.ok ? null : result.error);
   if (!result.ok && result.httpStatus === 401) {
     await env.DB.prepare("UPDATE accounts SET status='invalid', updated_at=? WHERE id=?")
@@ -70,7 +64,6 @@ export async function triggerJobOnce(
   env: Env,
   jobId: number,
   source: TriggerSource,
-  budget?: SubrequestBudget,
 ): Promise<TriggerOutcome | { notFound: true }> {
   const job = await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(jobId).first<JobRow>();
   if (!job) return { notFound: true };
@@ -79,15 +72,13 @@ export async function triggerJobOnce(
     await recordRun(env, job.id, source, "failed", 0, "账号不存在");
     return { ok: false, httpStatus: 0, error: "账号不存在" };
   }
-  return dispatchJob(env, job, account, source, { budget });
+  return dispatchJob(env, job, account, source);
 }
 
 export async function runDueJobs(
   env: Env,
   now: number = Date.now(),
   ctx?: WaitUntilHost,
-  // 一次唤醒的共享子请求预算（见 budget.ts）；不传时行为与改造前一致
-  budget?: SubrequestBudget,
 ): Promise<{ triggered: number; failed: number }> {
   // 心跳：写在本轮扫描之前——即使中途被杀也已落库，仪表盘据此展示调度器
   // 是否存活。写失败不影响本轮调度，下轮再写。
@@ -96,7 +87,7 @@ export async function runDueJobs(
   } catch { /* 心跳失败可忽略 */ }
 
   // 告警配置整轮读一次：渠道未配置时，计数与自动停用照常进行，只是不发消息。
-  // D1 瞬时错误视同无渠道，不阻断调度。
+  // 数据库瞬时错误视同无渠道，不阻断调度。
   let channels: ChannelRow[] = [];
   try {
     channels = await getChannels(env);
@@ -106,8 +97,7 @@ export async function runDueJobs(
   // PAT 失效按账号去重：同一失效账号的多个任务在同轮失败只推一条
   const invalidNotified = new Set<number>();
 
-  // 单轮上限 30：与监控探测（10）、结果追踪（20）共享免费版单次调用
-  // 50 subrequest 预算，任务派发本身每任务 1~2 次请求，30 已是上限。
+  // 单轮上限 30：积压时分轮派发，避免单轮拖太久。
   const due = await env.DB.prepare(
     "SELECT * FROM jobs WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at ASC LIMIT 30",
   )
@@ -121,8 +111,8 @@ export async function runDueJobs(
   /** 处理单个到期任务。所有异常都在这里消化，绝不外抛。 */
   async function processJob(job: JobRow): Promise<void> {
     // 逐任务 try/catch：单个任务抛异常（schedule_json 损坏、cron 无可达触发时间、
-    // 瞬时 D1 错误等）只计为 failed，不影响其余任务触发与后续 90 天清理，
-    // 防止单任务异常导致整个调度循环中止、scheduled handler reject。
+    // 瞬时数据库错误等）只计为 failed，不影响其余任务触发与后续 90 天清理，
+    // 防止单任务异常导致整个调度循环中止。
     try {
       const v = validateSchedule(JSON.parse(job.schedule_json));
       if (!v.ok) {
@@ -138,9 +128,6 @@ export async function runDueJobs(
       // 一轮逐个补发积压的每一次（补偿式连发）。
       let newNext = computeNextRun(v.rule, job.next_run_at, Math.random, job.timezone ?? undefined, { fromActual: true });
       if (newNext <= now) newNext = computeNextRun(v.rule, now, Math.random, job.timezone ?? undefined);
-      // 预算预占须在乐观锁认领之前：耗尽时直接返回，任务保持到期状态留到
-      // 下一分钟，不推进 next_run_at、不计失败（认领后才发现没预算会丢跑）
-      if (budget && !budget.tryAcquire()) return;
       const claim = await env.DB.prepare(
         "UPDATE jobs SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1",
       )
@@ -154,7 +141,7 @@ export async function runDueJobs(
         failed++;
         return;
       }
-      const result = await dispatchJob(env, job, account, "schedule", { budget, reserved: !!budget });
+      const result = await dispatchJob(env, job, account, "schedule");
       if (result.ok) {
         triggered++;
         // 成功即清零连续失败计数（非零才写，避免每轮多余写入）
@@ -219,32 +206,20 @@ export async function runDueJobs(
     }
   }
 
-  // 有界并发派发：单任务最坏 15s 超时 ×2 + 1s 重试间隔 ≈ 31s，串行 50 个可拖满
-  // cron 触发 15 分钟的墙钟上限——排在后面的任务被杀，且已认领（next_run_at 已
-  // 推进）未派发的会被静默丢跑。并发 8 把最坏情况压到约 4 分钟；认领是乐观锁，
-  // worker 之间、并发实例之间都不会重复触发。
-  let next = 0;
-  async function worker(): Promise<void> {
-    while (next < rows.length) {
-      const job = rows[next++];
-      await processJob(job);
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(SCHEDULE_CONCURRENCY, rows.length) }, () => worker()),
-  );
+  // 有界并发派发：单任务最坏 15s 超时 ×2 + 1s 重试间隔 ≈ 31s，串行会拖满
+  // 单轮调度。并发 8 压住最坏耗时；认领是乐观锁，并发实例之间不会重复触发。
+  await runPool(rows, SCHEDULE_CONCURRENCY, processJob);
 
-  // 告警统一在派发收尾后发送，不阻塞触发本身：scheduled 路径挂 waitUntil 交给
+  // 告警统一在派发收尾后发送，不阻塞触发本身：调度路径挂 waitUntil 交给
   // 运行时收尾，无 ctx 的调用方（测试/手动路径）就地等待。allSettled 保证单条
   // 发送失败不影响其余；sendNotify 内部已吞掉网络异常。
   // 同一个收尾钩子里无条件执行 GitHub workflow 结果追踪轮询（waiting 匹配 /
   // running 刷新 / 失败告警）——追踪回填服务于界面展示，不依赖渠道是否配置。
   const tail = (async () => {
-    await sendNotifications(notifications, channels, fetch, budget);
+    await sendNotifications(notifications, channels, fetch);
     try {
       await pollGhRuns(env, now, fetch, {
         waitUntil: ctx ? ctx.waitUntil.bind(ctx) : undefined,
-        budget,
       });
     } catch { /* 追踪失败不影响调度 */ }
   })();

@@ -1,7 +1,8 @@
-// settings 表读写 + 认证状态的 isolate 级缓存。
-// 缓存只为给 requireAuth 省一次 D1 读：每个 isolate 每 10 秒最多回源一次；
-// 改密路由写库后立即失效本 isolate 缓存，其他 isolate 最迟 10 秒内收敛
-// （跨 isolate 无共享失效通道，靠 TTL 收敛）。
+// settings 表读写 + 认证状态的进程内缓存。
+// 缓存只为给 requireAuth 省一次数据库读：每 10 秒最多回源一次；
+// 改密路由写库后立即失效缓存。
+import type { Hono } from "hono";
+import { parseJsonObject } from "./body";
 import type { Env } from "./types";
 
 export const KEY_PASSWORD_HASH = "admin_password_hash";
@@ -58,7 +59,7 @@ export async function getAutoPauseThreshold(env: Env): Promise<number> {
     const v = Number(await getSetting(env, KEY_AUTO_PAUSE_THRESHOLD));
     return Number.isInteger(v) && v >= 0 && v <= 100 ? v : 0;
   } catch {
-    return 0; // D1 瞬时错误视同未开启，不阻断调度
+    return 0; // 数据库瞬时错误视同未开启，不阻断调度
   }
 }
 
@@ -95,9 +96,44 @@ export async function cleanupOldRows(
     .run();
 }
 
+/** 注册保留期 GET/PUT + 立即清理三条路由（runs / heartbeats 共用）。
+ * failedOnly=true 时清理接口额外支持只删失败行（runs 专用分支）。 */
+export function registerRetentionRoutes(
+  routes: Hono<{ Bindings: Env }>,
+  opts: { key: string; defaultDays: number; table: "runs" | "heartbeats"; failedOnly?: boolean },
+): void {
+  const col = opts.table === "runs" ? "triggered_at" : "created_at";
+  routes.get("/retention", async (c) => {
+    const days = await getRetentionDays(c.env, opts.key, opts.defaultDays);
+    return c.json({ ok: true, data: { days } });
+  });
+  routes.put("/retention", async (c) => {
+    const body = (await parseJsonObject(c)) as { days?: unknown } | null;
+    const parsed = parseRetentionDays(body);
+    if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
+    await setSetting(c.env, opts.key, String(parsed.days));
+    return c.json({ ok: true, data: { days: parsed.days } });
+  });
+  routes.post("/cleanup", async (c) => {
+    const body = (await parseJsonObject(c)) as { days?: unknown; failedOnly?: unknown } | null;
+    if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
+    // days 显式给出时必须合法，不再静默回退默认（缺省才用默认保留期）
+    if (body.days !== undefined && (!Number.isInteger(body.days) || (body.days as number) < 1 || (body.days as number) > 3650)) {
+      return c.json({ ok: false, error: "保留期必须是 1-3650 的整数（天）" }, 400);
+    }
+    const days = body.days === undefined ? opts.defaultDays : (body.days as number);
+    const cutoff = Date.now() - days * 24 * 3600 * 1000;
+    const failedOnly = opts.failedOnly === true && body.failedOnly === true;
+    const r = await c.env.DB.prepare(
+      `DELETE FROM ${opts.table} WHERE ${col} < ?${failedOnly ? " AND status='failed'" : ""}`,
+    ).bind(cutoff).run();
+    return c.json({ ok: true, data: { deleted: r.meta.changes ?? 0 } });
+  });
+}
+
 // ---- 公开状态页（单页）：配置 JSON 存 settings，损坏按未启用处理 ----
 
-export const KEY_STATUS_PAGE = "status_page";
+const KEY_STATUS_PAGE = "status_page";
 
 export type StatusPageConfig = {
   /** 1 = 对外开放 */
