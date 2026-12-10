@@ -178,7 +178,7 @@ export default function Dashboard() {
               : `调度器 ${relativeTime(Math.min(hb, Date.now()))}活动${stale ? "，定时触发可能已停止" : ""}`}
             {isNode && (
               <span className="text-fg-subtle">
-                · 保活：外部监控每分钟访问 <code className="font-mono">/api/auth/me</code>（期望 401，不带令牌）
+                · 保活：外部监控每分钟访问 <code className="font-mono">{window.location.origin}/api/auth/me</code>（期望 401）
               </span>
             )}
           </p>
