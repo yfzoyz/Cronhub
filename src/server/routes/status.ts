@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { fetchLatestBeats, type BeatRow } from "../beats";
-import { fetchMonitorStats, type MonitorStatsRow } from "../monitor-stats";
+import { fetchMonitorStats, uptimePct, type MonitorStatsRow } from "../monitor-stats";
 import { getStatusPage } from "../settings";
 import type { Env, MonitorRow } from "../types";
 
@@ -46,7 +46,6 @@ statusRoutes.get("/:slug", async (c) => {
     ]);
   }
 
-  const pct = (t: unknown, u: unknown) => (Number(t) > 0 ? Math.round((Number(u) / Number(t)) * 100) : null);
   const monitors = enabledIds.map((id) => {
     const m = monitorById.get(id)!;
     const s = statsById.get(id);
@@ -54,8 +53,8 @@ statusRoutes.get("/:slug", async (c) => {
       id: m.id,
       name: m.name,
       status: m.status,
-      uptime_24h: pct(s?.t24, s?.u24),
-      uptime_7d: pct(s?.t7, s?.u7),
+      uptime_24h: uptimePct(s?.t24, s?.u24),
+      uptime_7d: uptimePct(s?.t7, s?.u7),
       avg_latency_24h: s?.avg_latency_24h ?? null,
       beats: (beatsById.get(id) ?? []).map((b) => ({
         created_at: b.created_at,

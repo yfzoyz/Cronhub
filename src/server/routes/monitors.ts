@@ -1,10 +1,10 @@
 import { Hono } from "hono";
 import { fetchLatestBeats } from "../beats";
 import { normalizeExpectedCodes, probeAndRecord } from "../monitor";
-import { fetchMonitorStats } from "../monitor-stats";
-import { isValidTimezone, validateSchedule } from "../schedule";
-import { assertChannelsExist, findMissingIds } from "./jobs";
-import { DEFAULT_HEARTBEAT_RETENTION_DAYS, KEY_HEARTBEATS_RETENTION, getRetentionDays, getStatusPage, parseRetentionDays, setSetting, setStatusPage } from "../settings";
+import { fetchMonitorStats, uptimePct } from "../monitor-stats";
+import { validateSchedule } from "../schedule";
+import { assertChannelsExist, enabledFlag, findMissingIds, notifyFlag, parseNotifyChannelIds, parseTimezoneField, registerReorderRoute } from "./jobs";
+import { DEFAULT_HEARTBEAT_RETENTION_DAYS, KEY_HEARTBEATS_RETENTION, getStatusPage, registerRetentionRoutes, setStatusPage } from "../settings";
 import { checkPublicUrl, isDangerousHeader } from "../ssrf";
 import { parseIdParam, parseJsonObject } from "../body";
 import type { Env, MonitorRow } from "../types";
@@ -137,13 +137,9 @@ export function validateMonitorBody(body: Record<string, unknown>, existingSched
     return { ok: false, error: "失败阈值应为 1-10 的整数" };
   }
 
-  const enabled = body.enabled === 0 || body.enabled === false ? 0 : 1;
-  const notify = body.notify === 1 || body.notify === true ? 1 : 0;
-  let notify_channel_ids: string | null = null;
-  if (Array.isArray(body.notify_channel_ids)) {
-    const ids = [...new Set(body.notify_channel_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
-    notify_channel_ids = ids.length ? JSON.stringify(ids) : null;
-  }
+  const enabled = enabledFlag(body.enabled);
+  const notify = notifyFlag(body.notify);
+  const notify_channel_ids = parseNotifyChannelIds(body.notify_channel_ids);
 
   // 联动任务：可空；非空时必须是正整数（存在性在路由里查库校验）
   const parseJobId = (v: unknown): number | null => {
@@ -179,11 +175,9 @@ export function validateMonitorBody(body: Record<string, unknown>, existingSched
   if (pause_end && !/^([01]\d|2[0-3]):[0-5]\d$/.test(pause_end)) return { ok: false, error: "暂停结束时间格式应为 HH:MM" };
   if (pause_start && pause_start === pause_end) return { ok: false, error: "暂停时段起止相同" };
 
-  let timezone: string | null = null;
-  if (typeof body.timezone === "string" && body.timezone.trim()) {
-    timezone = body.timezone.trim();
-    if (!isValidTimezone(timezone)) return { ok: false, error: "时区名称无效（应为 IANA 时区，如 Asia/Shanghai）" };
-  }
+  const tz = parseTimezoneField(body.timezone);
+  if (!tz.ok) return { ok: false, error: tz.error };
+  const timezone = tz.value;
 
   return {
     ok: true,
@@ -233,9 +227,8 @@ monitorRoutes.get("/", async (c) => {
       avg_latency_24h: (s?.avg_latency_24h as number | null) ?? null,
       // 旧版数字（0 = 任意 2xx）统一规范为新字符串形式，前端表单直接可用
       expected_status: normalizeExpectedCodes(row.expected_status),
-      // 无数据时为 null（前端隐藏，避免 0% 误读为「全部离线」）
-      uptime_24h: total24 > 0 ? Math.round((up24 / total24) * 100) : null,
-      uptime_7d: total7d > 0 ? Math.round((up7d / total7d) * 100) : null,
+      uptime_24h: uptimePct(total24, up24),
+      uptime_7d: uptimePct(total7d, up7d),
     };
   });
   return c.json({ ok: true, data: list });
@@ -254,33 +247,11 @@ monitorRoutes.get("/beats", async (c) => {
   return c.json({ ok: true, data: out });
 });
 
-// ---- 心跳保留期与清理（约定同 /api/runs/retention | /cleanup）----
-
-monitorRoutes.get("/retention", async (c) => {
-  const days = await getRetentionDays(c.env, KEY_HEARTBEATS_RETENTION, DEFAULT_HEARTBEAT_RETENTION_DAYS);
-  return c.json({ ok: true, data: { days } });
-});
-
-monitorRoutes.put("/retention", async (c) => {
-  const body = (await parseJsonObject(c)) as { days?: unknown } | null;
-  const parsed = parseRetentionDays(body);
-  if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
-  await setSetting(c.env, KEY_HEARTBEATS_RETENTION, String(parsed.days));
-  return c.json({ ok: true, data: { days: parsed.days } });
-});
-
-// 立即按保留天数清理全部监控的心跳；日常自动清理由调度器每轮执行
-monitorRoutes.post("/cleanup", async (c) => {
-  const body = (await parseJsonObject(c)) as { days?: unknown } | null;
-  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
-  // days 显式给出时必须合法，不再静默回退默认（缺省才用默认保留期）
-  if (body.days !== undefined && (!Number.isInteger(body.days) || (body.days as number) < 1 || (body.days as number) > 3650)) {
-    return c.json({ ok: false, error: "保留期必须是 1-3650 的整数（天）" }, 400);
-  }
-  const days = body.days === undefined ? DEFAULT_HEARTBEAT_RETENTION_DAYS : (body.days as number);
-  const cutoff = Date.now() - days * 24 * 3600 * 1000;
-  const r = await c.env.DB.prepare("DELETE FROM heartbeats WHERE created_at < ?").bind(cutoff).run();
-  return c.json({ ok: true, data: { deleted: r.meta.changes ?? 0 } });
+// 心跳保留期与清理（约定同 /api/runs/retention | /cleanup）；日常自动清理由调度器每轮执行
+registerRetentionRoutes(monitorRoutes, {
+  key: KEY_HEARTBEATS_RETENTION,
+  defaultDays: DEFAULT_HEARTBEAT_RETENTION_DAYS,
+  table: "heartbeats",
 });
 
 monitorRoutes.post("/", async (c) => {
@@ -309,26 +280,7 @@ monitorRoutes.post("/", async (c) => {
   return c.json({ ok: true, data: monitor }, 201);
 });
 
-// 手动拖动排序：ids 为拖动后的完整顺序，依次写入 sort_order 0..n-1。
-// 必须注册在 PUT /:id 之前，否则 "reorder" 会被当作 id。
-monitorRoutes.put("/reorder", async (c) => {
-  const body = await parseJsonObject(c);
-  const ids = body?.ids;
-  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000
-    || !ids.every((x) => Number.isInteger(x) && (x as number) > 0)
-    || new Set(ids).size !== ids.length) {
-    return c.json({ ok: false, error: "ids 必须是不重复的正整数数组" }, 400);
-  }
-  const found = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM monitors WHERE id IN (${ids.map(() => "?").join(",")})`,
-  ).bind(...ids).first<{ n: number }>();
-  if (!found || found.n !== ids.length) {
-    return c.json({ ok: false, error: "监控不存在" }, 404);
-  }
-  await c.env.DB.batch(ids.map((id, i) =>
-    c.env.DB.prepare("UPDATE monitors SET sort_order=? WHERE id=?").bind(i, id)));
-  return c.json({ ok: true, data: { ids } });
-});
+registerReorderRoute(monitorRoutes, "monitors", "监控不存在");
 
 monitorRoutes.put("/:id", async (c) => {
   const id = parseIdParam(c);
@@ -406,13 +358,12 @@ monitorRoutes.get("/:id/stats", async (c) => {
   if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   const now = Date.now();
   const s = (await fetchMonitorStats(c.env, [id], now, true)).get(id);
-  const pct = (t: number, u: number) => (t > 0 ? Math.round((u / t) * 100) : null);
   return c.json({
     ok: true,
     data: {
-      uptime_24h: pct((s?.t24 ?? 0), (s?.u24 ?? 0)),
-      uptime_7d: pct((s?.t7 ?? 0), (s?.u7 ?? 0)),
-      uptime_30d: pct((s?.t30 ?? 0), (s?.u30 ?? 0)),
+      uptime_24h: uptimePct((s?.t24 ?? 0), (s?.u24 ?? 0)),
+      uptime_7d: uptimePct((s?.t7 ?? 0), (s?.u7 ?? 0)),
+      uptime_30d: uptimePct((s?.t30 ?? 0), (s?.u30 ?? 0)),
       hb_24h_total: s?.t24 ?? 0,
       avg_latency_24h: s?.avg_latency_24h ?? null,
       max_latency_24h: s?.max_latency_24h ?? null,

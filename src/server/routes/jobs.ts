@@ -26,6 +26,52 @@ export async function assertChannelsExist(env: Env, idsJson: string | null): Pro
   return missing.length ? `通知渠道不存在（id: ${missing.join(", ")}），请重新选择` : null;
 }
 
+/** 布尔归一：enabled 缺省开（仅 0/false 关），notify 缺省关（仅 1/true 开）。任务/监控共用。 */
+export const enabledFlag = (v: unknown): number => (v === 0 || v === false ? 0 : 1);
+export const notifyFlag = (v: unknown): number => (v === 1 || v === true ? 1 : 0);
+
+/** 通知渠道多选解析：正整数去重后序列化 JSON；缺省/空 = 全部渠道（NULL）。 */
+export function parseNotifyChannelIds(v: unknown): string | null {
+  if (!Array.isArray(v)) return null;
+  const ids = [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  return ids.length ? JSON.stringify(ids) : null;
+}
+
+/** 时区字段校验：空 = NULL，非空必须是合法 IANA 时区名。 */
+export function parseTimezoneField(v: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (typeof v !== "string" || !v.trim()) return { ok: true, value: null };
+  const timezone = v.trim();
+  if (!isValidTimezone(timezone)) return { ok: false, error: "时区名称无效（应为 IANA 时区，如 Asia/Shanghai）" };
+  return { ok: true, value: timezone };
+}
+
+/** 手动拖动排序路由：ids 为拖动后的完整顺序，依次写入 sort_order 0..n-1。
+ * 必须注册在 PUT /:id 之前，否则 "reorder" 会被当作 id。 */
+export function registerReorderRoute(
+  routes: Hono<{ Bindings: Env }>,
+  table: "jobs" | "monitors",
+  notFoundError: string,
+): void {
+  routes.put("/reorder", async (c) => {
+    const body = await parseJsonObject(c);
+    const ids = body?.ids;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000
+      || !ids.every((x) => Number.isInteger(x) && (x as number) > 0)
+      || new Set(ids).size !== ids.length) {
+      return c.json({ ok: false, error: "ids 必须是不重复的正整数数组" }, 400);
+    }
+    const found = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM ${table} WHERE id IN (${ids.map(() => "?").join(",")})`,
+    ).bind(...ids).first<{ n: number }>();
+    if (!found || found.n !== ids.length) {
+      return c.json({ ok: false, error: notFoundError }, 404);
+    }
+    await c.env.DB.batch(ids.map((id, i) =>
+      c.env.DB.prepare(`UPDATE ${table} SET sort_order=? WHERE id=?`).bind(i, id)));
+    return c.json({ ok: true, data: { ids } });
+  });
+}
+
 type JobInput = {
   name: string;
   account_id: number;
@@ -79,20 +125,13 @@ function validateJobBody(body: Record<string, unknown>): { ok: true; data: JobIn
   const sv = validateSchedule(body.schedule);
   if (!sv.ok) return { ok: false, error: sv.error };
 
-  const enabled = body.enabled === 0 || body.enabled === false ? 0 : 1;
+  const enabled = enabledFlag(body.enabled);
   // 失败通知默认关闭，需要显式开启
-  const notify = body.notify === 1 || body.notify === true ? 1 : 0;
-  // 失败通知渠道：数组（可多选）序列化为 JSON；缺省/空数组 = 全部渠道（NULL）
-  let notify_channel_ids: string | null = null;
-  if (Array.isArray(body.notify_channel_ids)) {
-    const ids = [...new Set(body.notify_channel_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
-    notify_channel_ids = ids.length ? JSON.stringify(ids) : null;
-  }
-  let timezone: string | null = null;
-  if (typeof body.timezone === "string" && body.timezone.trim()) {
-    timezone = body.timezone.trim();
-    if (!isValidTimezone(timezone)) return { ok: false, error: "时区名称无效（应为 IANA 时区，如 Asia/Shanghai）" };
-  }
+  const notify = notifyFlag(body.notify);
+  const notify_channel_ids = parseNotifyChannelIds(body.notify_channel_ids);
+  const tz = parseTimezoneField(body.timezone);
+  if (!tz.ok) return { ok: false, error: tz.error };
+  const timezone = tz.value;
   return { ok: true, data: { name, account_id, repo, trigger_type, workflow_id, event_type, ref, inputs_json, notify, notify_channel_ids, timezone }, schedule: sv.rule, enabled };
 }
 
@@ -124,26 +163,7 @@ jobRoutes.post("/", async (c) => {
   return c.json({ ok: true, data: job }, 201);
 });
 
-// 手动拖动排序：ids 为拖动后的完整顺序，依次写入 sort_order 0..n-1。
-// 必须注册在 PUT /:id 之前，否则 "reorder" 会被当作 id。
-jobRoutes.put("/reorder", async (c) => {
-  const body = await parseJsonObject(c);
-  const ids = body?.ids;
-  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000
-    || !ids.every((x) => Number.isInteger(x) && (x as number) > 0)
-    || new Set(ids).size !== ids.length) {
-    return c.json({ ok: false, error: "ids 必须是不重复的正整数数组" }, 400);
-  }
-  const found = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM jobs WHERE id IN (${ids.map(() => "?").join(",")})`,
-  ).bind(...ids).first<{ n: number }>();
-  if (!found || found.n !== ids.length) {
-    return c.json({ ok: false, error: "任务不存在" }, 404);
-  }
-  await c.env.DB.batch(ids.map((id, i) =>
-    c.env.DB.prepare("UPDATE jobs SET sort_order=? WHERE id=?").bind(i, id)));
-  return c.json({ ok: true, data: { ids } });
-});
+registerReorderRoute(jobRoutes, "jobs", "任务不存在");
 
 jobRoutes.put("/:id", async (c) => {
   const id = parseIdParam(c);

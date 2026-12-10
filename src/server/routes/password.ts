@@ -4,7 +4,7 @@ import { getAuthState, invalidateAuthState, KEY_PASSWORD_HASH, KEY_SESSION_EPOCH
 import { parseJsonObject } from "../body";
 import type { Env } from "../types";
 
-// 修改管理员密码。挂在 requireAuth 之后（worker.ts 的 protectedApi），
+// 修改管理员密码。挂在 requireAuth 之后（app.ts 的 protectedApi），
 // 只需要当前会话有效 + 当前密码正确。
 const passwordRoutes = new Hono<{ Bindings: Env }>();
 

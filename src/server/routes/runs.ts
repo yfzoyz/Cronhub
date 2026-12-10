@@ -1,7 +1,6 @@
 import { Hono } from "hono";
-import { DEFAULT_RUN_RETENTION_DAYS, KEY_RUNS_RETENTION, getRetentionDays, parseRetentionDays, setSetting } from "../settings";
+import { DEFAULT_RUN_RETENTION_DAYS, KEY_RUNS_RETENTION, registerRetentionRoutes } from "../settings";
 import type { Env } from "../types";
-import { parseJsonObject } from "../body";
 
 const runRoutes = new Hono<{ Bindings: Env }>();
 const PAGE_SIZE = 50;
@@ -64,33 +63,11 @@ runRoutes.get("/", async (c) => {
   return c.json({ ok: true, data: { total: cnt?.cnt ?? 0, page, rows: rows.results ?? [] } });
 });
 
-runRoutes.get("/retention", async (c) => {
-  const days = await getRetentionDays(c.env, KEY_RUNS_RETENTION, DEFAULT_RUN_RETENTION_DAYS);
-  return c.json({ ok: true, data: { days } });
-});
-
-runRoutes.put("/retention", async (c) => {
-  const body = (await parseJsonObject(c)) as { days?: unknown } | null;
-  const parsed = parseRetentionDays(body);
-  if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
-  await setSetting(c.env, KEY_RUNS_RETENTION, String(parsed.days));
-  return c.json({ ok: true, data: { days: parsed.days } });
-});
-
-runRoutes.post("/cleanup", async (c) => {
-  const body = (await parseJsonObject(c)) as { days?: unknown; failedOnly?: unknown } | null;
-  if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
-  // days 显式给出时必须合法，不再静默回退默认（缺省才用默认保留期）
-  if (body.days !== undefined && (!Number.isInteger(body.days) || (body.days as number) < 1 || (body.days as number) > 3650)) {
-    return c.json({ ok: false, error: "保留期必须是 1-3650 的整数（天）" }, 400);
-  }
-  const days = body.days === undefined ? DEFAULT_RUN_RETENTION_DAYS : (body.days as number);
-  const failedOnly = body.failedOnly === true;
-  const cutoff = Date.now() - days * 24 * 3600 * 1000;
-  const r = failedOnly
-    ? await c.env.DB.prepare("DELETE FROM runs WHERE triggered_at < ? AND status='failed'").bind(cutoff).run()
-    : await c.env.DB.prepare("DELETE FROM runs WHERE triggered_at < ?").bind(cutoff).run();
-  return c.json({ ok: true, data: { deleted: r.meta.changes ?? 0 } });
+registerRetentionRoutes(runRoutes, {
+  key: KEY_RUNS_RETENTION,
+  defaultDays: DEFAULT_RUN_RETENTION_DAYS,
+  table: "runs",
+  failedOnly: true,
 });
 
 export default runRoutes;

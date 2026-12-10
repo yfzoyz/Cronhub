@@ -3768,6 +3768,25 @@ function generateApiToken() {
   return `chb_${b64urlEncode(bytes)}`;
 }
 
+// src/server/body.ts
+async function parseJsonObject(c) {
+  let value;
+  try {
+    value = await c.req.json();
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  return value;
+}
+function parseIdParam(c) {
+  const raw2 = c.req.param("id");
+  if (!raw2 || !/^\d+$/.test(raw2)) return null;
+  const id = Number(raw2);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  return id;
+}
+
 // src/server/settings.ts
 var KEY_PASSWORD_HASH = "admin_password_hash";
 var KEY_SESSION_EPOCH = "session_epoch";
@@ -3826,6 +3845,34 @@ async function cleanupOldRows(env2, table, key, defaultDays, now) {
   const col = table === "runs" ? "triggered_at" : "created_at";
   await env2.DB.prepare(`DELETE FROM ${table} WHERE ${col} < ?`).bind(now - retentionDays * 24 * 3600 * 1e3).run();
 }
+function registerRetentionRoutes(routes, opts) {
+  const col = opts.table === "runs" ? "triggered_at" : "created_at";
+  routes.get("/retention", async (c) => {
+    const days = await getRetentionDays(c.env, opts.key, opts.defaultDays);
+    return c.json({ ok: true, data: { days } });
+  });
+  routes.put("/retention", async (c) => {
+    const body = await parseJsonObject(c);
+    const parsed = parseRetentionDays(body);
+    if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
+    await setSetting(c.env, opts.key, String(parsed.days));
+    return c.json({ ok: true, data: { days: parsed.days } });
+  });
+  routes.post("/cleanup", async (c) => {
+    const body = await parseJsonObject(c);
+    if (!body) return c.json({ ok: false, error: "\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61" }, 400);
+    if (body.days !== void 0 && (!Number.isInteger(body.days) || body.days < 1 || body.days > 3650)) {
+      return c.json({ ok: false, error: "\u4FDD\u7559\u671F\u5FC5\u987B\u662F 1-3650 \u7684\u6574\u6570\uFF08\u5929\uFF09" }, 400);
+    }
+    const days = body.days === void 0 ? opts.defaultDays : body.days;
+    const cutoff = Date.now() - days * 24 * 3600 * 1e3;
+    const failedOnly = opts.failedOnly === true && body.failedOnly === true;
+    const r = await c.env.DB.prepare(
+      `DELETE FROM ${opts.table} WHERE ${col} < ?${failedOnly ? " AND status='failed'" : ""}`
+    ).bind(cutoff).run();
+    return c.json({ ok: true, data: { deleted: r.meta.changes ?? 0 } });
+  });
+}
 var KEY_STATUS_PAGE = "status_page";
 async function getStatusPage(env2) {
   const raw2 = await getSetting(env2, KEY_STATUS_PAGE);
@@ -3843,25 +3890,6 @@ async function setStatusPage(env2, config) {
 }
 function invalidateAuthState() {
   cache = null;
-}
-
-// src/server/body.ts
-async function parseJsonObject(c) {
-  let value;
-  try {
-    value = await c.req.json();
-  } catch {
-    return null;
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  return value;
-}
-function parseIdParam(c) {
-  const raw2 = c.req.param("id");
-  if (!raw2 || !/^\d+$/.test(raw2)) return null;
-  const id = Number(raw2);
-  if (!Number.isSafeInteger(id) || id <= 0) return null;
-  return id;
 }
 
 // src/server/routes/auth.ts
@@ -3931,27 +3959,30 @@ function parsePayloadJson(json2) {
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error("inputs/payload \u5FC5\u987B\u662F JSON \u5BF9\u8C61");
   return v;
 }
-function encodeRepo(repo) {
-  const parts = repo.split("/");
-  if (parts.length !== 2 || parts.some((p) => !p || p === "." || p === ".." || /[?#\\]/.test(p))) {
-    throw new Error("\u4ED3\u5E93\u683C\u5F0F\u5E94\u4E3A owner/repo");
+function encodePathSegments(value, error, exactParts) {
+  const parts = value.split("/");
+  if (exactParts !== void 0 && parts.length !== exactParts || parts.some((p) => !p || p === "." || p === ".." || /[?#\\]/.test(p))) {
+    throw new Error(error);
   }
   return parts.map(encodeURIComponent).join("/");
 }
-function encodeWorkflowId(workflowId) {
-  const parts = workflowId.split("/");
-  if (parts.some((p) => !p || p === "." || p === ".." || /[?#\\]/.test(p))) {
-    throw new Error("workflow \u6587\u4EF6\u540D\u975E\u6CD5");
-  }
-  return parts.map(encodeURIComponent).join("/");
-}
+var encodeRepo = (repo) => encodePathSegments(repo, "\u4ED3\u5E93\u683C\u5F0F\u5E94\u4E3A owner/repo", 2);
+var encodeWorkflowId = (workflowId) => encodePathSegments(workflowId, "workflow \u6587\u4EF6\u540D\u975E\u6CD5");
 var githubHeaders = (token, contentType2 = true) => ({
   Authorization: `Bearer ${token}`,
   Accept: "application/vnd.github+json",
   ...contentType2 ? { "Content-Type": "application/json" } : {},
   "User-Agent": "cronjob-scheduler"
 });
-async function triggerGithub(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, retryDelayMs = 1e3, opts) {
+async function githubError(res) {
+  let msg = await res.text();
+  try {
+    msg = JSON.parse(msg).message ?? msg;
+  } catch {
+  }
+  return `GitHub API ${res.status}: ${msg}`.slice(0, 500);
+}
+async function triggerGithub(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, retryDelayMs = 1e3) {
   let url;
   let body;
   try {
@@ -3966,14 +3997,7 @@ async function triggerGithub(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, ret
   } catch (e) {
     return { ok: false, httpStatus: 0, error: e.message };
   }
-  let reserved = opts?.reserved ?? false;
   const once = async () => {
-    if (opts?.budget) {
-      if (reserved) reserved = false;
-      else if (!opts.budget.tryAcquire()) {
-        return { ok: false, httpStatus: 0, error: "\u5B50\u8BF7\u6C42\u9884\u7B97\u8017\u5C3D\uFF0C\u672C\u8F6E\u8DF3\u8FC7", budgetExhausted: true };
-      }
-    }
     try {
       const res = await fetchFn(url, {
         method: "POST",
@@ -3985,21 +4009,15 @@ async function triggerGithub(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, ret
         await drainBody(res);
         return { ok: true, httpStatus: 204 };
       }
-      let msg = await res.text();
-      try {
-        msg = JSON.parse(msg).message ?? msg;
-      } catch {
-      }
-      return { ok: false, httpStatus: res.status, error: `GitHub API ${res.status}: ${msg}`.slice(0, 500) };
+      return { ok: false, httpStatus: res.status, error: await githubError(res) };
     } catch (e) {
       return { ok: false, httpStatus: 0, error: `\u8BF7\u6C42\u5931\u8D25: ${e.message}`.slice(0, 500) };
     }
   };
   let result = await once();
-  if (!result.ok && !result.budgetExhausted && (result.httpStatus === 0 || result.httpStatus === 429 || result.httpStatus >= 500)) {
+  if (!result.ok && (result.httpStatus === 0 || result.httpStatus === 429 || result.httpStatus >= 500)) {
     await new Promise((r) => setTimeout(r, retryDelayMs));
-    const retry = await once();
-    if (retry.ok || !retry.budgetExhausted) result = retry;
+    result = await once();
   }
   return result;
 }
@@ -4019,7 +4037,18 @@ async function verifyGithubToken(token, fetchFn = fetch) {
     return { ok: false, error: `\u8BF7\u6C42\u5931\u8D25: ${e.message}` };
   }
 }
-async function listWorkflowRuns(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, opts) {
+function mapWorkflowRun(r) {
+  return {
+    run_id: r.id,
+    created_at: Date.parse(r.created_at),
+    updated_at: Date.parse(r.updated_at),
+    head_branch: r.head_branch,
+    status: r.status,
+    conclusion: r.conclusion,
+    html_url: r.html_url
+  };
+}
+async function listWorkflowRuns(token, cfg2, fetchFn = fetch, timeoutMs = 15e3) {
   const params = new URLSearchParams({ per_page: "20" });
   if (cfg2.event) params.set("event", cfg2.event);
   let base;
@@ -4028,63 +4057,32 @@ async function listWorkflowRuns(token, cfg2, fetchFn = fetch, timeoutMs = 15e3, 
   } catch (e) {
     return { ok: false, error: e.message };
   }
-  if (opts?.budget && !opts.budget.tryAcquire()) return { ok: false, error: "\u5B50\u8BF7\u6C42\u9884\u7B97\u8017\u5C3D" };
   try {
     const res = await fetchFn(`${base}?${params}`, {
       headers: githubHeaders(token),
       signal: AbortSignal.timeout(timeoutMs)
     });
     if (!res.ok) {
-      let msg = await res.text();
-      try {
-        msg = JSON.parse(msg).message ?? msg;
-      } catch {
-      }
-      return { ok: false, error: `GitHub API ${res.status}: ${msg}`.slice(0, 500) };
+      return { ok: false, error: await githubError(res) };
     }
     const data = await res.json();
-    const runs = (data.workflow_runs ?? []).map((r) => ({
-      run_id: r.id,
-      created_at: Date.parse(r.created_at),
-      updated_at: Date.parse(r.updated_at),
-      head_branch: r.head_branch,
-      status: r.status,
-      conclusion: r.conclusion,
-      html_url: r.html_url
-    }));
+    const runs = (data.workflow_runs ?? []).map(mapWorkflowRun);
     return { ok: true, runs: runs.filter((r) => Number.isFinite(r.created_at)) };
   } catch (e) {
     return { ok: false, error: `\u8BF7\u6C42\u5931\u8D25: ${e.message}` };
   }
 }
-async function getWorkflowRun(token, repo, runId, fetchFn = fetch, timeoutMs = 15e3, opts) {
-  if (opts?.budget && !opts.budget.tryAcquire()) return { ok: false, error: "\u5B50\u8BF7\u6C42\u9884\u7B97\u8017\u5C3D" };
+async function getWorkflowRun(token, repo, runId, fetchFn = fetch, timeoutMs = 15e3) {
   try {
     const res = await fetchFn(`https://api.github.com/repos/${encodeRepo(repo)}/actions/runs/${encodeURIComponent(String(runId))}`, {
       headers: githubHeaders(token),
       signal: AbortSignal.timeout(timeoutMs)
     });
     if (!res.ok) {
-      let msg = await res.text();
-      try {
-        msg = JSON.parse(msg).message ?? msg;
-      } catch {
-      }
-      return { ok: false, error: `GitHub API ${res.status}: ${msg}`.slice(0, 500) };
+      return { ok: false, error: await githubError(res) };
     }
     const r = await res.json();
-    return {
-      ok: true,
-      run: {
-        run_id: r.id,
-        created_at: Date.parse(r.created_at),
-        updated_at: Date.parse(r.updated_at),
-        head_branch: r.head_branch,
-        status: r.status,
-        conclusion: r.conclusion,
-        html_url: r.html_url
-      }
-    };
+    return { ok: true, run: mapWorkflowRun(r) };
   } catch (e) {
     return { ok: false, error: `\u8BF7\u6C42\u5931\u8D25: ${e.message}` };
   }
@@ -4665,10 +4663,9 @@ ${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML" }) };
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify(p) };
   }
 }
-async function sendNotify(cfg2, payload, fetchFn = fetch, timeoutMs = 8e3, budget) {
+async function sendNotify(cfg2, payload, fetchFn = fetch, timeoutMs = 8e3) {
   const req = await buildNotifyRequest(cfg2, payload);
   if (!checkPublicUrl(req.url, true).ok) return false;
-  if (budget && !budget.tryAcquire()) return false;
   try {
     const res = await fetchFn(req.url, {
       method: "POST",
@@ -4696,11 +4693,11 @@ function notifyTargets(row, channels) {
     return channels;
   }
 }
-async function sendNotifications(notifications, channels, fetchFn, budget) {
+async function sendNotifications(notifications, channels, fetchFn) {
   if (notifications.length === 0 || channels.length === 0) return;
   const sends = [];
   for (const n of notifications) {
-    for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetchFn, 8e3, budget));
+    for (const ch of n.channels) sends.push(sendNotify(ch, n.payload, fetchFn, 8e3));
   }
   await Promise.allSettled(sends);
 }
@@ -4750,13 +4747,23 @@ function notifyTest(p) {
   return compose2("test", `[${p.channelName}] [\u{1F514} \u8FDE\u901A\u6B63\u5E38]`);
 }
 
+// src/server/pool.ts
+async function runPool(items, concurrency, fn) {
+  let next = 0;
+  async function worker() {
+    while (next < items.length) await fn(items[next++]);
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, () => worker())
+  );
+}
+
 // src/server/runtrack.ts
 var TRACK_WINDOW_MS = 24 * 3600 * 1e3;
 var CREATED_BEFORE_MS = 2 * 60 * 1e3;
 var TRACK_LIMIT = 20;
 var TRACK_CONCURRENCY = 5;
 async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
-  const budget = opts?.budget;
   const cutoff = now - TRACK_WINDOW_MS;
   const due = await env2.DB.prepare(
     `SELECT r.id AS run_id, r.job_id, r.triggered_at, r.gh_run_id, r.gh_state,
@@ -4795,7 +4802,7 @@ async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
   }
   let channels = [];
   try {
-    channels = await env2.DB.prepare("SELECT * FROM notify_channels ORDER BY id").all().then((r) => r.results ?? []);
+    channels = await getChannels(env2);
   } catch {
   }
   const notifications = [];
@@ -4814,7 +4821,7 @@ async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
       if (!account) return;
       let current = null;
       if (row.gh_run_id) {
-        const res = await getWorkflowRun(account.token, row.repo, row.gh_run_id, fetchFn, 15e3, { budget });
+        const res = await getWorkflowRun(account.token, row.repo, row.gh_run_id, fetchFn, 15e3);
         if (res.ok) current = res.run;
       } else {
         const cacheKey2 = `${row.account_id ?? 0}|${row.repo}|${row.trigger_type}|${row.workflow_id ?? ""}`;
@@ -4824,7 +4831,7 @@ async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
             repo: row.repo,
             workflowId: row.trigger_type === "workflow_dispatch" ? row.workflow_id : null,
             event: row.trigger_type === "repository_dispatch" ? "repository_dispatch" : "workflow_dispatch"
-          }, fetchFn, 15e3, { budget }).then((res) => res.ok ? res.runs : null);
+          }, fetchFn, 15e3).then((res) => res.ok ? res.runs : null);
           repoListCache.set(cacheKey2, listPromise);
         }
         const list = await listPromise;
@@ -4867,17 +4874,8 @@ async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
     } catch {
     }
   }
-  let nextRow = 0;
-  async function trackWorker() {
-    while (nextRow < rows.length) {
-      const row = rows[nextRow++];
-      await processRow(row);
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(TRACK_CONCURRENCY, rows.length) }, () => trackWorker())
-  );
-  const all = sendNotifications(notifications, channels, fetchFn, budget);
+  await runPool(rows, TRACK_CONCURRENCY, processRow);
+  const all = sendNotifications(notifications, channels, fetchFn);
   if (opts?.waitUntil) opts.waitUntil(all);
   else await all;
   return result;
@@ -4920,7 +4918,7 @@ async function recordRun(env2, jobId, source, status, httpStatus, error) {
     "INSERT INTO runs (job_id, triggered_at, source, status, http_status, error_message, gh_state) VALUES (?,?,?,?,?,?,?)"
   ).bind(jobId, Date.now(), source, status, httpStatus, error, ghState).run();
 }
-async function dispatchJob(env2, job, account, source, opts) {
+async function dispatchJob(env2, job, account, source) {
   let token;
   try {
     token = await decryptText(account.token_encrypted, env2.TOKEN_ENC_KEY);
@@ -4936,17 +4934,14 @@ async function dispatchJob(env2, job, account, source, opts) {
     eventType: job.event_type,
     ref: job.ref,
     inputsJson: job.inputs_json
-  }, fetch, 15e3, 1e3, opts);
-  if (!result.ok && result.budgetExhausted) {
-    return { ok: false, httpStatus: 0, error: result.error, budgetExhausted: true };
-  }
+  }, fetch, 15e3, 1e3);
   await recordRun(env2, job.id, source, result.ok ? "success" : "failed", result.httpStatus, result.ok ? null : result.error);
   if (!result.ok && result.httpStatus === 401) {
     await env2.DB.prepare("UPDATE accounts SET status='invalid', updated_at=? WHERE id=?").bind(Date.now(), account.id).run();
   }
   return { ok: result.ok, httpStatus: result.httpStatus, error: result.ok ? void 0 : result.error };
 }
-async function triggerJobOnce(env2, jobId, source, budget) {
+async function triggerJobOnce(env2, jobId, source) {
   const job = await env2.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(jobId).first();
   if (!job) return { notFound: true };
   const account = await env2.DB.prepare("SELECT * FROM accounts WHERE id=?").bind(job.account_id).first();
@@ -4954,9 +4949,9 @@ async function triggerJobOnce(env2, jobId, source, budget) {
     await recordRun(env2, job.id, source, "failed", 0, "\u8D26\u53F7\u4E0D\u5B58\u5728");
     return { ok: false, httpStatus: 0, error: "\u8D26\u53F7\u4E0D\u5B58\u5728" };
   }
-  return dispatchJob(env2, job, account, source, { budget });
+  return dispatchJob(env2, job, account, source);
 }
-async function runDueJobs(env2, now = Date.now(), ctx2, budget) {
+async function runDueJobs(env2, now = Date.now(), ctx2) {
   try {
     await setSetting(env2, KEY_SCHEDULER_HEARTBEAT, String(now));
   } catch {
@@ -4986,7 +4981,6 @@ async function runDueJobs(env2, now = Date.now(), ctx2, budget) {
       }
       let newNext = computeNextRun(v.rule, job.next_run_at, Math.random, job.timezone ?? void 0, { fromActual: true });
       if (newNext <= now) newNext = computeNextRun(v.rule, now, Math.random, job.timezone ?? void 0);
-      if (budget && !budget.tryAcquire()) return;
       const claim = await env2.DB.prepare(
         "UPDATE jobs SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1"
       ).bind(newNext, now, job.id, job.next_run_at).run();
@@ -4997,7 +4991,7 @@ async function runDueJobs(env2, now = Date.now(), ctx2, budget) {
         failed++;
         return;
       }
-      const result = await dispatchJob(env2, job, account, "schedule", { budget, reserved: !!budget });
+      const result = await dispatchJob(env2, job, account, "schedule");
       if (result.ok) {
         triggered++;
         if ((job.fail_streak ?? 0) !== 0) {
@@ -5046,22 +5040,12 @@ async function runDueJobs(env2, now = Date.now(), ctx2, budget) {
       }
     }
   }
-  let next = 0;
-  async function worker() {
-    while (next < rows.length) {
-      const job = rows[next++];
-      await processJob(job);
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(SCHEDULE_CONCURRENCY, rows.length) }, () => worker())
-  );
+  await runPool(rows, SCHEDULE_CONCURRENCY, processJob);
   const tail = (async () => {
-    await sendNotifications(notifications, channels, fetch, budget);
+    await sendNotifications(notifications, channels, fetch);
     try {
       await pollGhRuns(env2, now, fetch, {
-        waitUntil: ctx2 ? ctx2.waitUntil.bind(ctx2) : void 0,
-        budget
+        waitUntil: ctx2 ? ctx2.waitUntil.bind(ctx2) : void 0
       });
     } catch {
     }
@@ -5106,6 +5090,36 @@ async function assertChannelsExist(env2, idsJson) {
   const missing = await findMissingIds(env2, "notify_channels", ids);
   return missing.length ? `\u901A\u77E5\u6E20\u9053\u4E0D\u5B58\u5728\uFF08id: ${missing.join(", ")}\uFF09\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9` : null;
 }
+var enabledFlag = (v) => v === 0 || v === false ? 0 : 1;
+var notifyFlag = (v) => v === 1 || v === true ? 1 : 0;
+function parseNotifyChannelIds(v) {
+  if (!Array.isArray(v)) return null;
+  const ids = [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  return ids.length ? JSON.stringify(ids) : null;
+}
+function parseTimezoneField(v) {
+  if (typeof v !== "string" || !v.trim()) return { ok: true, value: null };
+  const timezone = v.trim();
+  if (!isValidTimezone(timezone)) return { ok: false, error: "\u65F6\u533A\u540D\u79F0\u65E0\u6548\uFF08\u5E94\u4E3A IANA \u65F6\u533A\uFF0C\u5982 Asia/Shanghai\uFF09" };
+  return { ok: true, value: timezone };
+}
+function registerReorderRoute(routes, table, notFoundError) {
+  routes.put("/reorder", async (c) => {
+    const body = await parseJsonObject(c);
+    const ids = body?.ids;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1e3 || !ids.every((x) => Number.isInteger(x) && x > 0) || new Set(ids).size !== ids.length) {
+      return c.json({ ok: false, error: "ids \u5FC5\u987B\u662F\u4E0D\u91CD\u590D\u7684\u6B63\u6574\u6570\u6570\u7EC4" }, 400);
+    }
+    const found = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM ${table} WHERE id IN (${ids.map(() => "?").join(",")})`
+    ).bind(...ids).first();
+    if (!found || found.n !== ids.length) {
+      return c.json({ ok: false, error: notFoundError }, 404);
+    }
+    await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare(`UPDATE ${table} SET sort_order=? WHERE id=?`).bind(i, id)));
+    return c.json({ ok: true, data: { ids } });
+  });
+}
 function validateJobBody(body) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || name.length > 100) return { ok: false, error: "\u4EFB\u52A1\u540D\u5FC5\u586B\uFF08\u2264100 \u5B57\uFF09" };
@@ -5141,18 +5155,12 @@ function validateJobBody(body) {
   }
   const sv = validateSchedule(body.schedule);
   if (!sv.ok) return { ok: false, error: sv.error };
-  const enabled = body.enabled === 0 || body.enabled === false ? 0 : 1;
-  const notify = body.notify === 1 || body.notify === true ? 1 : 0;
-  let notify_channel_ids = null;
-  if (Array.isArray(body.notify_channel_ids)) {
-    const ids = [...new Set(body.notify_channel_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
-    notify_channel_ids = ids.length ? JSON.stringify(ids) : null;
-  }
-  let timezone = null;
-  if (typeof body.timezone === "string" && body.timezone.trim()) {
-    timezone = body.timezone.trim();
-    if (!isValidTimezone(timezone)) return { ok: false, error: "\u65F6\u533A\u540D\u79F0\u65E0\u6548\uFF08\u5E94\u4E3A IANA \u65F6\u533A\uFF0C\u5982 Asia/Shanghai\uFF09" };
-  }
+  const enabled = enabledFlag(body.enabled);
+  const notify = notifyFlag(body.notify);
+  const notify_channel_ids = parseNotifyChannelIds(body.notify_channel_ids);
+  const tz = parseTimezoneField(body.timezone);
+  if (!tz.ok) return { ok: false, error: tz.error };
+  const timezone = tz.value;
   return { ok: true, data: { name, account_id, repo, trigger_type, workflow_id, event_type, ref, inputs_json, notify, notify_channel_ids, timezone }, schedule: sv.rule, enabled };
 }
 jobRoutes.get("/", async (c) => {
@@ -5194,21 +5202,7 @@ jobRoutes.post("/", async (c) => {
   ).first();
   return c.json({ ok: true, data: job }, 201);
 });
-jobRoutes.put("/reorder", async (c) => {
-  const body = await parseJsonObject(c);
-  const ids = body?.ids;
-  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1e3 || !ids.every((x) => Number.isInteger(x) && x > 0) || new Set(ids).size !== ids.length) {
-    return c.json({ ok: false, error: "ids \u5FC5\u987B\u662F\u4E0D\u91CD\u590D\u7684\u6B63\u6574\u6570\u6570\u7EC4" }, 400);
-  }
-  const found = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM jobs WHERE id IN (${ids.map(() => "?").join(",")})`
-  ).bind(...ids).first();
-  if (!found || found.n !== ids.length) {
-    return c.json({ ok: false, error: "\u4EFB\u52A1\u4E0D\u5B58\u5728" }, 404);
-  }
-  await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare("UPDATE jobs SET sort_order=? WHERE id=?").bind(i, id)));
-  return c.json({ ok: true, data: { ids } });
-});
+registerReorderRoute(jobRoutes, "jobs", "\u4EFB\u52A1\u4E0D\u5B58\u5728");
 jobRoutes.put("/:id", async (c) => {
   const id = parseIdParam(c);
   if (id === null) return c.json({ ok: false, error: "id \u5FC5\u987B\u662F\u6B63\u6574\u6570" }, 400);
@@ -5301,28 +5295,6 @@ async function fetchLatestBeats(env2, monitorIds, per) {
   return out;
 }
 
-// src/server/budget.ts
-var WAKE_FETCH_BUDGET = 40;
-var SubrequestBudget = class {
-  constructor(limit = WAKE_FETCH_BUDGET) {
-    this.limit = limit;
-  }
-  limit;
-  used = 0;
-  /** 预占一次 fetch 名额；已耗尽返回 false（调用方应跳过本次请求） */
-  tryAcquire() {
-    if (this.used >= this.limit) return false;
-    this.used++;
-    return true;
-  }
-};
-var BudgetExhaustedError = class extends Error {
-  constructor() {
-    super("\u5B50\u8BF7\u6C42\u9884\u7B97\u8017\u5C3D");
-    this.name = "BudgetExhaustedError";
-  }
-};
-
 // src/server/monitor.ts
 var PROBE_CONCURRENCY = 5;
 var PROBES_PER_WAKE = 10;
@@ -5362,13 +5334,10 @@ function linkUrlLabel(raw2) {
     return "\u89E6\u53D1URL";
   }
 }
-async function triggerLinkUrl(rawUrl, fetchFn = fetch, budget, timeoutMs = 1e4) {
+async function triggerLinkUrl(rawUrl, fetchFn = fetch, timeoutMs = 1e4) {
   const label = linkUrlLabel(rawUrl);
   const urlCheck = checkPublicUrl(rawUrl);
   if (!urlCheck.ok) return { ok: false, label, error: `URL \u4E0D\u5B89\u5168\uFF1A${urlCheck.error}` };
-  if (budget && !budget.tryAcquire()) {
-    return { ok: false, label, error: "\u5B50\u8BF7\u6C42\u9884\u7B97\u8017\u5C3D\uFF0CURL \u89E6\u53D1\u8DF3\u8FC7" };
-  }
   try {
     let target = urlCheck.url.href;
     let res = await fetchFn(target, {
@@ -5386,7 +5355,6 @@ async function triggerLinkUrl(rawUrl, fetchFn = fetch, budget, timeoutMs = 1e4) 
         await drainBody(res);
         return { ok: false, label, error: `\u91CD\u5B9A\u5411\u76EE\u6807\u4E0D\u5B89\u5168\uFF1A${hopCheck.error}` };
       }
-      if (budget && !budget.tryAcquire()) break;
       await drainBody(res);
       target = hopCheck.url.href;
       res = await fetchFn(target, {
@@ -5470,13 +5438,12 @@ function stripSensitiveHeaders(headers) {
   }
   return out;
 }
-async function probeMonitor(monitor, fetchFn = fetch, budget, reserved = false) {
+async function probeMonitor(monitor, fetchFn = fetch) {
   const started = performance.now();
   const urlCheck = checkPublicUrl(monitor.url);
   if (!urlCheck.ok) {
     return { status: "down", http_status: null, latency_ms: 0, error: `URL \u4E0D\u5B89\u5168\uFF1A${urlCheck.error}` };
   }
-  if (budget && !reserved && !budget.tryAcquire()) throw new BudgetExhaustedError();
   let headers = { ...DEFAULT_HEADERS };
   if (monitor.headers_json) {
     try {
@@ -5507,7 +5474,6 @@ async function probeMonitor(monitor, fetchFn = fetch, budget, reserved = false) 
         await drainBody(res);
         return { status: "down", http_status: res.status, latency_ms: Math.round(performance.now() - started), error: `\u91CD\u5B9A\u5411\u76EE\u6807\u4E0D\u5B89\u5168\uFF1A${hopCheck.error}` };
       }
-      if (budget && !budget.tryAcquire()) break;
       await drainBody(res);
       if (next.origin !== new URL(target).origin) headers = stripSensitiveHeaders(headers);
       target = hopCheck.url.href;
@@ -5555,8 +5521,8 @@ async function probeMonitor(monitor, fetchFn = fetch, budget, reserved = false) 
   }
   return { status: "up", http_status: res.status, latency_ms: latency, error: null };
 }
-async function probeAndRecord(env2, monitor, now, source, fetchFn = fetch, budget, reserved = false) {
-  const result = await probeMonitor(monitor, fetchFn, budget, reserved);
+async function probeAndRecord(env2, monitor, now, source, fetchFn = fetch) {
+  const result = await probeMonitor(monitor, fetchFn);
   await env2.DB.prepare(
     "INSERT INTO heartbeats (monitor_id, created_at, status, http_status, latency_ms, error_message) VALUES (?,?,?,?,?,?)"
   ).bind(monitor.id, now, result.status, result.http_status, result.latency_ms, result.error).run();
@@ -5595,7 +5561,7 @@ async function probeAndRecord(env2, monitor, now, source, fetchFn = fetch, budge
       linkError = "\u8054\u52A8\u4EFB\u52A1\u4E0D\u5B58\u5728\uFF08\u53EF\u80FD\u5DF2\u88AB\u5220\u9664\uFF09";
     } else {
       try {
-        const r = await triggerJobOnce(env2, linkJobId, "monitor", budget);
+        const r = await triggerJobOnce(env2, linkJobId, "monitor");
         if ("notFound" in r) linkError = "\u8054\u52A8\u4EFB\u52A1\u4E0D\u5B58\u5728";
         else if (!r.ok) linkError = r.error ?? "\u89E6\u53D1\u5931\u8D25";
         else linkJobName = job.name;
@@ -5608,7 +5574,7 @@ async function probeAndRecord(env2, monitor, now, source, fetchFn = fetch, budge
   let linkUrlError = null;
   const linkUrl = downTransition ? monitor.on_down_url : upTransition ? monitor.on_up_url : null;
   if (linkUrl) {
-    const r = await triggerLinkUrl(linkUrl, fetchFn, budget);
+    const r = await triggerLinkUrl(linkUrl, fetchFn);
     if (r.ok) linkUrlLabel2 = r.label;
     else linkUrlError = r.error ?? "\u8BBF\u95EE\u5931\u8D25";
   }
@@ -5628,7 +5594,7 @@ function nextProbeAt(monitor, now) {
   if (next <= now) next = computeNextRun(v.rule, now, Math.random, monitor.timezone ?? void 0);
   return { kind: "ok", nextRunAt: next };
 }
-async function runDueMonitors(env2, now = Date.now(), ctx2, budget) {
+async function runDueMonitors(env2, now = Date.now(), ctx2) {
   const due = await env2.DB.prepare(
     "SELECT * FROM monitors WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at ASC LIMIT ?"
   ).bind(now, PROBES_PER_WAKE).all();
@@ -5659,12 +5625,11 @@ async function runDueMonitors(env2, now = Date.now(), ctx2, budget) {
         return;
       }
       newNext = probe.kind === "ok" ? probe.nextRunAt : now + monitor.interval_seconds * 1e3;
-      if (budget && !budget.tryAcquire()) return;
       const claim = await env2.DB.prepare(
         "UPDATE monitors SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1"
       ).bind(newNext, now, monitor.id, monitor.next_run_at).run();
       if ((claim.meta.changes ?? 0) !== 1) return;
-      const outcome = await probeAndRecord(env2, monitor, now, "schedule", fetch, budget, !!budget);
+      const outcome = await probeAndRecord(env2, monitor, now, "schedule", fetch);
       probed++;
       if (outcome.result.status === "down") down++;
       const mChannels = notifyTargets(monitor, channels);
@@ -5721,7 +5686,6 @@ async function runDueMonitors(env2, now = Date.now(), ctx2, budget) {
         }
       }
     } catch (e) {
-      if (e instanceof BudgetExhaustedError) return;
       down++;
       try {
         await env2.DB.prepare(
@@ -5731,18 +5695,9 @@ async function runDueMonitors(env2, now = Date.now(), ctx2, budget) {
       }
     }
   }
-  let next = 0;
-  async function worker() {
-    while (next < rows.length) {
-      const monitor = rows[next++];
-      await processMonitor(monitor);
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(PROBE_CONCURRENCY, rows.length) }, () => worker())
-  );
+  await runPool(rows, PROBE_CONCURRENCY, processMonitor);
   const tail = (async () => {
-    await sendNotifications(notifications, channels, fetch, budget);
+    await sendNotifications(notifications, channels, fetch);
   })();
   if (ctx2) ctx2.waitUntil(tail);
   else await tail;
@@ -5755,6 +5710,9 @@ async function runDueMonitors(env2, now = Date.now(), ctx2, budget) {
 
 // src/server/monitor-stats.ts
 var DAY = 24 * 3600 * 1e3;
+function uptimePct(total, up) {
+  return Number(total) > 0 ? Math.round(Number(up) / Number(total) * 100) : null;
+}
 async function fetchMonitorStats(env2, ids, now, with30d = false) {
   const out = /* @__PURE__ */ new Map();
   if (ids.length === 0) return out;
@@ -5881,13 +5839,9 @@ function validateMonitorBody(body, existingScheduleJson) {
   if (!Number.isInteger(fail_threshold) || fail_threshold < 1 || fail_threshold > 10) {
     return { ok: false, error: "\u5931\u8D25\u9608\u503C\u5E94\u4E3A 1-10 \u7684\u6574\u6570" };
   }
-  const enabled = body.enabled === 0 || body.enabled === false ? 0 : 1;
-  const notify = body.notify === 1 || body.notify === true ? 1 : 0;
-  let notify_channel_ids = null;
-  if (Array.isArray(body.notify_channel_ids)) {
-    const ids = [...new Set(body.notify_channel_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
-    notify_channel_ids = ids.length ? JSON.stringify(ids) : null;
-  }
+  const enabled = enabledFlag(body.enabled);
+  const notify = notifyFlag(body.notify);
+  const notify_channel_ids = parseNotifyChannelIds(body.notify_channel_ids);
   const parseJobId = (v) => {
     if (v === void 0 || v === null || v === "" || v === 0) return null;
     const n = Number(v);
@@ -5916,11 +5870,9 @@ function validateMonitorBody(body, existingScheduleJson) {
   if (pause_start && !/^([01]\d|2[0-3]):[0-5]\d$/.test(pause_start)) return { ok: false, error: "\u6682\u505C\u5F00\u59CB\u65F6\u95F4\u683C\u5F0F\u5E94\u4E3A HH:MM" };
   if (pause_end && !/^([01]\d|2[0-3]):[0-5]\d$/.test(pause_end)) return { ok: false, error: "\u6682\u505C\u7ED3\u675F\u65F6\u95F4\u683C\u5F0F\u5E94\u4E3A HH:MM" };
   if (pause_start && pause_start === pause_end) return { ok: false, error: "\u6682\u505C\u65F6\u6BB5\u8D77\u6B62\u76F8\u540C" };
-  let timezone = null;
-  if (typeof body.timezone === "string" && body.timezone.trim()) {
-    timezone = body.timezone.trim();
-    if (!isValidTimezone(timezone)) return { ok: false, error: "\u65F6\u533A\u540D\u79F0\u65E0\u6548\uFF08\u5E94\u4E3A IANA \u65F6\u533A\uFF0C\u5982 Asia/Shanghai\uFF09" };
-  }
+  const tz = parseTimezoneField(body.timezone);
+  if (!tz.ok) return { ok: false, error: tz.error };
+  const timezone = tz.value;
   return {
     ok: true,
     data: { name, url, method, expected_status: expected_status.value, keyword, headers_json, timeout_ms, schedule_json, enabled, notify, notify_channel_ids, fail_threshold, on_down_job_id, on_up_job_id, on_down_url: on_down_url_r.value, on_up_url: on_up_url_r.value, pause_start: pause_start || null, pause_end: pause_end || null, timezone }
@@ -5961,9 +5913,8 @@ monitorRoutes.get("/", async (c) => {
       avg_latency_24h: s?.avg_latency_24h ?? null,
       // 旧版数字（0 = 任意 2xx）统一规范为新字符串形式，前端表单直接可用
       expected_status: normalizeExpectedCodes(row.expected_status),
-      // 无数据时为 null（前端隐藏，避免 0% 误读为「全部离线」）
-      uptime_24h: total24 > 0 ? Math.round(up24 / total24 * 100) : null,
-      uptime_7d: total7d > 0 ? Math.round(up7d / total7d * 100) : null
+      uptime_24h: uptimePct(total24, up24),
+      uptime_7d: uptimePct(total7d, up7d)
     };
   });
   return c.json({ ok: true, data: list });
@@ -5977,27 +5928,10 @@ monitorRoutes.get("/beats", async (c) => {
   for (const id of ids) out[id] = beats.get(id) ?? [];
   return c.json({ ok: true, data: out });
 });
-monitorRoutes.get("/retention", async (c) => {
-  const days = await getRetentionDays(c.env, KEY_HEARTBEATS_RETENTION, DEFAULT_HEARTBEAT_RETENTION_DAYS);
-  return c.json({ ok: true, data: { days } });
-});
-monitorRoutes.put("/retention", async (c) => {
-  const body = await parseJsonObject(c);
-  const parsed = parseRetentionDays(body);
-  if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
-  await setSetting(c.env, KEY_HEARTBEATS_RETENTION, String(parsed.days));
-  return c.json({ ok: true, data: { days: parsed.days } });
-});
-monitorRoutes.post("/cleanup", async (c) => {
-  const body = await parseJsonObject(c);
-  if (!body) return c.json({ ok: false, error: "\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61" }, 400);
-  if (body.days !== void 0 && (!Number.isInteger(body.days) || body.days < 1 || body.days > 3650)) {
-    return c.json({ ok: false, error: "\u4FDD\u7559\u671F\u5FC5\u987B\u662F 1-3650 \u7684\u6574\u6570\uFF08\u5929\uFF09" }, 400);
-  }
-  const days = body.days === void 0 ? DEFAULT_HEARTBEAT_RETENTION_DAYS : body.days;
-  const cutoff = Date.now() - days * 24 * 3600 * 1e3;
-  const r = await c.env.DB.prepare("DELETE FROM heartbeats WHERE created_at < ?").bind(cutoff).run();
-  return c.json({ ok: true, data: { deleted: r.meta.changes ?? 0 } });
+registerRetentionRoutes(monitorRoutes, {
+  key: KEY_HEARTBEATS_RETENTION,
+  defaultDays: DEFAULT_HEARTBEAT_RETENTION_DAYS,
+  table: "heartbeats"
 });
 monitorRoutes.post("/", async (c) => {
   const body = await parseJsonObject(c);
@@ -6041,21 +5975,7 @@ monitorRoutes.post("/", async (c) => {
   ).first();
   return c.json({ ok: true, data: monitor }, 201);
 });
-monitorRoutes.put("/reorder", async (c) => {
-  const body = await parseJsonObject(c);
-  const ids = body?.ids;
-  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1e3 || !ids.every((x) => Number.isInteger(x) && x > 0) || new Set(ids).size !== ids.length) {
-    return c.json({ ok: false, error: "ids \u5FC5\u987B\u662F\u4E0D\u91CD\u590D\u7684\u6B63\u6574\u6570\u6570\u7EC4" }, 400);
-  }
-  const found = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM monitors WHERE id IN (${ids.map(() => "?").join(",")})`
-  ).bind(...ids).first();
-  if (!found || found.n !== ids.length) {
-    return c.json({ ok: false, error: "\u76D1\u63A7\u4E0D\u5B58\u5728" }, 404);
-  }
-  await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare("UPDATE monitors SET sort_order=? WHERE id=?").bind(i, id)));
-  return c.json({ ok: true, data: { ids } });
-});
+registerReorderRoute(monitorRoutes, "monitors", "\u76D1\u63A7\u4E0D\u5B58\u5728");
 monitorRoutes.put("/:id", async (c) => {
   const id = parseIdParam(c);
   if (id === null) return c.json({ ok: false, error: "id \u5FC5\u987B\u662F\u6B63\u6574\u6570" }, 400);
@@ -6139,13 +6059,12 @@ monitorRoutes.get("/:id/stats", async (c) => {
   if (id === null) return c.json({ ok: false, error: "id \u5FC5\u987B\u662F\u6B63\u6574\u6570" }, 400);
   const now = Date.now();
   const s = (await fetchMonitorStats(c.env, [id], now, true)).get(id);
-  const pct = (t, u) => t > 0 ? Math.round(u / t * 100) : null;
   return c.json({
     ok: true,
     data: {
-      uptime_24h: pct(s?.t24 ?? 0, s?.u24 ?? 0),
-      uptime_7d: pct(s?.t7 ?? 0, s?.u7 ?? 0),
-      uptime_30d: pct(s?.t30 ?? 0, s?.u30 ?? 0),
+      uptime_24h: uptimePct(s?.t24 ?? 0, s?.u24 ?? 0),
+      uptime_7d: uptimePct(s?.t7 ?? 0, s?.u7 ?? 0),
+      uptime_30d: uptimePct(s?.t30 ?? 0, s?.u30 ?? 0),
       hb_24h_total: s?.t24 ?? 0,
       avg_latency_24h: s?.avg_latency_24h ?? null,
       max_latency_24h: s?.max_latency_24h ?? null
@@ -6223,28 +6142,11 @@ runRoutes.get("/", async (c) => {
   ).bind(...binds, PAGE_SIZE, offset).all();
   return c.json({ ok: true, data: { total: cnt?.cnt ?? 0, page, rows: rows.results ?? [] } });
 });
-runRoutes.get("/retention", async (c) => {
-  const days = await getRetentionDays(c.env, KEY_RUNS_RETENTION, DEFAULT_RUN_RETENTION_DAYS);
-  return c.json({ ok: true, data: { days } });
-});
-runRoutes.put("/retention", async (c) => {
-  const body = await parseJsonObject(c);
-  const parsed = parseRetentionDays(body);
-  if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
-  await setSetting(c.env, KEY_RUNS_RETENTION, String(parsed.days));
-  return c.json({ ok: true, data: { days: parsed.days } });
-});
-runRoutes.post("/cleanup", async (c) => {
-  const body = await parseJsonObject(c);
-  if (!body) return c.json({ ok: false, error: "\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61" }, 400);
-  if (body.days !== void 0 && (!Number.isInteger(body.days) || body.days < 1 || body.days > 3650)) {
-    return c.json({ ok: false, error: "\u4FDD\u7559\u671F\u5FC5\u987B\u662F 1-3650 \u7684\u6574\u6570\uFF08\u5929\uFF09" }, 400);
-  }
-  const days = body.days === void 0 ? DEFAULT_RUN_RETENTION_DAYS : body.days;
-  const failedOnly = body.failedOnly === true;
-  const cutoff = Date.now() - days * 24 * 3600 * 1e3;
-  const r = failedOnly ? await c.env.DB.prepare("DELETE FROM runs WHERE triggered_at < ? AND status='failed'").bind(cutoff).run() : await c.env.DB.prepare("DELETE FROM runs WHERE triggered_at < ?").bind(cutoff).run();
-  return c.json({ ok: true, data: { deleted: r.meta.changes ?? 0 } });
+registerRetentionRoutes(runRoutes, {
+  key: KEY_RUNS_RETENTION,
+  defaultDays: DEFAULT_RUN_RETENTION_DAYS,
+  table: "runs",
+  failedOnly: true
 });
 var runs_default = runRoutes;
 
@@ -6657,7 +6559,6 @@ statusRoutes.get("/:slug", async (c) => {
       fetchLatestBeats(c.env, enabledIds, BEATS)
     ]);
   }
-  const pct = (t, u) => Number(t) > 0 ? Math.round(Number(u) / Number(t) * 100) : null;
   const monitors = enabledIds.map((id) => {
     const m = monitorById.get(id);
     const s = statsById.get(id);
@@ -6665,8 +6566,8 @@ statusRoutes.get("/:slug", async (c) => {
       id: m.id,
       name: m.name,
       status: m.status,
-      uptime_24h: pct(s?.t24, s?.u24),
-      uptime_7d: pct(s?.t7, s?.u7),
+      uptime_24h: uptimePct(s?.t24, s?.u24),
+      uptime_7d: uptimePct(s?.t7, s?.u7),
       avg_latency_24h: s?.avg_latency_24h ?? null,
       beats: (beatsById.get(id) ?? []).map((b) => ({
         created_at: b.created_at,
@@ -6958,7 +6859,7 @@ async function execMigration(env2, m) {
   ).bind(m.id, m.name, Date.now()).run();
 }
 
-// src/worker.ts
+// src/app.ts
 var app = new Hono2();
 app.route("/api/auth", auth_default);
 app.route("/api/report", report_default);
@@ -6995,17 +6896,16 @@ function withSecurityHeaders(res) {
   }
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
-var worker_default = {
-  fetch: (req, env2, ctx2) => ensureMigrated(env2).then(() => app.fetch(req, env2, ctx2)).then(withSecurityHeaders),
-  scheduled: async (_event, env2, ctx2) => {
+var app_default = {
+  fetch: (req, env2) => ensureMigrated(env2).then(() => app.fetch(req, env2)).then(withSecurityHeaders),
+  scheduled: async (env2, ctx2) => {
     await ensureMigrated(env2);
-    const budget = new SubrequestBudget(WAKE_FETCH_BUDGET);
-    await runDueJobs(env2, Date.now(), ctx2, budget);
-    await runDueMonitors(env2, Date.now(), ctx2, budget);
+    await runDueJobs(env2, Date.now(), ctx2);
+    await runDueMonitors(env2, Date.now(), ctx2);
   }
 };
 
-// node/d1shim.ts
+// node/database.ts
 var import_node_sqlite = require("node:sqlite");
 function normParams(params) {
   return params.map((p) => {
@@ -7045,7 +6945,7 @@ var Prepared = class _Prepared {
       meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) }
     };
   }
-  /** batch 内部用：同步执行并返回与 D1 batch 元素同形的結果 */
+  /** batch 内部用：同步执行并返回 batch 元素同形的结果 */
   runSync() {
     const stmt = this.stmtOf(this.sql);
     if (/^\s*(select|with)\b/i.test(this.sql) || /\breturning\b/i.test(this.sql)) {
@@ -7060,7 +6960,7 @@ var Prepared = class _Prepared {
     };
   }
 };
-var D1Shim = class {
+var SqliteDatabase = class {
   db;
   /** 有界语句缓存：同一 SQL 反复 prepare 是纯开销（tick 每秒、beats 逐监控） */
   stmtCache = /* @__PURE__ */ new Map();
@@ -7204,7 +7104,6 @@ var RELEASE_TAG_RE = /^v\d+(?:\.\d+){2,3}$/;
 function isValidReleaseTag(tag) {
   return RELEASE_TAG_RE.test(tag);
 }
-var GITHUB_BRANCH = "serv00-ct8";
 var GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases/latest";
 var GITHUB_RELEASES_URL = "https://api.github.com/repos/yfzoyz/Cronhub/releases?per_page=20";
 var MAX_RELEASES_TO_MATCH = 10;
@@ -7494,7 +7393,7 @@ async function fetchLatestRelease(fetchFn = fetch) {
   if (typeof data.tag_name !== "string" || !data.tag_name) throw new Error("GitHub \u8FD4\u56DE\u5F02\u5E38");
   return { tag: data.tag_name };
 }
-async function fetchRemoteDirHash(fetchFn = fetch, ref = GITHUB_BRANCH) {
+async function fetchRemoteDirHash(fetchFn, ref) {
   const res = await fetchFn(treesUrl(ref), {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "cronhub-node-upgrade" },
     signal: AbortSignal.timeout(1e4)
@@ -7772,7 +7671,7 @@ function parseBackupRepo(repo) {
   const m = SSH_RE.exec(trimmed) ?? HTTPS_RE.exec(trimmed);
   if (m) {
     const [, owner2, name2] = m;
-    return { owner: owner2, name: name2, sshUrl: `git@github.com:${owner2}/${name2}.git`, httpsUrl: `https://github.com/${owner2}/${name2}.git` };
+    return { sshUrl: `git@github.com:${owner2}/${name2}.git` };
   }
   const s = SHORT_RE.exec(trimmed);
   if (!s) return null;
@@ -7780,7 +7679,7 @@ function parseBackupRepo(repo) {
   if (owner.includes("..") || rawName.includes("..")) return null;
   const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
   if (!name) return null;
-  return { owner, name, sshUrl: `git@github.com:${owner}/${name}.git`, httpsUrl: `https://github.com/${owner}/${name}.git` };
+  return { sshUrl: `git@github.com:${owner}/${name}.git` };
 }
 function extractRepoFromScript(content) {
   const m = /(git@github\.com:[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git|https:\/\/github\.com\/[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git)/.exec(
@@ -7788,6 +7687,12 @@ function extractRepoFromScript(content) {
   );
   if (!m) return null;
   return parseBackupRepo(m[1]);
+}
+async function resolveBackupRepoBranch(store2, configPath2) {
+  const cfg2 = readLiveConfig(configPath2);
+  const repo = await store2.get(KEY_BACKUP_REPO) ?? cfg2.BACKUP_REPO ?? null;
+  const branch = await store2.get(KEY_BACKUP_BRANCH) ?? cfg2.BACKUP_BRANCH ?? "";
+  return { repo, branch };
 }
 function defaultKeyRunner(file, args) {
   const out = (0, import_node_child_process2.execFileSync)(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -7932,7 +7837,7 @@ async function ensureCurrentBackupScript(store2, deps) {
     cur = (0, import_node_fs2.readFileSync)(p, "utf8");
   } catch {
   }
-  const repo = await store2.get(KEY_BACKUP_REPO) ?? readLiveConfig(deps.configPath).BACKUP_REPO ?? null;
+  const { repo, branch } = await resolveBackupRepoBranch(store2, deps.configPath);
   let parsed = repo ? parseBackupRepo(repo) : null;
   if (!parsed) {
     parsed = cur ? extractRepoFromScript(cur) : null;
@@ -7942,7 +7847,6 @@ async function ensureCurrentBackupScript(store2, deps) {
     cfg2.BACKUP_REPO = parsed.sshUrl;
     writeLiveConfig(deps.configPath, cfg2);
   }
-  const branch = await store2.get(KEY_BACKUP_BRANCH) ?? readLiveConfig(deps.configPath).BACKUP_BRANCH ?? "";
   const content = buildBackupScriptContent({
     appDir: deps.appDir,
     backupDir: (0, import_node_path3.join)(deps.home, "cronhub-backup-repo"),
@@ -7957,8 +7861,7 @@ async function ensureCurrentBackupScript(store2, deps) {
 async function ensureBackupSetup(repo, store2, deps, branch) {
   const parsed = parseBackupRepo(repo);
   if (!parsed) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9");
-  const cfg0 = readLiveConfig(deps.configPath);
-  const effectiveBranch = branch ?? await store2.get(KEY_BACKUP_BRANCH) ?? cfg0.BACKUP_BRANCH ?? "";
+  const effectiveBranch = branch ?? (await resolveBackupRepoBranch(store2, deps.configPath)).branch;
   if (!isValidBackupBranch(effectiveBranch)) throw new Error("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9");
   const { publicKey, created } = ensureDeployKey(deps.home, deps.keyRunner);
   const scriptPath = (0, import_node_path3.join)(deps.home, "backup.sh");
@@ -8023,7 +7926,7 @@ function defaultRestart(domain) {
   });
   child.unref();
 }
-function defaultNotifyFailure(env2) {
+function makeNotifyFailure(env2) {
   return async (error) => {
     try {
       const channels = await getChannels(env2);
@@ -8037,9 +7940,6 @@ function defaultNotifyFailure(env2) {
     } catch {
     }
   };
-}
-function makeNotifyFailure(env2) {
-  return defaultNotifyFailure(env2);
 }
 async function doBackup(deps) {
   try {
@@ -8111,20 +8011,16 @@ async function runBackupIfDue(store2, deps, now = Date.now()) {
   }
 }
 async function readBackupStatus(store2, deps) {
-  const [enabled, time, tz, repoSetting, branchSetting, lastAt, lastStatus, lastError, lastDate] = await Promise.all([
+  const [enabled, time, tz, lastAt, lastStatus, lastError, lastDate] = await Promise.all([
     store2.get(KEY_BACKUP_ENABLED),
     store2.get(KEY_BACKUP_TIME),
     store2.get(KEY_BACKUP_TIMEZONE),
-    store2.get(KEY_BACKUP_REPO),
-    store2.get(KEY_BACKUP_BRANCH),
     store2.get(KEY_BACKUP_LAST_AT),
     store2.get(KEY_BACKUP_LAST_STATUS),
     store2.get(KEY_BACKUP_LAST_ERROR),
     store2.get(KEY_BACKUP_LAST_DATE)
   ]);
-  const cfg2 = readLiveConfig(deps.configPath);
-  const repo = repoSetting ?? cfg2.BACKUP_REPO ?? null;
-  const branch = branchSetting ?? cfg2.BACKUP_BRANCH ?? "";
+  const { repo, branch } = await resolveBackupRepoBranch(store2, deps.configPath);
   const t = time && isValidBackupTime(time) ? time : DEFAULT_BACKUP_TIME;
   const zone = tz && isValidTimezone(tz) ? tz : DEFAULT_BACKUP_TIMEZONE;
   const isEnabled = enabled === "1";
@@ -8378,9 +8274,8 @@ async function handleBackupAdmin(req, admin) {
   }
   if (p === "/api/backup/list" && method === "GET") {
     try {
-      const repo = await store2.get(KEY_BACKUP_REPO) ?? readLiveConfig(deps.configPath).BACKUP_REPO ?? "";
+      const { repo, branch } = await resolveBackupRepoBranch(store2, deps.configPath);
       if (repo) {
-        const branch = await store2.get(KEY_BACKUP_BRANCH) ?? readLiveConfig(deps.configPath).BACKUP_BRANCH ?? "";
         await syncBackupRepo(repo, { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec }, branch);
       }
     } catch {
@@ -8397,8 +8292,7 @@ async function handleBackupAdmin(req, admin) {
     }
     try {
       if (file) {
-        const repo = await store2.get(KEY_BACKUP_REPO) ?? readLiveConfig(deps.configPath).BACKUP_REPO ?? "";
-        const branch = await store2.get(KEY_BACKUP_BRANCH) ?? readLiveConfig(deps.configPath).BACKUP_BRANCH ?? "";
+        const { repo, branch } = await resolveBackupRepoBranch(store2, deps.configPath);
         if (repo && branch) {
           await syncBackupRepo(repo, { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec }, branch);
         }
@@ -8545,7 +8439,7 @@ try {
 var cfg = (k) => process.env[k] ?? fileCfg[k] ?? "";
 var configPath = (0, import_node_path4.join)(root, "config.json");
 var dbPath = cfg("DB_PATH") || (0, import_node_path4.join)(root, "cronhub.db");
-var db = new D1Shim(dbPath);
+var db = new SqliteDatabase(dbPath);
 db.execSync((0, import_node_fs3.readFileSync)((0, import_node_path4.join)(root, "src/schema.sql"), "utf8"));
 var env = {
   DB: db,
@@ -8560,8 +8454,6 @@ if (!env.ADMIN_PASSWORD || !env.TOKEN_ENC_KEY) {
 var ctx = {
   waitUntil(p) {
     Promise.resolve(p).catch((e) => console.error("waitUntil error:", e));
-  },
-  passThroughOnException() {
   }
 };
 var store = {
@@ -8672,7 +8564,7 @@ async function handleNodeRequest(req) {
   if (p === "/api/upgrade/check") return handleUpgradeCheck(req, upgradeDeps);
   if (p === "/api/upgrade/apply") return handleUpgradeApply(req, upgradeDeps);
   if (p === "/api/upgrade/progress") return handleUpgradeProgress(req, upgradeDeps);
-  return worker_default.fetch(req, env, ctx);
+  return app_default.fetch(req, env);
 }
 serve(
   {
@@ -8708,7 +8600,7 @@ var tick = async () => {
   const due = await nextDue();
   if (due > 0 && due <= now || now - lastFull >= 6e4) {
     lastFull = now;
-    await worker_default.scheduled({}, env, ctx).catch((e) => console.error("scheduled error:", e));
+    await app_default.scheduled(env, ctx).catch((e) => console.error("scheduled error:", e));
     void runBackupIfDue(store, backupDeps).catch(
       (e) => console.error("backup due check error:", e)
     );
