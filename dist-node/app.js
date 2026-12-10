@@ -6385,23 +6385,62 @@ var notify_default = notifyRoutes;
 
 // src/server/routes/github.ts
 var githubRoutes = new Hono2();
-githubRoutes.get("/workflows", async (c) => {
+async function accountToken(c) {
   const accountId = Number(c.req.query("account_id") ?? 0);
-  const repo = (c.req.query("repo") ?? "").trim();
-  if (!Number.isInteger(accountId) || accountId < 1 || !isValidRepo(repo)) {
-    return c.json({ ok: false, error: "\u8BF7\u5148\u9009\u62E9\u8D26\u53F7\u5E76\u586B\u5199 owner/repo" }, 400);
+  if (!Number.isInteger(accountId) || accountId < 1) {
+    return { ok: false, status: 400, error: "\u8BF7\u5148\u9009\u62E9\u8D26\u53F7" };
   }
   const account = await c.env.DB.prepare("SELECT * FROM accounts WHERE id=?").bind(accountId).first();
-  if (!account) return c.json({ ok: false, error: "\u8D26\u53F7\u4E0D\u5B58\u5728" }, 404);
-  let token;
+  if (!account) return { ok: false, status: 404, error: "\u8D26\u53F7\u4E0D\u5B58\u5728" };
   try {
-    token = await decryptText(account.token_encrypted, c.env.TOKEN_ENC_KEY);
+    return { ok: true, token: await decryptText(account.token_encrypted, c.env.TOKEN_ENC_KEY) };
   } catch {
-    return c.json({ ok: false, error: "token \u89E3\u5BC6\u5931\u8D25\uFF08TOKEN_ENC_KEY \u662F\u5426\u53D8\u66F4\uFF1F\uFF09" }, 500);
+    return { ok: false, status: 500, error: "token \u89E3\u5BC6\u5931\u8D25\uFF08TOKEN_ENC_KEY \u662F\u5426\u53D8\u66F4\uFF1F\uFF09" };
+  }
+}
+githubRoutes.get("/repos", async (c) => {
+  const auth = await accountToken(c);
+  if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status);
+  const repos = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (let page = 1; page <= 10; page++) {
+    const url = `https://api.github.com/user/repos?per_page=100&page=${page}&sort=pushed&direction=desc&affiliation=owner,collaborator,organization_member`;
+    const res = await fetch(url, {
+      headers: githubHeaders(auth.token, false),
+      signal: AbortSignal.timeout(15e3)
+    }).catch(() => null);
+    if (!res) return c.json({ ok: false, error: "\u8BF7\u6C42 GitHub \u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5" }, 502);
+    if (!res.ok) {
+      await drainBody(res);
+      if (res.status === 401) return c.json({ ok: false, error: "PAT \u65E0\u6548\u6216\u5DF2\u8FC7\u671F" }, 401);
+      if (res.status === 403) return c.json({ ok: false, error: "PAT \u7F3A\u5C11\u5143\u6570\u636E\u8BFB\u53D6\u6743\u9650\uFF08fine-grained \u9700\u52FE\u9009 Metadata: Read\uFF09" }, 403);
+      return c.json({ ok: false, error: `GitHub API ${res.status}` }, 502);
+    }
+    const data = await res.json();
+    if (!Array.isArray(data)) return c.json({ ok: false, error: "GitHub \u8FD4\u56DE\u683C\u5F0F\u5F02\u5E38" }, 502);
+    for (const r of data) {
+      const fullName = typeof r.full_name === "string" ? r.full_name : "";
+      if (!isValidRepo(fullName) || seen.has(fullName)) continue;
+      seen.add(fullName);
+      repos.push({ full_name: fullName, private: r.private === true });
+    }
+    if (data.length < 100) break;
+  }
+  return c.json({ ok: true, data: { repos } });
+});
+githubRoutes.get("/workflows", async (c) => {
+  const repo = (c.req.query("repo") ?? "").trim();
+  if (!isValidRepo(repo)) {
+    return c.json({ ok: false, error: "\u8BF7\u5148\u9009\u62E9\u8D26\u53F7\u5E76\u586B\u5199 owner/repo" }, 400);
+  }
+  const auth = await accountToken(c);
+  if (!auth.ok) {
+    if (auth.status === 400) return c.json({ ok: false, error: "\u8BF7\u5148\u9009\u62E9\u8D26\u53F7\u5E76\u586B\u5199 owner/repo" }, 400);
+    return c.json({ ok: false, error: auth.error }, auth.status);
   }
   const res = await fetch(
     `https://api.github.com/repos/${encodeRepo(repo)}/actions/workflows?per_page=100`,
-    { headers: githubHeaders(token, false), signal: AbortSignal.timeout(15e3) }
+    { headers: githubHeaders(auth.token, false), signal: AbortSignal.timeout(15e3) }
   ).catch(() => null);
   if (!res) return c.json({ ok: false, error: "\u8BF7\u6C42 GitHub \u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5" }, 502);
   if (!res.ok) {
