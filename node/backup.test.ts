@@ -15,7 +15,6 @@ import {
   buildZipPackSnippet,
   dateInTimezone,
   ensureBackupSetup,
-  ensureDeployKey,
   handleBackupAdmin,
   isValidBackupBranch,
   isValidBackupTime,
@@ -33,7 +32,9 @@ import {
   zipNameToIso,
   zonedTimeToUtc,
   _resetBackupLock,
+  BACKUP_TOKEN_ENV,
   DEFAULT_BACKUP_TIME,
+  KEY_BACKUP_ACCOUNT_ID,
   KEY_BACKUP_BRANCH,
   KEY_BACKUP_ENABLED,
   KEY_BACKUP_LAST_DATE,
@@ -72,6 +73,7 @@ function makeDeps(home: string, extra: Partial<BackupDeps> = {}): BackupDeps {
     configPath: join(appDir, "config.json"),
     checkpoint: async () => {},
     restart: () => {},
+    resolveAccountToken: async () => "test-token",
     ...extra,
   };
 }
@@ -80,12 +82,12 @@ const okExec: ExecFn = async () => ({ ok: true, output: "" });
 const failExec: ExecFn = async () => ({ ok: false, output: "boom" });
 
 describe("parseBackupRepo", () => {
-  it("只接受 github.com 的 ssh/https 两种写法", () => {
+  it("只接受 github.com 的 ssh/https 两种写法，归一化成 HTTPS", () => {
     expect(parseBackupRepo("git@github.com:octocat/backup-repo.git")).toEqual({
-      sshUrl: "git@github.com:octocat/backup-repo.git",
+      httpsUrl: "https://github.com/octocat/backup-repo.git",
     });
     expect(parseBackupRepo("https://github.com/octocat/backup-repo.git")).toEqual({
-      sshUrl: "git@github.com:octocat/backup-repo.git",
+      httpsUrl: "https://github.com/octocat/backup-repo.git",
     });
     expect(parseBackupRepo("https://github.com/octocat/backup-repo")).toBe(null);
     expect(parseBackupRepo("git@gitlab.com:octocat/x.git")).toBe(null);
@@ -94,16 +96,16 @@ describe("parseBackupRepo", () => {
     expect(parseBackupRepo("")).toBe(null);
   });
 
-  it("简写 账号/仓库：归一化成 SSH 地址", () => {
+  it("简写 账号/仓库：归一化成 HTTPS 地址", () => {
     expect(parseBackupRepo("octocat/hello-world")).toEqual({
-      sshUrl: "git@github.com:octocat/hello-world.git",
+      httpsUrl: "https://github.com/octocat/hello-world.git",
     });
     // 前后空格容忍、末尾多余的 .git 去掉
     expect(parseBackupRepo("  octocat/my-repo  ")).toEqual({
-      sshUrl: "git@github.com:octocat/my-repo.git",
+      httpsUrl: "https://github.com/octocat/my-repo.git",
     });
     expect(parseBackupRepo("octocat/my-repo.git")).toEqual({
-      sshUrl: "git@github.com:octocat/my-repo.git",
+      httpsUrl: "https://github.com/octocat/my-repo.git",
     });
   });
 
@@ -164,10 +166,10 @@ describe("buildBackupScriptContent", () => {
     const s = buildBackupScriptContent({
       appDir: "/home/u/domains/x/public_nodejs",
       backupDir: "/home/u/cronhub-backup-repo",
-      backupRepo: "git@github.com:o/r.git",
+      backupRepo: "https://github.com/o/r.git",
     });
-    expect(s).toContain("git clone git@github.com:o/r.git");
-    expect(s).toContain("git remote set-url origin git@github.com:o/r.git");
+    expect(s).toContain("git clone https://github.com/o/r.git");
+    expect(s).toContain("git remote set-url origin https://github.com/o/r.git");
     expect(s).toContain("wal_checkpoint(TRUNCATE)");
     // 时间只取一次：文件名与 README 里的时间是同一时刻
     expect(s).toContain("TS=$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S)");
@@ -179,7 +181,9 @@ describe("buildBackupScriptContent", () => {
     expect(s).toContain("head -n $((COUNT - 5))");
     expect(s).toContain("rm -f cronhub.db config.json");
     expect(s).toContain("git push");
-    expect(s).toContain("GIT_SSH_COMMAND");
+    expect(s).toContain("credential.helper");
+    expect(s).not.toContain("GIT_SSH_COMMAND");
+    expect(s).toContain("BACKUP_SIZE_WARNING");
     // 仓库 README：四行，文件名/北京时间/真实大小，写在 git add 之前；
     // 每行末尾两个空格（Markdown 硬换行）；大小用 wc -c 精确字节数，不用 du（du 量磁盘块占用）
     expect(s).toContain('} > README.md');
@@ -339,11 +343,11 @@ describe("生成的 backup.sh 端到端（桩 git/node，真 zip）", () => {
     const scriptPath = join(home, "backup.sh");
     writeFileSync(
       scriptPath,
-      buildBackupScriptContent({ appDir, backupDir: repoDir, backupRepo: "git@github.com:o/r.git" }),
+      buildBackupScriptContent({ appDir, backupDir: repoDir, backupRepo: "https://github.com/o/r.git" }),
     );
     chmodSync(scriptPath, 0o755);
     await new Promise<void>((resolve, reject) => {
-      execFile("bash", [scriptPath], { env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: home }, cwd: home }, (err, stdout, stderr) => {
+      execFile("bash", [scriptPath], { env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: home, CRONHUB_BACKUP_GITHUB_TOKEN: "test-token" }, cwd: home }, (err, stdout, stderr) => {
         if (err) reject(new Error(`${stderr}\n${stdout}`));
         else resolve();
       });
@@ -369,53 +373,35 @@ describe("生成的 backup.sh 端到端（桩 git/node，真 zip）", () => {
   });
 });
 
-describe("ensureDeployKey", () => {
-  it("没有才生成，.pub 每次从私钥重建", () => {
-    const home = tmpHome();
-    const fakeKey = "ssh-ed25519 AAAAC3FAKE cronhub-backup@ct8";
-    const runner = vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-private-key");
-      return { stdout: fakeKey };
-    });
-    const r1 = ensureDeployKey(home, runner);
-    expect(r1).toEqual({ publicKey: fakeKey, created: true });
-    expect(readFileSync(join(home, ".ssh", "cronhub_backup.pub"), "utf8").trim()).toBe(fakeKey);
-    const r2 = ensureDeployKey(home, runner);
-    expect(r2.created).toBe(false);
-    expect(r2.publicKey).toBe(fakeKey);
-    rmSync(home, { recursive: true, force: true });
-  });
-});
-
 describe("ensureBackupSetup", () => {
   it("写 backup.sh、补 BACKUP_TOKEN、记仓库地址；非法地址拒绝", async () => {
     const home = tmpHome();
     const deps = makeDeps(home);
     writeFileSync(deps.configPath, JSON.stringify({ SCHEDULER_MODE: "interval" }));
     const { store, map } = memStore();
-    const runner = vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-private-key");
-      return { stdout: "ssh-ed25519 AAAAC3FAKE cronhub-backup@ct8" };
-    });
     await ensureBackupSetup("git@github.com:octocat/backup-repo.git", store, {
       home,
       appDir: deps.appDir,
       configPath: deps.configPath,
-      keyRunner: runner,
-    });
+      resolveAccountToken: deps.resolveAccountToken,
+    }, undefined, 1);
     const script = readFileSync(join(home, "backup.sh"), "utf8");
-    expect(script).toContain("git@github.com:octocat/backup-repo.git");
+    expect(script).toContain("https://github.com/octocat/backup-repo.git");
     expect(script).toContain(deps.appDir);
     expect(statSync(join(home, "backup.sh")).mode & 0o777).toBe(0o755);
     const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
     expect(cfg.SCHEDULER_MODE).toBe("interval");
     expect(typeof cfg.BACKUP_TOKEN).toBe("string");
     expect(cfg.BACKUP_TOKEN.length).toBeGreaterThanOrEqual(32);
-    expect(cfg.BACKUP_REPO).toBe("git@github.com:octocat/backup-repo.git");
-    expect(map.get("backup_repo")).toBe("git@github.com:octocat/backup-repo.git");
+    expect(cfg.BACKUP_REPO).toBe("https://github.com/octocat/backup-repo.git");
+    expect(map.get("backup_repo")).toBe("https://github.com/octocat/backup-repo.git");
     await expect(
-      ensureBackupSetup("https://example.com/x.git", store, { home, appDir: deps.appDir, configPath: deps.configPath }),
+      ensureBackupSetup("https://example.com/x.git", store, { home, appDir: deps.appDir, configPath: deps.configPath, resolveAccountToken: deps.resolveAccountToken }, undefined, 1),
     ).rejects.toThrow();
+    // 未选账号（0）拒绝
+    await expect(
+      ensureBackupSetup("o/r", store, { home, appDir: deps.appDir, configPath: deps.configPath, resolveAccountToken: deps.resolveAccountToken }, undefined, 0),
+    ).rejects.toThrow(/请选择 GitHub 账号/);
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -424,16 +410,12 @@ describe("ensureBackupSetup", () => {
     const deps = makeDeps(home);
     writeFileSync(deps.configPath, JSON.stringify({ BACKUP_TOKEN: "existing-token-value-0123456789" }));
     const { store } = memStore();
-    const runner = vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "k");
-      return { stdout: "ssh-ed25519 AAAA" };
-    });
     await ensureBackupSetup("https://github.com/o/r.git", store, {
       home,
       appDir: deps.appDir,
       configPath: deps.configPath,
-      keyRunner: runner,
-    });
+      resolveAccountToken: deps.resolveAccountToken,
+    }, undefined, 1);
     const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
     expect(cfg.BACKUP_TOKEN).toBe("existing-token-value-0123456789");
     rmSync(home, { recursive: true, force: true });
@@ -468,7 +450,7 @@ describe("runBackupIfDue / startBackup", () => {
     writeFileSync(join(home, "backup.sh"), "#!/bin/bash\n");
     // 2026-12-07 03:00 CST：02:30 已过
     const now = Date.UTC(2026, 11, 6, 19, 0, 0);
-    const { store, map } = memStore({ [KEY_BACKUP_ENABLED]: "1", [KEY_BACKUP_TIME]: "02:30" });
+    const { store, map } = memStore({ [KEY_BACKUP_ENABLED]: "1", [KEY_BACKUP_TIME]: "02:30", [KEY_BACKUP_ACCOUNT_ID]: "1" });
     expect(await runBackupIfDue(store, deps, now)).toEqual(expect.objectContaining({ ran: true }));
     await new Promise((r) => setTimeout(r, 50));
     expect(exec).toHaveBeenCalledTimes(1);
@@ -492,7 +474,7 @@ describe("runBackupIfDue / startBackup", () => {
     const notify = vi.fn(async () => {});
     const deps = makeDeps(home, { exec: failExec, notifyFailure: notify });
     writeFileSync(join(home, "backup.sh"), "#!/bin/bash\n");
-    const { store, map } = memStore({ [KEY_BACKUP_ENABLED]: "1" });
+    const { store, map } = memStore({ [KEY_BACKUP_ENABLED]: "1", [KEY_BACKUP_ACCOUNT_ID]: "1" });
     const r = await startBackup(store, deps, { daily: true, now: Date.UTC(2026, 11, 6, 19, 0) });
     expect(r.ok).toBe(false);
     expect(map.get(KEY_BACKUP_LAST_STATUS)).toBe("failed");
@@ -528,7 +510,7 @@ describe("ensureCurrentBackupScript（自迁移）", () => {
     const home = tmpHome();
     const deps = makeDeps(home, { exec: okExec });
     writeFileSync(join(home, "backup.sh"), "#!/bin/bash\necho old-format\n");
-    const { store } = memStore({ backup_repo: "git@github.com:o/r.git" });
+    const { store } = memStore({ backup_repo: "git@github.com:o/r.git", [KEY_BACKUP_ACCOUNT_ID]: "1" });
     await startBackup(store, deps, { daily: false, now: Date.now() });
     const script = readFileSync(join(home, "backup.sh"), "utf8");
     expect(script).toContain("Cronhub-$TS.zip");
@@ -553,15 +535,15 @@ describe("ensureCurrentBackupScript（自迁移）", () => {
       join(home, "backup.sh"),
       '#!/bin/bash\ngit clone git@github.com:o/r.git "$BK"\necho old-format\n',
     );
-    const { store, map } = memStore();
+    const { store, map } = memStore({ [KEY_BACKUP_ACCOUNT_ID]: "1" });
     await startBackup(store, deps, { daily: false, now: Date.now() });
     const script = readFileSync(join(home, "backup.sh"), "utf8");
     expect(script).toContain("Cronhub-$TS.zip");
     expect(script).not.toContain("echo old-format");
-    // 提取到的地址记到 settings 与 config，面板能显示仓库地址
-    expect(map.get("backup_repo")).toBe("git@github.com:o/r.git");
+    // 提取到的地址记到 settings 与 config（归一化 HTTPS），面板能显示仓库地址
+    expect(map.get("backup_repo")).toBe("https://github.com/o/r.git");
     const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
-    expect(cfg.BACKUP_REPO).toBe("git@github.com:o/r.git");
+    expect(cfg.BACKUP_REPO).toBe("https://github.com/o/r.git");
     rmSync(home, { recursive: true, force: true });
   });
 });
@@ -754,11 +736,11 @@ describe("buildBackupScriptContent（分支）", () => {
     const s = buildBackupScriptContent({
       appDir: "/home/u/app",
       backupDir: "/home/u/repo",
-      backupRepo: "git@github.com:o/r.git",
+      backupRepo: "https://github.com/o/r.git",
       branch: "ct8",
     });
     expect(s).toContain("BRANCH='ct8'");
-    expect(s).toContain('git clone -b "$BRANCH" git@github.com:o/r.git');
+    expect(s).toContain('git clone -b "$BRANCH" https://github.com/o/r.git');
     expect(s).toContain('git checkout -b "$BRANCH"');
     expect(s).toContain('git fetch origin');
     expect(s).toContain('git pull --ff-only origin "$BRANCH"');
@@ -773,9 +755,9 @@ describe("buildBackupScriptContent（分支）", () => {
     const s = buildBackupScriptContent({
       appDir: "/a",
       backupDir: "/b",
-      backupRepo: "git@github.com:o/r.git",
+      backupRepo: "https://github.com/o/r.git",
     });
-    expect(s).toContain("git clone git@github.com:o/r.git");
+    expect(s).toContain("git clone https://github.com/o/r.git");
     expect(s).toContain("git pull --ff-only");
     expect(s).toContain("git push\n");
     expect(s).not.toContain("BRANCH=");
@@ -785,7 +767,7 @@ describe("buildBackupScriptContent（分支）", () => {
 
   it("非法分支名建模板时直接抛错", () => {
     expect(() =>
-      buildBackupScriptContent({ appDir: "/a", backupDir: "/b", backupRepo: "git@github.com:o/r.git", branch: "../x" }),
+      buildBackupScriptContent({ appDir: "/a", backupDir: "/b", backupRepo: "https://github.com/o/r.git", branch: "../x" }),
     ).toThrow(/分支/);
   });
 });
@@ -814,7 +796,7 @@ exit 0
       execFile(
         "bash",
         [scriptPath],
-        { env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: home }, cwd: home },
+        { env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: home, CRONHUB_BACKUP_GITHUB_TOKEN: "test-token" }, cwd: home },
         (err, stdout, stderr) => {
           if (err) reject(new Error(`${stderr}\n${stdout}`));
           else resolve();
@@ -841,7 +823,7 @@ exit 0
     const scriptPath = join(home, "backup.sh");
     writeFileSync(
       scriptPath,
-      buildBackupScriptContent({ appDir, backupDir: repoDir, backupRepo: "git@github.com:o/r.git", branch: "ct8" }),
+      buildBackupScriptContent({ appDir, backupDir: repoDir, backupRepo: "https://github.com/o/r.git", branch: "ct8" }),
     );
     chmodSync(scriptPath, 0o755);
     await runScript(scriptPath, home, bin);
@@ -871,7 +853,7 @@ exit 0
     const scriptPath = join(home, "backup.sh");
     writeFileSync(
       scriptPath,
-      buildBackupScriptContent({ appDir, backupDir: repoDir, backupRepo: "git@github.com:o/r.git", branch: "backup/ct8" }),
+      buildBackupScriptContent({ appDir, backupDir: repoDir, backupRepo: "https://github.com/o/r.git", branch: "backup/ct8" }),
     );
     chmodSync(scriptPath, 0o755);
     await runScript(scriptPath, home, bin);
@@ -894,17 +876,17 @@ describe("syncBackupRepo（分支）", () => {
     return { exec, calls };
   }
 
-  it("无分支：保持旧调用序列（clone / pull --ff-only）", async () => {
+  it("无分支：clone / pull --ff-only，远程为 HTTPS", async () => {
     const home = tmpHome();
     const { exec, calls } = recordingExec();
     const dir = join(home, "cronhub-backup-repo");
-    await syncBackupRepo("git@github.com:o/r.git", { home, exec });
-    expect(calls).toEqual([["clone", "git@github.com:o/r.git", dir]]);
+    await syncBackupRepo("https://github.com/o/r.git", { home, exec, token: "test-token" });
+    expect(calls).toEqual([["clone", "https://github.com/o/r.git", dir]]);
     mkdirSync(join(dir, ".git"), { recursive: true });
     calls.length = 0;
-    await syncBackupRepo("git@github.com:o/r.git", { home, exec });
+    await syncBackupRepo("https://github.com/o/r.git", { home, exec, token: "test-token" });
     expect(calls).toEqual([
-      ["-C", dir, "remote", "set-url", "origin", "git@github.com:o/r.git"],
+      ["-C", dir, "remote", "set-url", "origin", "https://github.com/o/r.git"],
       ["-C", dir, "pull", "--ff-only"],
     ]);
     rmSync(home, { recursive: true, force: true });
@@ -914,8 +896,8 @@ describe("syncBackupRepo（分支）", () => {
     const home = tmpHome();
     const { exec, calls } = recordingExec();
     const dir = join(home, "cronhub-backup-repo");
-    await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "ct8");
-    expect(calls).toEqual([["clone", "-b", "ct8", "git@github.com:o/r.git", dir]]);
+    await syncBackupRepo("https://github.com/o/r.git", { home, exec, token: "test-token" }, "ct8");
+    expect(calls).toEqual([["clone", "-b", "ct8", "https://github.com/o/r.git", dir]]);
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -923,10 +905,10 @@ describe("syncBackupRepo（分支）", () => {
     const home = tmpHome();
     const { exec, calls } = recordingExec((args) => args[0] === "clone" && args.includes("-b"));
     const dir = join(home, "cronhub-backup-repo");
-    await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "ct8");
+    await syncBackupRepo("https://github.com/o/r.git", { home, exec, token: "test-token" }, "ct8");
     expect(calls).toEqual([
-      ["clone", "-b", "ct8", "git@github.com:o/r.git", dir],
-      ["clone", "git@github.com:o/r.git", dir],
+      ["clone", "-b", "ct8", "https://github.com/o/r.git", dir],
+      ["clone", "https://github.com/o/r.git", dir],
       ["-C", dir, "checkout", "-b", "ct8"],
     ]);
     rmSync(home, { recursive: true, force: true });
@@ -937,9 +919,9 @@ describe("syncBackupRepo（分支）", () => {
     const { exec, calls } = recordingExec();
     const dir = join(home, "cronhub-backup-repo");
     mkdirSync(join(dir, ".git"), { recursive: true });
-    await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "ct8");
+    await syncBackupRepo("https://github.com/o/r.git", { home, exec, token: "test-token" }, "ct8");
     expect(calls).toEqual([
-      ["-C", dir, "remote", "set-url", "origin", "git@github.com:o/r.git"],
+      ["-C", dir, "remote", "set-url", "origin", "https://github.com/o/r.git"],
       ["-C", dir, "fetch", "origin"],
       ["-C", dir, "checkout", "ct8"],
       ["-C", dir, "pull", "--ff-only", "origin", "ct8"],
@@ -954,9 +936,9 @@ describe("syncBackupRepo（分支）", () => {
     );
     const dir = join(home, "cronhub-backup-repo");
     mkdirSync(join(dir, ".git"), { recursive: true });
-    await syncBackupRepo("git@github.com:o/r.git", { home, exec }, "new-branch");
+    await syncBackupRepo("https://github.com/o/r.git", { home, exec, token: "test-token" }, "new-branch");
     expect(calls).toEqual([
-      ["-C", dir, "remote", "set-url", "origin", "git@github.com:o/r.git"],
+      ["-C", dir, "remote", "set-url", "origin", "https://github.com/o/r.git"],
       ["-C", dir, "fetch", "origin"],
       ["-C", dir, "checkout", "new-branch"],
       ["-C", dir, "checkout", "-b", "new-branch"],
@@ -967,8 +949,8 @@ describe("syncBackupRepo（分支）", () => {
   it("非法分支与非法仓库拒绝", async () => {
     const home = tmpHome();
     const { exec } = recordingExec();
-    await expect(syncBackupRepo("git@github.com:o/r.git", { home, exec }, "../evil")).rejects.toThrow(/分支/);
-    await expect(syncBackupRepo("https://example.com/x.git", { home, exec }, "ct8")).rejects.toThrow(/仓库地址/);
+    await expect(syncBackupRepo("https://github.com/o/r.git", { home, exec, token: "test-token" }, "../evil")).rejects.toThrow(/分支/);
+    await expect(syncBackupRepo("https://example.com/x.git", { home, exec, token: "test-token" }, "ct8")).rejects.toThrow(/仓库地址/);
     rmSync(home, { recursive: true, force: true });
   });
 });
@@ -979,22 +961,19 @@ describe("ensureBackupSetup（分支）", () => {
     const deps = makeDeps(home);
     writeFileSync(deps.configPath, JSON.stringify({ SCHEDULER_MODE: "interval" }));
     const { store, map } = memStore();
-    const runner = vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-private-key");
-      return { stdout: "ssh-ed25519 AAAAC3FAKE cronhub-backup@ct8" };
-    });
-    await ensureBackupSetup("git@github.com:o/r.git", store, { home, appDir: deps.appDir, configPath: deps.configPath, keyRunner: runner }, "ct8");
+    const base = { home, appDir: deps.appDir, configPath: deps.configPath, resolveAccountToken: deps.resolveAccountToken };
+    await ensureBackupSetup("git@github.com:o/r.git", store, base, "ct8", 1);
     expect(map.get("backup_branch")).toBe("ct8");
-    expect(map.get("backup_repo")).toBe("git@github.com:o/r.git");
+    expect(map.get("backup_repo")).toBe("https://github.com/o/r.git");
     const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
     expect(cfg.BACKUP_BRANCH).toBe("ct8");
-    expect(cfg.BACKUP_REPO).toBe("git@github.com:o/r.git");
+    expect(cfg.BACKUP_REPO).toBe("https://github.com/o/r.git");
     expect(readFileSync(join(home, "backup.sh"), "utf8")).toContain("BRANCH='ct8'");
     // 只换仓库、不传分支：沿用 ct8，不重置
-    await ensureBackupSetup("git@github.com:o/r2.git", store, { home, appDir: deps.appDir, configPath: deps.configPath, keyRunner: runner });
+    await ensureBackupSetup("git@github.com:o/r2.git", store, base, undefined, 1);
     expect(map.get("backup_branch")).toBe("ct8");
     const script = readFileSync(join(home, "backup.sh"), "utf8");
-    expect(script).toContain("git@github.com:o/r2.git");
+    expect(script).toContain("https://github.com/o/r2.git");
     expect(script).toContain("BRANCH='ct8'");
     rmSync(home, { recursive: true, force: true });
   });
@@ -1053,7 +1032,7 @@ describe("handleBackupAdmin（分支）", () => {
     const repoDir = join(home, "cronhub-backup-repo");
     mkdirSync(join(repoDir, ".git"), { recursive: true });
     writeFileSync(join(repoDir, "Cronhub-2026-12-07-02-30-00.zip"), "z");
-    const { store } = memStore({ [KEY_BACKUP_REPO]: "git@github.com:o/r.git", [KEY_BACKUP_BRANCH]: "ct8" });
+    const { store } = memStore({ [KEY_BACKUP_REPO]: "git@github.com:o/r.git", [KEY_BACKUP_BRANCH]: "ct8", [KEY_BACKUP_ACCOUNT_ID]: "1" });
     const admin = { isAdmin: async () => true, store, deps };
     const res = await handleBackupAdmin(adminReq("/api/backup/list", "GET"), admin);
     expect(res.status).toBe(200);
@@ -1066,7 +1045,7 @@ describe("handleBackupAdmin（分支）", () => {
   it("restore：按配置分支同步后从该分支恢复", async () => {
     const home = tmpHome();
     const deps = makeDeps(home, { exec: okExec });
-    const { store } = memStore({ [KEY_BACKUP_REPO]: "git@github.com:o/r.git", [KEY_BACKUP_BRANCH]: "ct8" });
+    const { store } = memStore({ [KEY_BACKUP_REPO]: "git@github.com:o/r.git", [KEY_BACKUP_BRANCH]: "ct8", [KEY_BACKUP_ACCOUNT_ID]: "1" });
     writeFileSync(join(deps.appDir, "cronhub.db"), "old-db");
     writeFileSync(join(deps.appDir, "config.json"), "{}");
     const repoDir = join(home, "cronhub-backup-repo");
@@ -1090,6 +1069,200 @@ describe("handleBackupAdmin（分支）", () => {
     );
     expect(res.status).toBe(200);
     expect(readFileSync(join(deps.appDir, "cronhub.db"), "utf8")).toBe("new-db");
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("备份复用账号 Token", () => {
+  const TOKEN = "ghp_testtokenvalue0123456789";
+  const resolver = async (id: number) => (id === 7 ? TOKEN : null);
+
+  it("Token 版脚本：https 地址、credential helper 读 env、无 Token 明文、env 缺失报错", () => {
+    const s = buildBackupScriptContent({
+      appDir: "/a",
+      backupDir: "/b",
+      backupRepo: "https://github.com/o/r.git",
+    });
+    expect(s).toContain("git clone https://github.com/o/r.git");
+    expect(s).toContain("credential.helper");
+    expect(s).toContain(`password=$${BACKUP_TOKEN_ENV}`);
+    expect(s).toContain(`未提供 GitHub Token（${BACKUP_TOKEN_ENV}）`);
+    expect(s).not.toContain(TOKEN);
+    expect(s).not.toContain("GIT_SSH_COMMAND");
+  });
+
+  it("脚本带 zip 大小警告行（超 50MB 警告、不拦截不分片）", () => {
+    const s = buildBackupScriptContent({
+      appDir: "/a",
+      backupDir: "/b",
+      backupRepo: "https://github.com/o/r.git",
+    });
+    expect(s).toContain('if [ "$BYTES" -gt 52428800 ]');
+    expect(s).toContain('echo "BACKUP_SIZE_WARNING name=$NAME bytes=$BYTES"');
+    expect(s).toContain("已超过 50MB，接近 GitHub 单文件 100MB 上限");
+    expect(s).not.toContain("split -b");
+    expect(s.indexOf("52428800")).toBeLessThan(s.indexOf("git add -A"));
+  });
+
+  it("ensureBackupSetup：双写 accountId、脚本 https；账号不存在/未选拒绝", async () => {
+    const home = tmpHome();
+    const deps = makeDeps(home);
+    const { store, map } = memStore();
+    await ensureBackupSetup(
+      "o/r",
+      store,
+      { home, appDir: deps.appDir, configPath: deps.configPath, resolveAccountToken: resolver },
+      "",
+      7,
+    );
+    const script = readFileSync(join(home, "backup.sh"), "utf8");
+    expect(script).toContain("https://github.com/o/r.git");
+    expect(script).not.toContain(TOKEN);
+    expect(map.get(KEY_BACKUP_ACCOUNT_ID)).toBe("7");
+    const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
+    expect(cfg.BACKUP_ACCOUNT_ID).toBe("7");
+    await expect(
+      ensureBackupSetup(
+        "o/r",
+        store,
+        { home, appDir: deps.appDir, configPath: deps.configPath, resolveAccountToken: resolver },
+        "",
+        99,
+      ),
+    ).rejects.toThrow(/账号不存在/);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("未选账号：备份明确失败并通知，提示选账号", async () => {
+    _resetBackupLock();
+    const home = tmpHome();
+    const notify = vi.fn<(m: string) => Promise<void>>(async () => {});
+    const exec = vi.fn<ExecFn>(async () => ({ ok: true, output: "" }));
+    const deps = makeDeps(home, { exec, notifyFailure: notify, resolveAccountToken: resolver });
+    const { store, map } = memStore({ [KEY_BACKUP_REPO]: "https://github.com/o/r.git" });
+    const r = await startBackup(store, deps, { daily: false });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("尚未选择备份账号");
+    expect(r.error).toContain("备份设置里选择 GitHub 账号");
+    expect(exec).not.toHaveBeenCalled();
+    expect(map.get(KEY_BACKUP_LAST_STATUS)).toBe("failed");
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][0]).toContain("尚未选择备份账号");
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("zip 超 50MB：成功后经通知渠道警告；无警告行不发", async () => {
+    _resetBackupLock();
+    const home = tmpHome();
+    const warn = vi.fn<(m: string) => Promise<void>>(async () => {});
+    let output = "BACKUP_SIZE_WARNING name=Cronhub-2026-12-10-02-30-00.zip bytes=62914560";
+    const exec: ExecFn = async () => ({ ok: true, output });
+    const deps = makeDeps(home, { exec, notifyWarning: warn, resolveAccountToken: resolver });
+    const { store } = memStore({
+      [KEY_BACKUP_REPO]: "https://github.com/o/r.git",
+      [KEY_BACKUP_ACCOUNT_ID]: "7",
+    });
+    const r = await startBackup(store, deps, { daily: false });
+    expect(r.ok).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain("60.0 MB");
+    expect(warn.mock.calls[0][0]).toContain("100MB");
+    output = "";
+    const r2 = await startBackup(store, deps, { daily: true });
+    expect(r2.ok).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("startBackup Token 方式：env 注入 Token 与 credential helper；账号被删明确失败不回退", async () => {
+    _resetBackupLock();
+    const home = tmpHome();
+    const calls: Array<{ args: string[]; env?: NodeJS.ProcessEnv }> = [];
+    const exec: ExecFn = async (_f, args, opts) => {
+      calls.push({ args, env: opts?.env });
+      return { ok: true, output: "" };
+    };
+    const deps = makeDeps(home, { exec, resolveAccountToken: resolver });
+    const { store, map } = memStore({
+      [KEY_BACKUP_REPO]: "git@github.com:o/r.git",
+      [KEY_BACKUP_ACCOUNT_ID]: "7",
+    });
+    const r = await startBackup(store, deps, { daily: false });
+    expect(r.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].env?.[BACKUP_TOKEN_ENV]).toBe(TOKEN);
+    expect(calls[0].env?.GIT_CONFIG_KEY_0).toBe("credential.helper");
+    expect(calls[0].env?.GIT_CONFIG_VALUE_0).not.toContain(TOKEN);
+    // 自迁移已把脚本切成 Token 版
+    expect(readFileSync(join(home, "backup.sh"), "utf8")).toContain("https://github.com/o/r.git");
+    // 账号被删：明确失败
+    map.set(KEY_BACKUP_ACCOUNT_ID, "99");
+    const r2 = await startBackup(store, deps, { daily: false });
+    expect(r2.ok).toBe(false);
+    expect(r2.error).toContain("账号不存在");
+    expect(map.get(KEY_BACKUP_LAST_STATUS)).toBe("failed");
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("syncBackupRepo Token 方式：https 远程 + env 注入，参数里无 Token", async () => {
+    const home = tmpHome();
+    const calls: Array<{ args: string[]; env?: NodeJS.ProcessEnv }> = [];
+    const exec: ExecFn = async (_f, args, opts) => {
+      calls.push({ args, env: opts?.env });
+      return { ok: true, output: "" };
+    };
+    await syncBackupRepo("git@github.com:o/r.git", { home, exec, token: TOKEN });
+    expect(calls[0].args).toContain("https://github.com/o/r.git");
+    expect(calls[0].args.join(" ")).not.toContain(TOKEN);
+    expect(calls[0].env?.[BACKUP_TOKEN_ENV]).toBe(TOKEN);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("config 保存 accountId：校验账号、status 返回、备份可选（0 清除/开启或填仓库时拒绝）、key 接口已删除", async () => {
+    const home = tmpHome();
+    const deps = makeDeps(home, { exec: okExec, resolveAccountToken: resolver });
+    const { store, map } = memStore();
+    const admin = { isAdmin: async () => true, store, deps };
+    const req = (path: string, method: string, body?: unknown) =>
+      new Request(`http://x${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+    const bad = await handleBackupAdmin(
+      req("/api/backup/config", "POST", { enabled: false, time: "02:30", timezone: "Asia/Shanghai", repo: "o/r", branch: "", accountId: 99 }),
+      admin,
+    );
+    expect(bad.status).toBe(400);
+    const ok = await handleBackupAdmin(
+      req("/api/backup/config", "POST", { enabled: false, time: "02:30", timezone: "Asia/Shanghai", repo: "o/r", branch: "", accountId: 7 }),
+      admin,
+    );
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { data: { accountId: number } }).data.accountId).toBe(7);
+    expect(map.get(KEY_BACKUP_ACCOUNT_ID)).toBe("7");
+    // 填了仓库地址但没账号：拒绝
+    const zero = await handleBackupAdmin(
+      req("/api/backup/config", "POST", { enabled: false, time: "02:30", timezone: "Asia/Shanghai", repo: "o/r", branch: "", accountId: 0 }),
+      admin,
+    );
+    expect(zero.status).toBe(400);
+    // 开启定时备份但选不使用备份：拒绝
+    const zeroEnabled = await handleBackupAdmin(
+      req("/api/backup/config", "POST", { enabled: true, time: "02:30", timezone: "Asia/Shanghai", branch: "", accountId: 0 }),
+      admin,
+    );
+    expect(zeroEnabled.status).toBe(400);
+    expect(map.get(KEY_BACKUP_ACCOUNT_ID)).toBe("7");
+    // 不使用备份：关定时 + accountId=0 保存成功，账号双写清除，时间照常保存
+    const optOut = await handleBackupAdmin(
+      req("/api/backup/config", "POST", { enabled: false, time: "03:00", timezone: "Asia/Shanghai", branch: "", accountId: 0 }),
+      admin,
+    );
+    expect(optOut.status).toBe(200);
+    expect(((await optOut.json()) as { data: { accountId: number; enabled: boolean } }).data.accountId).toBe(0);
+    expect(map.get(KEY_BACKUP_ACCOUNT_ID)).toBe("0");
+    expect(map.get(KEY_BACKUP_TIME)).toBe("03:00");
+    const cfg = JSON.parse(readFileSync(deps.configPath, "utf8")) as Record<string, string>;
+    expect(cfg.BACKUP_ACCOUNT_ID).toBe("0");
+    const key = await handleBackupAdmin(req("/api/backup/key", "GET"), admin);
+    expect(key.status).toBe(404);
     rmSync(home, { recursive: true, force: true });
   });
 });

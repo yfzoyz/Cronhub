@@ -4,7 +4,8 @@
 // 样子，恢复前当前数据会自动打回滚包，恢复后站点重启、需要重新登录。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errText, get, post } from "../api";
-import { Button, Dialog, Field, Input, Switch, Textarea, useConfirm } from "../ui";
+import { Button, Dialog, Field, Input, Select, Switch, useConfirm } from "../ui";
+import type { Account } from "../types";
 import { sleep } from "../utils/sleep";
 import { fmtBackupDate, fmtTimeTz } from "../utils/time";
 
@@ -17,6 +18,7 @@ type BackupStatusData = {
   timezone: string;
   repo: string | null;
   branch: string;
+  accountId: number;
   nextRunAt: number | null;
   lastAt: number | null;
   lastStatus: string | null;
@@ -48,13 +50,13 @@ export default function BackupDialog({ open, onClose }: Props) {
   const confirm = useConfirm();
   const [status, setStatus] = useState<BackupStatusData | null>(null);
   const [list, setList] = useState<BackupListData | null>(null);
-  const [pubKey, setPubKey] = useState("");
-  const [copied, setCopied] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [time, setTime] = useState("02:30");
   const [timezone, setTimezone] = useState("Asia/Shanghai");
   const [repo, setRepo] = useState("");
   const [branch, setBranch] = useState("");
+  const [accountId, setAccountId] = useState(0);
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -71,6 +73,10 @@ export default function BackupDialog({ open, onClose }: Props) {
       setTimezone(s.timezone);
       setRepo(s.repo ?? "");
       setBranch(s.branch ?? "");
+      setAccountId(s.accountId ?? 0);
+      get<Account[]>("/api/accounts")
+        .then(a => { if (alive.current) setAccounts(a); })
+        .catch(() => {});
       const l = await get<BackupListData>("/api/backup/list");
       if (!alive.current) return;
       setList(l);
@@ -101,6 +107,12 @@ export default function BackupDialog({ open, onClose }: Props) {
   }
 
   async function saveConfig() {
+    // 备份是可选项：只有开启定时备份时才必须选账号；选「不使用备份」(0)
+    // 时不提交仓库地址，直接按不用备份保存（清掉已选账号）
+    if (enabled && accountId <= 0) {
+      setError("开启定时备份需要选择 GitHub 账号；不用备份请关闭定时备份并选「不使用备份」");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -108,12 +120,15 @@ export default function BackupDialog({ open, onClose }: Props) {
         enabled,
         time,
         timezone,
-        repo: repo.trim() || undefined,
+        repo: accountId > 0 ? repo.trim() || undefined : undefined,
         branch: branch.trim(),
+        accountId,
       });
       if (!alive.current) return;
       setStatus(s);
-      setInfo("已保存。" + (s.configured ? "" : "还没有备份仓库，定时备份还跑不起来。"));
+      setInfo(accountId <= 0
+        ? "已保存（不使用备份）。"
+        : "已保存。" + (s.configured ? "" : "还没有备份仓库，定时备份还跑不起来。"));
       // 分支可能改了，重新拉恢复列表
       await load();
     } catch (err) {
@@ -121,27 +136,6 @@ export default function BackupDialog({ open, onClose }: Props) {
       setError(errText(err));
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function fetchKey() {
-    setError("");
-    try {
-      const r = await get<{ publicKey: string }>("/api/backup/key");
-      setPubKey(r.publicKey);
-    } catch (err) {
-      setError(errText(err));
-    }
-  }
-
-  async function copyKey() {
-    if (!pubKey) return;
-    try {
-      await navigator.clipboard.writeText(pubKey);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError("复制失败，请手动选中公钥复制");
     }
   }
 
@@ -278,16 +272,19 @@ export default function BackupDialog({ open, onClose }: Props) {
             状态：{status ? (status.configured ? "已配置" : "未配置") : "读取中…"}
             {status?.repo ? `（${status.repo}）` : ""}
           </p>
-          <div className="space-y-2">
-            <Button variant="secondary" onClick={() => void fetchKey()}>查看部署公钥</Button>
-            {pubKey && (
-              <>
-                <Textarea readOnly rows={3} value={pubKey} className="font-mono text-xs" aria-label="部署公钥" />
-                <p className="text-xs text-fg-muted">把公钥加到备份仓库的 Settings → Deploy keys（勾选 Allow write access）。</p>
-                <Button variant="secondary" onClick={() => void copyKey()}>{copied ? "已复制" : "复制公钥"}</Button>
-              </>
+          <Field label="GitHub 账号（可选）" hint="备份是可选项，不用就选「不使用备份」；使用时复用该账号已保存的 Token，Token 需对备份仓库有 Contents 读写 + Metadata 只读权限">
+            {({ id, describedBy }) => (
+              <Select id={id} aria-describedby={describedBy} value={accountId}
+                onChange={e => setAccountId(Number(e.target.value))}>
+                <option value={0}>不使用备份</option>
+                {accounts.map(a => (
+                  <option key={a.id} value={a.id}>
+                    {a.github_login ? `${a.name}（${a.github_login}）` : a.name}
+                  </option>
+                ))}
+              </Select>
             )}
-          </div>
+          </Field>
         </section>
 
         <section className="space-y-3 border-t border-border pt-4">

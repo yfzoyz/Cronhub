@@ -15,7 +15,7 @@
 # 卸载选项:
 #   --yes / -y          跳过交互确认（脚本/定时任务用）
 #   --keep-data         除 tar 备份外，另保留一份站点目录副本
-#   --remove-backup     连同删除 ~/backup.sh、备份仓库 clone、deploy key
+#   --remove-backup     连同删除 ~/backup.sh、备份仓库 clone
 #                       与管理员密码文件；不加则全部保留
 # 安装后：首次访问 https://<域名>/setup 设置管理员密码，或从备份恢复。
 # 脚本不生成管理员密码、不写 ~/cronhub_admin_password.txt。
@@ -172,7 +172,7 @@ uninstall_main() {
     echo "  DOMAIN=xxx 指定域名（默认 ct8: \$USER.ct8.pl，serv00: \$USER.serv00.net）"
     echo "  --yes           跳过交互确认"
     echo "  --keep-data     另保留一份站点目录副本"
-    echo "  --remove-backup 同时删除备份脚本、备份仓库 clone 与 deploy key"
+    echo "  --remove-backup 同时删除备份脚本与备份仓库 clone"
   }
 
   for arg in "$@"; do
@@ -222,9 +222,9 @@ uninstall_main() {
     [ "$KEEP_DATA" = "1" ] && echo "  2. 另保留站点目录副本到 $DATACOPY"
     echo "  3. devil www del $DOMAIN（删除该 DevilWEB 站点）"
     if [ "$REMOVE_BACKUP" = "1" ]; then
-      echo "  4. 删除 ~/backup.sh、~/cronhub-backup-repo、~/.ssh/cronhub_backup*、~/cronhub_admin_password.txt 及备份 crontab 行"
+      echo "  4. 删除 ~/backup.sh、~/cronhub-backup-repo、~/cronhub_admin_password.txt 及备份 crontab 行"
     else
-      echo "  4. 保留 ~/backup.sh、备份仓库 clone、deploy key 与管理员密码文件"
+      echo "  4. 保留 ~/backup.sh、备份仓库 clone 与管理员密码文件"
     fi
     printf "输入域名 %s 确认卸载（其他输入取消）: " "$DOMAIN"
     read -r answer || { echo "已取消"; exit 1; }
@@ -268,14 +268,12 @@ uninstall_main() {
   if [ "$REMOVE_BACKUP" = "1" ]; then
     [ -f "$HOME/backup.sh" ] && rm -f "$HOME/backup.sh" && echo "已删除 ~/backup.sh"
     [ -d "$HOME/cronhub-backup-repo" ] && rm -rf "$HOME/cronhub-backup-repo" && echo "已删除 ~/cronhub-backup-repo"
-    [ -f "$HOME/.ssh/cronhub_backup" ] && rm -f "$HOME/.ssh/cronhub_backup" && echo "已删除 ~/.ssh/cronhub_backup"
-    [ -f "$HOME/.ssh/cronhub_backup.pub" ] && rm -f "$HOME/.ssh/cronhub_backup.pub" && echo "已删除 ~/.ssh/cronhub_backup.pub"
     [ -f "$HOME/cronhub_admin_password.txt" ] && rm -f "$HOME/cronhub_admin_password.txt" && echo "已删除 ~/cronhub_admin_password.txt"
     if crontab -l 2>/dev/null | grep -q "backup.sh"; then
       crontab -l 2>/dev/null | grep -v "backup.sh" | crontab - && echo "已移除备份 crontab 行"
     fi
   else
-    echo "已保留 ~/backup.sh、备份仓库 clone、deploy key 与管理员密码文件（如需删除，下次加 --remove-backup）"
+    echo "已保留 ~/backup.sh、备份仓库 clone 与管理员密码文件（如需删除，下次加 --remove-backup）"
   fi
 
   echo "== 卸载完成 =="

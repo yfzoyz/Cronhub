@@ -7,7 +7,7 @@ import { errText, get, post } from "../api";
 import { Logo } from "../components/Logo";
 import SiteFooter from "../components/SiteFooter";
 import ThemeToggle from "../components/ThemeToggle";
-import { Button, Field, Input, Segmented, Textarea } from "../ui";
+import { Button, Field, Input, Segmented } from "../ui";
 import { sleep } from "../utils/sleep";
 import { fmtBackupDate } from "../utils/time";
 
@@ -28,8 +28,7 @@ export default function Setup() {
   const [confirm, setConfirm] = useState("");
   const [repo, setRepo] = useState("");
   const [branch, setBranch] = useState("");
-  const [pubKey, setPubKey] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [token, setToken] = useState("");
   const [backups, setBackups] = useState<SetupBackupList | null>(null);
   const [selected, setSelected] = useState("");
   const [listBusy, setListBusy] = useState(false);
@@ -83,40 +82,20 @@ export default function Setup() {
     }
   }
 
-  async function fetchKey() {
-    setBusy(true);
-    setError("");
-    try {
-      const r = await get<{ publicKey: string }>("/api/setup/backup-key");
-      setPubKey(r.publicKey);
-    } catch (err) {
-      setError(errText(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function copyKey() {
-    if (!pubKey) return;
-    try {
-      await navigator.clipboard.writeText(pubKey);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError("复制失败，请手动选中公钥复制");
-    }
-  }
-
   async function fetchBackups() {
     if (!repo.trim()) {
       setError("请先填备份仓库地址");
+      return;
+    }
+    if (!token.trim()) {
+      setError("请填 GitHub Token");
       return;
     }
     setListBusy(true);
     setError("");
     setInfo("");
     try {
-      const r = await post<SetupBackupList>("/api/setup/backups", { repo: repo.trim(), branch: branch.trim() || undefined });
+      const r = await post<SetupBackupList>("/api/setup/backups", { repo: repo.trim(), branch: branch.trim() || undefined, token: token.trim() });
       setBackups(r);
       if (r.zips.length > 0) setSelected(r.zips[0].name);
       else {
@@ -136,6 +115,10 @@ export default function Setup() {
       setError("请先填备份仓库地址");
       return;
     }
+    if (!token.trim()) {
+      setError("请填 GitHub Token");
+      return;
+    }
     if (!selected) {
       setError("请先点“拉取备份列表”，再选一个备份");
       return;
@@ -144,7 +127,7 @@ export default function Setup() {
     setError("");
     setInfo("正在恢复选中的备份，服务器会重启一次，请稍候…");
     try {
-      const r = await post<{ restoring: boolean }>("/api/setup/restore", { repo: repo.trim(), branch: branch.trim() || undefined, file: selected });
+      const r = await post<{ restoring: boolean }>("/api/setup/restore", { repo: repo.trim(), branch: branch.trim() || undefined, file: selected, token: token.trim() });
       if (!r.restoring) throw new Error("恢复没有启动");
       // 恢复后站点会重启：轮询设置状态，直到不再需要首次设置（说明备份里的
       // 密码已生效），再去登录页。超时也不报错，给出下一步。
@@ -244,22 +227,13 @@ export default function Setup() {
                     value={branch} onChange={e => setBranch(e.target.value)} />
                 )}
               </Field>
-              <div className="space-y-2">
-                <Button type="button" variant="secondary" loading={busy} onClick={() => void fetchKey()}>
-                  获取部署公钥
-                </Button>
-                {pubKey && (
-                  <>
-                    <Textarea readOnly rows={3} value={pubKey} className="font-mono text-xs" aria-label="部署公钥" />
-                    <p className="text-xs text-fg-muted">
-                      先把上面这段公钥加到备份仓库的 Settings → Deploy keys（勾选 Allow write access），再点下面的恢复。
-                    </p>
-                    <Button type="button" variant="secondary" onClick={() => void copyKey()}>
-                      {copied ? "已复制" : "复制公钥"}
-                    </Button>
-                  </>
+              <Field label="GitHub Token" hint="对备份仓库有 Contents 读写权限的 Token，只用于本次拉取，不会保存">
+                {({ id, describedBy }) => (
+                  <Input id={id} type="password" autoComplete="off"
+                    aria-describedby={describedBy}
+                    value={token} onChange={e => setToken(e.target.value)} />
                 )}
-              </div>
+              </Field>
               <div className="space-y-2">
                 <Button type="button" variant="secondary" loading={listBusy} onClick={() => void fetchBackups()}>
                   拉取备份列表

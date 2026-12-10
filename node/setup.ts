@@ -11,8 +11,7 @@ import { jsonErr, jsonOk, readJsonBody } from "./http";
 import {
   BACKUP_ZIP_RE,
   backupRepoDir,
-  ensureBackupSetup,
-  ensureDeployKey,
+  ensureRestoredBackupScript,
   isValidBackupBranch,
   listRepoBackups,
   parseBackupRepo,
@@ -22,7 +21,6 @@ import {
   writeLiveConfig,
   type BackupDeps,
   type ExecFn,
-  type KeyRunner,
   type SettingsStore,
 } from "./backup";
 
@@ -35,7 +33,6 @@ export type SetupDeps = {
   adminPassword: () => string;
   /** 更新内存里的 env.TOKEN_ENC_KEY 与 fileCfg（免重启生效） */
   setTokenEncKey: (key: string) => void;
-  keyRunner?: KeyRunner;
   exec?: ExecFn;
   shell?: (cmd: string, env?: NodeJS.ProcessEnv) => Promise<{ ok: boolean; output: string }>;
 };
@@ -82,17 +79,8 @@ export async function handleSetupPassword(req: Request, deps: SetupDeps): Promis
   }
 }
 
-export async function handleSetupBackupKey(_req: Request, deps: SetupDeps): Promise<Response> {
-  if (!(await needsSetup(deps))) return jsonErr("已完成首次设置", 403);
-  try {
-    const { publicKey } = ensureDeployKey(deps.backupDeps.home, deps.keyRunner);
-    return jsonOk({ publicKey });
-  } catch (e) {
-    return jsonErr(`生成部署公钥失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
-  }
-}
-
 /** 拉取备份仓库的备份列表（供首次设置时选择）：只列 zip（最新 5 个）。
+ * 新库还没有账号，GitHub Token 由用户本次填写、只用于本次拉取、不落盘。
  * branch 可选，空 = 默认分支；仓库里没有 zip 时返回空列表
  * （前端显示“仓库里没有可恢复的备份”）。 */
 export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise<Response> {
@@ -106,10 +94,11 @@ export async function handleSetupBackups(req: Request, deps: SetupDeps): Promise
   }
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
   if (!isValidBackupBranch(branch)) return jsonErr("备份分支名格式不对", 400);
+  const token = body && typeof body.token === "string" ? body.token.trim() : "";
+  if (!token) return jsonErr("请填 GitHub Token", 400);
   const backupDeps: BackupDeps = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
   try {
-    ensureDeployKey(backupDeps.home, deps.keyRunner);
-    await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec }, branch);
+    await syncBackupRepo(parsed.httpsUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec, token }, branch);
     const { zips } = listRepoBackups(backupRepoDir(backupDeps));
     return jsonOk({ zips, branch });
   } catch (e) {
@@ -139,10 +128,11 @@ async function setupRestoreInner(req: Request, deps: SetupDeps): Promise<Respons
   const fileRaw = body && typeof body.file === "string" ? body.file.trim() : "";
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
   if (!isValidBackupBranch(branch)) return jsonErr("备份分支名格式不对", 400);
+  const token = body && typeof body.token === "string" ? body.token.trim() : "";
+  if (!token) return jsonErr("请填 GitHub Token", 400);
   const backupDeps: BackupDeps = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
   try {
-    ensureDeployKey(backupDeps.home, deps.keyRunner);
-    await syncBackupRepo(parsed.sshUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec }, branch);
+    await syncBackupRepo(parsed.httpsUrl, { home: backupDeps.home, backupDir: backupRepoDir(backupDeps), exec: deps.exec, token }, branch);
     const { zips } = listRepoBackups(backupRepoDir(backupDeps));
     // 选备份：file 是 zip 名；不传默认最新一个 zip；没有 zip 时明确报错。
     // 旧格式已不再支持，file 传 "legacy" 同样按“选中的备份不存在”报 400。
@@ -161,11 +151,12 @@ async function setupRestoreInner(req: Request, deps: SetupDeps): Promise<Respons
       // 恢复后、重启前补写 backup.sh 与 BACKUP_TOKEN（写进恢复后的 config.json，
       // 这样重启后定时备份立即可用；settings 的写入走旧库、重启后丢弃，无妨）
       onRestored: async () => {
-        await ensureBackupSetup(parsed.sshUrl, deps.store, {
+        // 补写 backup.sh；恢复出的 config 里已有 BACKUP_ACCOUNT_ID，
+        // 后续备份照常走该账号 Token（本次填写的 Token 不落盘）
+        await ensureRestoredBackupScript(parsed.httpsUrl, {
           home: backupDeps.home,
           appDir: backupDeps.appDir,
           configPath: backupDeps.configPath,
-          keyRunner: deps.keyRunner,
         }, branch);
       },
     });

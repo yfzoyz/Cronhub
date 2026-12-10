@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { verifyPasswordHash } from "../src/server/crypto";
 import { KEY_PASSWORD_HASH } from "../src/server/settings";
 import type { Env } from "../src/server/types";
-import { handleSetupBackupKey, handleSetupBackups, handleSetupPassword, handleSetupRestore, handleSetupStatus, needsSetup, type SetupDeps } from "./setup";
+import { handleSetupBackups, handleSetupPassword, handleSetupRestore, handleSetupStatus, needsSetup, type SetupDeps } from "./setup";
 import type { ExecFn, SettingsStore } from "./backup";
 
 function tmpHome(): string {
@@ -121,33 +121,7 @@ describe("handleSetupPassword", () => {
   });
 });
 
-describe("handleSetupBackupKey", () => {
-  it("返回部署公钥；已设置后 403", async () => {
-    const home = tmpHome();
-    const { store } = memStore();
-    const runner = vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-key");
-      return { stdout: "ssh-ed25519 AAAAC3FAKE cronhub-backup@ct8" };
-    });
-    const { deps } = makeSetup(home, store, { keyRunner: runner });
-    const res = await handleSetupBackupKey(new Request("http://x/api/setup/backup-key"), deps);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { data: { publicKey: string } };
-    expect(body.data.publicKey).toContain("ssh-ed25519");
-    const { store: s2 } = memStore({ [KEY_PASSWORD_HASH]: "pbkdf2-sha256$10000$a$b" });
-    const { deps: done } = makeSetup(home, s2);
-    expect((await handleSetupBackupKey(new Request("http://x/api/setup/backup-key"), done)).status).toBe(403);
-    rmSync(home, { recursive: true, force: true });
-  });
-});
-
 describe("handleSetupBackups", () => {
-  const fakeRunner = () =>
-    vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-key");
-      return { stdout: "ssh-ed25519 AAAAC3FAKE cronhub-backup@ct8" };
-    });
-
   function makeRepo(home: string, zips: string[]): void {
     const repoDir = join(home, "cronhub-backup-repo");
     mkdirSync(repoDir, { recursive: true });
@@ -158,17 +132,24 @@ describe("handleSetupBackups", () => {
   it("非法仓库地址 400；已设置后 403", async () => {
     const home = tmpHome();
     const { store } = memStore();
-    const { deps } = makeSetup(home, store, { keyRunner: fakeRunner(), exec: async () => ({ ok: true, output: "" }) });
+    const { deps } = makeSetup(home, store, { exec: async () => ({ ok: true, output: "" }) });
     const bad = await handleSetupBackups(
       new Request("http://x/api/setup/backups", { method: "POST", body: JSON.stringify({ repo: "https://example.com/x.git" }) }),
       deps,
     );
     expect(bad.status).toBe(400);
+    // 没填 Token 400
+    const noToken = await handleSetupBackups(
+      new Request("http://x/api/setup/backups", { method: "POST", body: JSON.stringify({ repo: "o/r" }) }),
+      deps,
+    );
+    expect(noToken.status).toBe(400);
+    expect(((await noToken.json()) as { error: string }).error).toContain("请填 GitHub Token");
     const { store: s2 } = memStore({ [KEY_PASSWORD_HASH]: "pbkdf2-sha256$10000$a$b" });
     const { deps: done } = makeSetup(home, s2);
     expect(
       (await handleSetupBackups(
-        new Request("http://x/api/setup/backups", { method: "POST", body: JSON.stringify({ repo: "git@github.com:o/r.git" }) }),
+        new Request("http://x/api/setup/backups", { method: "POST", body: JSON.stringify({ repo: "git@github.com:o/r.git", token: "setup-token" }) }),
         done,
       )).status,
     ).toBe(403);
@@ -179,9 +160,15 @@ describe("handleSetupBackups", () => {
     const home = tmpHome();
     const { store } = memStore();
     makeRepo(home, ["Cronhub-2026-12-07-02-30-00.zip", "Cronhub-2026-12-01-02-30-00.zip"]);
-    const { deps } = makeSetup(home, store, { keyRunner: fakeRunner(), exec: async () => ({ ok: true, output: "" }) });
+    const envs: Array<NodeJS.ProcessEnv | undefined> = [];
+    const { deps } = makeSetup(home, store, {
+      exec: async (_f, _args, opts) => {
+        envs.push(opts?.env);
+        return { ok: true, output: "" };
+      },
+    });
     const req = () =>
-      new Request("http://x/api/setup/backups", { method: "POST", body: JSON.stringify({ repo: "git@github.com:o/r.git" }) });
+      new Request("http://x/api/setup/backups", { method: "POST", body: JSON.stringify({ repo: "git@github.com:o/r.git", token: "setup-token" }) });
     const res = await handleSetupBackups(req(), deps);
     expect(res.status).toBe(200);
     const body = (await res.json()) as { data: { zips: Array<{ name: string }> } };
@@ -189,6 +176,8 @@ describe("handleSetupBackups", () => {
       "Cronhub-2026-12-07-02-30-00.zip",
       "Cronhub-2026-12-01-02-30-00.zip",
     ]);
+    // Token 只经 env 注入 git，不落盘
+    expect(envs.some((e) => e?.CRONHUB_BACKUP_GITHUB_TOKEN === "setup-token")).toBe(true);
     // 空仓库：没有 zip
     rmSync(join(home, "cronhub-backup-repo", "Cronhub-2026-12-07-02-30-00.zip"));
     rmSync(join(home, "cronhub-backup-repo", "Cronhub-2026-12-01-02-30-00.zip"));
@@ -219,16 +208,8 @@ describe("handleSetupRestore", () => {
     return repoDir;
   }
 
-  function fakeRunner() {
-    return vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-key");
-      return { stdout: "ssh-ed25519 AAAAC3FAKE" };
-    });
-  }
-
   function setupWithRepo(home: string, store: SettingsStore) {
     return makeSetup(home, store, {
-      keyRunner: fakeRunner(),
       exec: async () => ({ ok: true, output: "" }),
     });
   }
@@ -245,7 +226,7 @@ describe("handleSetupRestore", () => {
     const { deps: done } = makeSetup(home, s2);
     expect(
       (await handleSetupRestore(
-        new Request("http://x/api/setup/restore", { method: "POST", body: JSON.stringify({ repo: "git@github.com:o/r.git" }) }),
+        new Request("http://x/api/setup/restore", { method: "POST", body: JSON.stringify({ repo: "git@github.com:o/r.git", token: "setup-token" }) }),
         done,
       )).status,
     ).toBe(403);
@@ -255,16 +236,11 @@ describe("handleSetupRestore", () => {
   it("clone 失败时 500 且不恢复", async () => {
     const home = tmpHome();
     const { store } = memStore();
-    const runner = vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-key");
-      return { stdout: "ssh-ed25519 AAAAC3FAKE" };
-    });
     const { deps } = makeSetup(home, store, {
-      keyRunner: runner,
-      exec: async () => ({ ok: false, output: "ssh: connect to host github.com port 22: Connection refused" }),
+      exec: async () => ({ ok: false, output: "fatal: Authentication failed" }),
     });
     const res = await handleSetupRestore(
-      new Request("http://x/api/setup/restore", { method: "POST", body: JSON.stringify({ repo: "git@github.com:o/r.git" }) }),
+      new Request("http://x/api/setup/restore", { method: "POST", body: JSON.stringify({ repo: "git@github.com:o/r.git", token: "setup-token" }) }),
       deps,
     );
     expect(res.status).toBe(500);
@@ -284,17 +260,17 @@ describe("handleSetupRestore", () => {
     const req = (body: unknown) =>
       new Request("http://x/api/setup/restore", { method: "POST", body: JSON.stringify(body) });
     // 选 zip
-    const r1 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git", file: "Cronhub-2026-12-07-02-30-00.zip" }), deps);
+    const r1 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git", file: "Cronhub-2026-12-07-02-30-00.zip", token: "setup-token" }), deps);
     expect(r1.status).toBe(200);
     expect(readFileSync(join(appDir, "cronhub.db"), "utf8")).toBe("zip-db");
     // 不传 file：默认最新 zip（同一个）
     writeFileSync(join(appDir, "cronhub.db"), "old-db");
-    const r2 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git" }), deps);
+    const r2 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git", token: "setup-token" }), deps);
     expect(r2.status).toBe(200);
     expect(readFileSync(join(appDir, "cronhub.db"), "utf8")).toBe("zip-db");
     // file=legacy：旧格式已不再支持，报 400 且不恢复
     writeFileSync(join(appDir, "cronhub.db"), "old-db");
-    const r3 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git", file: "legacy" }), deps);
+    const r3 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git", file: "legacy", token: "setup-token" }), deps);
     expect(r3.status).toBe(400);
     expect(readFileSync(join(appDir, "cronhub.db"), "utf8")).toBe("old-db");
     rmSync(home, { recursive: true, force: true });
@@ -308,7 +284,7 @@ describe("handleSetupRestore", () => {
     const req = (body: unknown) =>
       new Request("http://x/api/setup/restore", { method: "POST", body: JSON.stringify(body) });
     const r1 = await handleSetupRestore(
-      req({ repo: "git@github.com:o/r.git", file: "Cronhub-2026-12-08-02-30-00.zip" }),
+      req({ repo: "git@github.com:o/r.git", file: "Cronhub-2026-12-08-02-30-00.zip", token: "setup-token" }),
       deps,
     );
     expect(r1.status).toBe(400);
@@ -316,7 +292,7 @@ describe("handleSetupRestore", () => {
     // 空仓库：删掉 zip
     const repoDir = join(home, "cronhub-backup-repo");
     rmSync(join(repoDir, "Cronhub-2026-12-07-02-30-00.zip"));
-    const r2 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git" }), deps);
+    const r2 = await handleSetupRestore(req({ repo: "git@github.com:o/r.git", token: "setup-token" }), deps);
     expect(r2.status).toBe(400);
     expect(((await r2.json()) as { error: string }).error).toContain("仓库里没有可恢复的备份");
     rmSync(home, { recursive: true, force: true });
@@ -324,13 +300,6 @@ describe("handleSetupRestore", () => {
 });
 
 describe("handleSetupBackups（分支）", () => {
-  function fakeRunner() {
-    return vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-key");
-      return { stdout: "ssh-ed25519 AAAAC3FAKE" };
-    });
-  }
-
   function makeRepo(home: string): void {
     const repoDir = join(home, "cronhub-backup-repo");
     mkdirSync(repoDir, { recursive: true });
@@ -347,11 +316,11 @@ describe("handleSetupBackups（分支）", () => {
       calls.push([...args]);
       return { ok: true, output: "" };
     };
-    const { deps } = makeSetup(home, store, { keyRunner: fakeRunner(), exec });
+    const { deps } = makeSetup(home, store, { exec });
     const res = await handleSetupBackups(
       new Request("http://x/api/setup/backups", {
         method: "POST",
-        body: JSON.stringify({ repo: "git@github.com:o/r.git", branch: "ct8" }),
+        body: JSON.stringify({ repo: "git@github.com:o/r.git", branch: "ct8", token: "setup-token" }),
       }),
       deps,
     );
@@ -366,11 +335,11 @@ describe("handleSetupBackups（分支）", () => {
   it("非法分支 400", async () => {
     const home = tmpHome();
     const { store } = memStore();
-    const { deps } = makeSetup(home, store, { keyRunner: fakeRunner(), exec: async () => ({ ok: true, output: "" }) });
+    const { deps } = makeSetup(home, store, { exec: async () => ({ ok: true, output: "" }) });
     const res = await handleSetupBackups(
       new Request("http://x/api/setup/backups", {
         method: "POST",
-        body: JSON.stringify({ repo: "git@github.com:o/r.git", branch: "../evil" }),
+        body: JSON.stringify({ repo: "git@github.com:o/r.git", branch: "../evil", token: "setup-token" }),
       }),
       deps,
     );
@@ -397,18 +366,14 @@ describe("handleSetupRestore（分支）", () => {
     );
     git(repoDir, "add", "-A");
     git(repoDir, "commit", "-qm", "backup 2026-12-07T02:30:00+08:00");
-    const runner = vi.fn((file: string, args: string[]) => {
-      if (args.includes("-f")) writeFileSync(args[args.indexOf("-f") + 1], "fake-key");
-      return { stdout: "ssh-ed25519 AAAAC3FAKE" };
-    });
-    const { deps } = makeSetup(home, store, { keyRunner: runner, exec: async () => ({ ok: true, output: "" }) });
+    const { deps } = makeSetup(home, store, { exec: async () => ({ ok: true, output: "" }) });
     const appDir = join(home, "app");
     writeFileSync(join(appDir, "cronhub.db"), "old-db");
     writeFileSync(join(appDir, "config.json"), JSON.stringify({ ADMIN_PASSWORD: "old" }));
     const res = await handleSetupRestore(
       new Request("http://x/api/setup/restore", {
         method: "POST",
-        body: JSON.stringify({ repo: "git@github.com:o/r.git", branch: "ct8", file: "Cronhub-2026-12-07-02-30-00.zip" }),
+        body: JSON.stringify({ repo: "git@github.com:o/r.git", branch: "ct8", file: "Cronhub-2026-12-07-02-30-00.zip", token: "setup-token" }),
       }),
       deps,
     );
@@ -417,7 +382,9 @@ describe("handleSetupRestore（分支）", () => {
     expect(readFileSync(join(home, "backup.sh"), "utf8")).toContain("BRANCH='ct8'");
     const cfg = JSON.parse(readFileSync(join(appDir, "config.json"), "utf8")) as Record<string, string>;
     expect(cfg.BACKUP_BRANCH).toBe("ct8");
-    expect(cfg.BACKUP_REPO).toBe("git@github.com:o/r.git");
+    expect(cfg.BACKUP_REPO).toBe("https://github.com/o/r.git");
+    expect(JSON.stringify(cfg)).not.toContain("setup-token");
+    expect(readFileSync(join(home, "backup.sh"), "utf8")).not.toContain("setup-token");
     rmSync(home, { recursive: true, force: true });
   });
 });

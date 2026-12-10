@@ -5,7 +5,7 @@
 // 后推备份私库），每天最多一次；手动备份随时跑，不占每日一次的名额。
 // 恢复会覆盖 cronhub.db + config.json（配置与密码回到备份时的状态），
 // 恢复前先把当前数据打回滚包，恢复后 detached 重启站点。
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -34,6 +34,10 @@ export const KEY_BACKUP_TIMEZONE = "backup_timezone";
 export const KEY_BACKUP_REPO = "backup_repo";
 /** 备份分支（空 = 仓库默认分支；填了就推到该分支，不存在时自动新建） */
 export const KEY_BACKUP_BRANCH = "backup_branch";
+/** 备份认证账号：>0 = 复用该 GitHub 账号的 Token（HTTPS）；0/空 = 未选账号，备份明确失败 */
+export const KEY_BACKUP_ACCOUNT_ID = "backup_account_id";
+/** backup.sh 从该环境变量读 GitHub Token（运行时注入，不落盘） */
+export const BACKUP_TOKEN_ENV = "CRONHUB_BACKUP_GITHUB_TOKEN";
 const KEY_BACKUP_LAST_AT = "backup_last_at";
 export const KEY_BACKUP_LAST_STATUS = "backup_last_status";
 const KEY_BACKUP_LAST_ERROR = "backup_last_error";
@@ -157,31 +161,32 @@ export function nextBackupAt(now: number, time: string, tz: string): number {
   return cand;
 }
 
-// ---- 备份仓库地址与 deploy key ----
+// ---- 备份仓库地址与账号 Token 认证 ----
 
-type ParsedRepo = { sshUrl: string };
+type ParsedRepo = { httpsUrl: string };
 
 const SSH_RE = /^git@github\.com:([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
 const HTTPS_RE = /^https:\/\/github\.com\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
 const SHORT_RE = /^([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)$/;
 
 /** 仓库地址三种写法，都只认 github.com，其他一律拒绝（防 SSRF 与命令注入）：
- * 简写 账号/仓库（内部归一化成 SSH 地址，末尾多余的 .git 去掉）、完整 SSH、
- * 完整 HTTPS。简写不带主机头，所以只含 :// 或 @ 的都不会误进简写。 */
+ * 简写 账号/仓库（末尾多余的 .git 去掉）、完整 HTTPS、完整 SSH（存量配置兼容），
+ * 内部一律归一化成 HTTPS 地址（备份只走账号 Token + HTTPS）。
+ * 简写不带主机头，所以只含 :// 或 @ 的都不会误进简写。 */
 export function parseBackupRepo(repo: string): ParsedRepo | null {
   const trimmed = repo.trim();
   const m = SSH_RE.exec(trimmed) ?? HTTPS_RE.exec(trimmed);
   if (m) {
     const [, owner, name] = m as unknown as [string, string, string];
-    return { sshUrl: `git@github.com:${owner}/${name}.git` };
+    return { httpsUrl: `https://github.com/${owner}/${name}.git` };
   }
-  const s = SHORT_RE.exec(trimmed);
-  if (!s) return null;
-  const [, owner, rawName] = s as unknown as [string, string, string];
+  const sh = SHORT_RE.exec(trimmed);
+  if (!sh) return null;
+  const [, owner, rawName] = sh as unknown as [string, string, string];
   if (owner.includes("..") || rawName.includes("..")) return null;
   const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
   if (!name) return null;
-  return { sshUrl: `git@github.com:${owner}/${name}.git` };
+  return { httpsUrl: `https://github.com/${owner}/${name}.git` };
 }
 
 /** 从一段脚本/文本里提取第一个 GitHub 仓库地址（SSH 或 HTTPS 完整写法），
@@ -196,52 +201,67 @@ function extractRepoFromScript(content: string): ParsedRepo | null {
 }
 
 /** 当前备份仓库与分支：settings 优先，缺失时回退 config.json（恢复换库后
- * settings 可能没有，config 里的地址能跟着走）；分支空 = 仓库默认分支。 */
+ * settings 可能没有，config 里的地址能跟着走）；分支空 = 仓库默认分支。
+ * 仓库地址归一化成 HTTPS（存量 SSH 写法也一样）。 */
 async function resolveBackupRepoBranch(
   store: SettingsStore,
   configPath: string,
-): Promise<{ repo: string | null; branch: string }> {
+): Promise<{ repo: string | null; branch: string; accountId: number }> {
   const cfg = readLiveConfig(configPath);
-  const repo = (await store.get(KEY_BACKUP_REPO)) ?? cfg.BACKUP_REPO ?? null;
+  const rawRepo = (await store.get(KEY_BACKUP_REPO)) ?? cfg.BACKUP_REPO ?? null;
+  const repo = rawRepo ? (parseBackupRepo(rawRepo)?.httpsUrl ?? rawRepo) : null;
   const branch = (await store.get(KEY_BACKUP_BRANCH)) ?? cfg.BACKUP_BRANCH ?? "";
-  return { repo, branch };
+  const rawAccount = (await store.get(KEY_BACKUP_ACCOUNT_ID)) ?? cfg.BACKUP_ACCOUNT_ID ?? "";
+  const accountId = Number.parseInt(rawAccount, 10);
+  return { repo, branch, accountId: Number.isInteger(accountId) && accountId > 0 ? accountId : 0 };
 }
 
-export type KeyRunner = (file: string, args: string[]) => { stdout: string };
+/** 账号 Token 解析口：node/server.ts 用 accounts 表 + decryptText 适配；
+ * 账号不存在/解密失败返回 null。备份模块本身不直接碰数据库。 */
+export type AccountTokenResolver = (accountId: number) => Promise<string | null>;
 
-function defaultKeyRunner(file: string, args: string[]): { stdout: string } {
-  const out = execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  return { stdout: typeof out === "string" ? out : "" };
-}
-
-/** deploy key：没有才生成；.pub 每次都用 ssh-keygen -y 从私钥重建，
- * 保证与私钥一致（ssh 优先用同名 .pub 里的公钥）。 */
-export function ensureDeployKey(home: string, runner: KeyRunner = defaultKeyRunner): { publicKey: string; created: boolean } {
-  const sshDir = join(home, ".ssh");
-  mkdirSync(sshDir, { recursive: true });
-  try {
-    chmodSync(sshDir, 0o700);
-  } catch {
-    /* 已存在的目录改权限失败不阻断 */
+/** 取备份认证：备份只走账号 Token。未选账号（存量站）或账号被删/解密失败
+ * 都明确抛错，不静默回退任何其他方式。 */
+async function resolveBackupAuth(
+  store: SettingsStore,
+  deps: { configPath: string; resolveAccountToken?: AccountTokenResolver },
+): Promise<{ accountId: number; token: string }> {
+  const { accountId } = await resolveBackupRepoBranch(store, deps.configPath);
+  if (accountId === 0) {
+    throw new Error("尚未选择备份账号，请在备份设置里选择 GitHub 账号");
   }
-  const keyPath = join(sshDir, "cronhub_backup");
-  const pubPath = `${keyPath}.pub`;
-  let created = false;
-  if (!existsSync(keyPath)) {
-    runner("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "cronhub-backup@ct8", "-f", keyPath]);
-    created = true;
+  const token = deps.resolveAccountToken ? await deps.resolveAccountToken(accountId) : null;
+  if (!token) {
+    throw new Error("备份所选的 GitHub 账号不存在或 Token 无法解密，请在备份设置里重新选择账号");
   }
-  const pub = runner("ssh-keygen", ["-y", "-f", keyPath]).stdout.trim();
-  if (!pub) throw new Error("读取部署公钥失败");
-  writeFileSync(pubPath, `${pub}\n`, "utf8");
-  return { publicKey: pub, created };
+  return { accountId, token };
 }
 
-/** git 走 deploy key 的 SSH 命令（clone/pull/push 都用它，默认 ssh 不会用这把 key） */
-function gitSshEnv(home: string): NodeJS.ProcessEnv {
+/** git 凭据 env：credential helper 运行时从环境变量读 Token，
+ * Token 不进 remote URL、不进脚本、不回显到 git 输出。 */
+function gitTokenEnv(token: string): NodeJS.ProcessEnv {
   return {
-    GIT_SSH_COMMAND: `ssh -i ${join(home, ".ssh", "cronhub_backup")} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`,
+    [BACKUP_TOKEN_ENV]: token,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "credential.helper",
+    GIT_CONFIG_VALUE_0: `!f() { echo username=x-access-token; echo "password=$${BACKUP_TOKEN_ENV}"; }; f`,
   };
+}
+
+/** backup.sh 子进程的认证 env：运行时解密账号 Token 注入
+ * （未选账号/账号被删时抛错，调用方按备份失败处理）。 */
+export async function backupGitEnv(
+  store: SettingsStore,
+  deps: { configPath: string; resolveAccountToken?: AccountTokenResolver },
+): Promise<NodeJS.ProcessEnv> {
+  const { token } = await resolveBackupAuth(store, deps);
+  return gitTokenEnv(token);
+}
+
+/** 输出脱敏：万一 git 输出里带了 Token，回传/记录前抹掉 */
+function redactToken(text: string, token: string | null): string {
+  return token ? text.split(token).join("***") : text;
 }
 
 // ---- config.json 的 live 读写（BACKUP_TOKEN 改后立即生效，不靠启动时快照）----
@@ -310,6 +330,8 @@ fi`;
 export function buildBackupScriptContent(opts: {
   appDir: string;
   backupDir: string;
+  /** HTTPS 仓库地址；Token 经 CRONHUB_BACKUP_GITHUB_TOKEN 环境变量注入，
+   * 脚本里不含 Token 明文 */
   backupRepo: string;
   branch?: string;
 }): string {
@@ -333,11 +355,19 @@ cd "$BK"
 git remote set-url origin ${opts.backupRepo} 2>/dev/null || git remote add origin ${opts.backupRepo}
 git pull --ff-only`;
   const pushCmd = branch ? `git push -u origin "$BRANCH"` : "git push";
+  const authBlock = `if [ -z "\${${BACKUP_TOKEN_ENV}:-}" ]; then
+  echo "备份失败：未提供 GitHub Token（${BACKUP_TOKEN_ENV}），请在面板里触发备份" >&2
+  exit 1
+fi
+export GIT_TERMINAL_PROMPT=0
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=credential.helper
+export GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$${BACKUP_TOKEN_ENV}"; }; f'`;
   return `#!/bin/bash
 set -e
 APPDIR=${opts.appDir}
 BK=${opts.backupDir}
-export GIT_SSH_COMMAND="ssh -i ~/.ssh/cronhub_backup -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+${authBlock}
 ${syncBlock}
 NODE=""
 for v in 26 24 22 20 18; do
@@ -352,6 +382,13 @@ $NODE -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(
 TS=$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S)
 NAME="Cronhub-$TS.zip"
 ${buildZipPackSnippet('"$APPDIR/cronhub.db"', '"$APPDIR/config.json"', '"$NAME"')}
+# GitHub 单文件 100MB 硬上限（>50MB 警告）：只警告不拦截，大小用 wc -c 取精确字节数。
+# 警告行固定格式 BACKUP_SIZE_WARNING，服务端据此经通知渠道发警告。
+BYTES=$(wc -c < "$NAME" | tr -d ' ')
+if [ "$BYTES" -gt 52428800 ]; then
+  echo "BACKUP_SIZE_WARNING name=$NAME bytes=$BYTES" >&2
+  echo "警告：备份文件 $NAME 大小 $BYTES 字节，已超过 50MB，接近 GitHub 单文件 100MB 上限" >&2
+fi
 # 只留最新 ${MAX_BACKUPS} 个 zip，删更旧的；旧格式散文件一并删掉
 COUNT=$(ls Cronhub-*.zip 2>/dev/null | wc -l)
 if [ "$COUNT" -gt ${MAX_BACKUPS} ]; then
@@ -363,7 +400,6 @@ rm -f cronhub.db config.json
 # du 显示 file system block usage，真实大小要用 -A），在 serv00 上曾把
 # 168054 字节的 zip 报成 512B；本地复现 1462 字节的 zip 被 du 报成 4.0K。
 # README 每行末尾两个空格是 Markdown 硬换行，否则 GitHub 渲染会连成一行。
-BYTES=$(wc -c < "$NAME" | tr -d ' ')
 if [ "$BYTES" -ge 1073741824 ]; then
   SIZE="$((BYTES / 1073741824))G"
 elif [ "$BYTES" -ge 1048576 ]; then
@@ -387,7 +423,7 @@ ${pushCmd}
 /**
  * 自迁移：只要配了备份仓库，就按当前模板重生成 ~/backup.sh
  * （内容相同就不写，幂等）。线上站升级后不用重新保存设置，第一次新备份
- * （定时/手动/token）就自动切到 zip 格式。只写脚本，不动 deploy key 与令牌。
+ * （定时/手动/token）就自动切到当前格式（HTTPS + 账号 Token）。
  * 兜底：旧站的仓库地址可能只嵌在旧 ~/backup.sh 里，settings 与 config 都没有
  * BACKUP_REPO（22:20/22:22 两次备份因此没切到 zip）；这时从旧脚本里提取地址
  * 再迁移，并把地址记到 settings 与 config，面板也能显示仓库地址。
@@ -408,15 +444,15 @@ export async function ensureCurrentBackupScript(
   if (!parsed) {
     parsed = cur ? extractRepoFromScript(cur) : null;
     if (!parsed) return;
-    await store.set(KEY_BACKUP_REPO, parsed.sshUrl);
+    await store.set(KEY_BACKUP_REPO, parsed.httpsUrl);
     const cfg = readLiveConfig(deps.configPath);
-    cfg.BACKUP_REPO = parsed.sshUrl;
+    cfg.BACKUP_REPO = parsed.httpsUrl;
     writeLiveConfig(deps.configPath, cfg);
   }
   const content = buildBackupScriptContent({
     appDir: deps.appDir,
     backupDir: join(deps.home, "cronhub-backup-repo"),
-    backupRepo: parsed.sshUrl,
+    backupRepo: parsed.httpsUrl,
     branch,
   });
   if (cur !== content) {
@@ -425,43 +461,81 @@ export async function ensureCurrentBackupScript(
   }
 }
 
-/** 配置备份仓库：校验地址 → 生成 deploy key → 写 ~/backup.sh → 补 BACKUP_TOKEN
- * （config.json 没有才生成，保留其他键，600 权限）。仓库地址同时记到
- * settings 与 config.json 的 BACKUP_REPO（恢复会换库，config 里的地址能跟着走）；
- * 分支同理记 settings 的 backup_branch 与 config.json 的 BACKUP_BRANCH。
- * branch 不传 = 沿用已有分支（只换仓库时不重置分支）。 */
-export async function ensureBackupSetup(
-  repo: string,
-  store: SettingsStore,
-  deps: { home: string; appDir: string; configPath: string; keyRunner?: KeyRunner },
-  branch?: string,
-): Promise<{ publicKey: string; created: boolean }> {
-  const parsed = parseBackupRepo(repo);
-  if (!parsed) throw new Error("备份仓库地址格式不对");
-  const effectiveBranch =
-    branch ?? (await resolveBackupRepoBranch(store, deps.configPath)).branch;
-  if (!isValidBackupBranch(effectiveBranch)) throw new Error("备份分支名格式不对");
-  const { publicKey, created } = ensureDeployKey(deps.home, deps.keyRunner);
+/** 写 ~/backup.sh 并补 BACKUP_TOKEN / 仓库 / 分支到 config.json
+ * （config 没有 BACKUP_TOKEN 才生成，保留其他键含 BACKUP_ACCOUNT_ID，600 权限）。 */
+function writeBackupScriptAndConfig(
+  parsed: ParsedRepo,
+  branch: string,
+  deps: { home: string; appDir: string; configPath: string },
+): void {
   const scriptPath = join(deps.home, "backup.sh");
   writeFileSync(
     scriptPath,
     buildBackupScriptContent({
       appDir: deps.appDir,
       backupDir: join(deps.home, "cronhub-backup-repo"),
-      backupRepo: parsed.sshUrl,
-      branch: effectiveBranch,
+      backupRepo: parsed.httpsUrl,
+      branch,
     }),
     "utf8",
   );
   chmodSync(scriptPath, 0o755);
   const cfg = readLiveConfig(deps.configPath);
   if (!cfg.BACKUP_TOKEN) cfg.BACKUP_TOKEN = Buffer.from(randomBytes(24)).toString("hex");
-  cfg.BACKUP_REPO = parsed.sshUrl;
-  cfg.BACKUP_BRANCH = effectiveBranch;
+  cfg.BACKUP_REPO = parsed.httpsUrl;
+  cfg.BACKUP_BRANCH = branch;
   writeLiveConfig(deps.configPath, cfg);
-  await store.set(KEY_BACKUP_REPO, parsed.sshUrl);
+}
+
+/** 配置备份仓库：校验地址与所选账号（必填，Token 须可解密）→ 写 ~/backup.sh
+ * → 补 BACKUP_TOKEN。仓库地址同时记到 settings 与 config.json 的 BACKUP_REPO
+ * （恢复会换库，config 里的地址能跟着走）；分支与账号同理双写。
+ * branch 不传 = 沿用已有分支（只换仓库时不重置分支）。 */
+export async function ensureBackupSetup(
+  repo: string,
+  store: SettingsStore,
+  deps: {
+    home: string;
+    appDir: string;
+    configPath: string;
+    resolveAccountToken?: AccountTokenResolver;
+  },
+  branch: string | undefined,
+  accountId: number,
+): Promise<void> {
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) throw new Error("备份仓库地址格式不对");
+  const existing = await resolveBackupRepoBranch(store, deps.configPath);
+  const effectiveBranch = branch ?? existing.branch;
+  if (!isValidBackupBranch(effectiveBranch)) throw new Error("备份分支名格式不对");
+  if (!Number.isInteger(accountId) || accountId <= 0) {
+    throw new Error("请选择 GitHub 账号");
+  }
+  const token = deps.resolveAccountToken ? await deps.resolveAccountToken(accountId) : null;
+  if (!token) {
+    throw new Error("所选 GitHub 账号不存在或 Token 无法解密，请重新选择账号");
+  }
+  writeBackupScriptAndConfig(parsed, effectiveBranch, deps);
+  const cfg = readLiveConfig(deps.configPath);
+  cfg.BACKUP_ACCOUNT_ID = String(accountId);
+  writeLiveConfig(deps.configPath, cfg);
+  await store.set(KEY_BACKUP_REPO, parsed.httpsUrl);
   await store.set(KEY_BACKUP_BRANCH, effectiveBranch);
-  return { publicKey, created };
+  await store.set(KEY_BACKUP_ACCOUNT_ID, String(accountId));
+}
+
+/** 首次设置恢复后补写 ~/backup.sh 与 BACKUP_TOKEN（写进恢复后的 config.json，
+ * 保留恢复出的 BACKUP_ACCOUNT_ID，后续备份照常走该账号 Token；
+ * 恢复出的 config 没有账号时，后续备份会提示去备份设置选账号）。 */
+export async function ensureRestoredBackupScript(
+  repo: string,
+  deps: { home: string; appDir: string; configPath: string },
+  branch: string,
+): Promise<void> {
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) throw new Error("备份仓库地址格式不对");
+  if (!isValidBackupBranch(branch)) throw new Error("备份分支名格式不对");
+  writeBackupScriptAndConfig(parsed, branch, deps);
 }
 
 // ---- 执行器（可注入桩，测试不跑真 git/真备份）----
@@ -508,10 +582,14 @@ export type BackupDeps = {
   backupDir?: string;
   /** 默认 node:sqlite checkpoint；失败不阻断（backup.sh 自己也会 checkpoint） */
   checkpoint?: () => Promise<void>;
-  /** 定时备份失败时的通知（默认走已有通知渠道，只失败发） */
+  /** 备份失败时的通知（默认走已有通知渠道） */
   notifyFailure?: (error: string) => Promise<void>;
+  /** 备份成功但 zip 超 50MB 时的警告通知（默认走已有通知渠道） */
+  notifyWarning?: (message: string) => Promise<void>;
   /** 默认 detached：sleep 2 后 devil www restart（让本次响应先发出去） */
   restart?: (domain: string) => void;
+  /** 备份认证账号的 Token 解析（server.ts 注入） */
+  resolveAccountToken?: AccountTokenResolver;
   exec?: ExecFn;
   /** 默认 bash -c；恢复与回滚包走 shell（tar/git show 需重定向） */
   shell?: (cmd: string, env?: NodeJS.ProcessEnv) => Promise<ExecResult>;
@@ -544,14 +622,14 @@ function defaultRestart(domain: string): void {
   child.unref();
 }
 
-export function makeNotifyFailure(env: Env): (error: string) => Promise<void> {
-  return async (error: string) => {
+function makeBackupNotify(env: Env, title: (message: string) => string): (message: string) => Promise<void> {
+  return async (message: string) => {
     try {
       const channels = await getChannels(env);
       if (channels.length === 0) return;
       const payload: NotifyPayload = {
         event: "job_failed",
-        title: `[定时备份] [❌ 备份失败] ${error}`.slice(0, 500),
+        title: title(message).slice(0, 500),
         body: "",
       };
       await Promise.allSettled(channels.map((ch) => sendNotify(ch, payload)));
@@ -561,19 +639,37 @@ export function makeNotifyFailure(env: Env): (error: string) => Promise<void> {
   };
 }
 
+export function makeNotifyFailure(env: Env): (error: string) => Promise<void> {
+  return makeBackupNotify(env, (error) => `[定时备份] [❌ 备份失败] ${error}`);
+}
+
+export function makeNotifyWarning(env: Env): (message: string) => Promise<void> {
+  return makeBackupNotify(env, (message) => `[定时备份] [⚠️ 备份文件过大] ${message}`);
+}
+
 // ---- 备份执行 ----
 
-type BackupResult = { ok: boolean; error?: string };
+type BackupResult = { ok: boolean; error?: string; sizeWarningBytes?: number };
 
-async function doBackup(deps: BackupDeps): Promise<BackupResult> {
+async function doBackup(store: SettingsStore, deps: BackupDeps): Promise<BackupResult> {
   try {
     await (deps.checkpoint ?? (() => defaultCheckpoint(join(deps.appDir, "cronhub.db"))))();
   } catch {
     /* checkpoint 失败不阻断，backup.sh 里还会再做一次 */
   }
+  // 运行时解密账号 Token 注入 env（未选账号/账号被删在此抛错，startBackup 记为失败）
+  const { token } = await resolveBackupAuth(store, deps);
   const exec = deps.exec ?? execFileAsync;
-  const r = await exec("bash", [backupScriptPath(deps)], { timeout: BACKUP_TIMEOUT_MS });
-  return r.ok ? { ok: true } : { ok: false, error: (r.output || "备份脚本执行失败").slice(0, 500) };
+  const r = await exec("bash", [backupScriptPath(deps)], {
+    timeout: BACKUP_TIMEOUT_MS,
+    env: gitTokenEnv(token),
+  });
+  if (!r.ok) {
+    return { ok: false, error: redactToken(r.output || "备份脚本执行失败", token).slice(0, 500) };
+  }
+  // backup.sh 超 50MB 时输出固定格式警告行，解析出实际大小供通知用
+  const warn = /BACKUP_SIZE_WARNING\b[^\n]*\bbytes=(\d+)/.exec(r.output);
+  return warn ? { ok: true, sizeWarningBytes: Number(warn[1]) } : { ok: true };
 }
 
 /**
@@ -600,7 +696,7 @@ export async function startBackup(
     try {
       // 自迁移：配了仓库就先按当前模板重生成 backup.sh（幂等），再跑备份
       await ensureCurrentBackupScript(store, deps);
-      result = await doBackup(deps);
+      result = await doBackup(store, deps);
     } catch (e) {
       result = { ok: false, error: `备份执行异常：${e instanceof Error ? e.message : "未知错误"}`.slice(0, 500) };
     }
@@ -610,6 +706,14 @@ export async function startBackup(
     if (!result.ok && deps.notifyFailure) {
       try {
         await deps.notifyFailure(result.error ?? "备份失败");
+      } catch {
+        /* 通知失败不影响结果记录 */
+      }
+    }
+    if (result.ok && result.sizeWarningBytes && deps.notifyWarning) {
+      try {
+        const mb = (result.sizeWarningBytes / 1024 / 1024).toFixed(1);
+        await deps.notifyWarning(`备份文件 ${mb} MB，已超过 50MB，接近 GitHub 单文件 100MB 上限`);
       } catch {
         /* 通知失败不影响结果记录 */
       }
@@ -670,6 +774,8 @@ type BackupStatus = {
   repo: string | null;
   /** 备份分支：空字符串 = 仓库默认分支 */
   branch: string;
+  /** 备份认证账号：>0 = 该 GitHub 账号 Token；0 = 未选账号 */
+  accountId: number;
   nextRunAt: number | null;
   lastAt: number | null;
   lastStatus: string | null;
@@ -687,7 +793,7 @@ export async function readBackupStatus(store: SettingsStore, deps: BackupDeps): 
     store.get(KEY_BACKUP_LAST_ERROR),
     store.get(KEY_BACKUP_LAST_DATE),
   ]);
-  const { repo, branch } = await resolveBackupRepoBranch(store, deps.configPath);
+  const { repo, branch, accountId } = await resolveBackupRepoBranch(store, deps.configPath);
   const t = time && isValidBackupTime(time) ? time : DEFAULT_BACKUP_TIME;
   const zone = tz && isValidTimezone(tz) ? tz : DEFAULT_BACKUP_TIMEZONE;
   const isEnabled = enabled === "1";
@@ -710,6 +816,7 @@ export async function readBackupStatus(store: SettingsStore, deps: BackupDeps): 
     timezone: zone,
     repo,
     branch,
+    accountId,
     nextRunAt,
     lastAt: Number.isFinite(lastAtNum) && lastAtNum > 0 ? lastAtNum : null,
     lastStatus: lastStatus || null,
@@ -784,7 +891,7 @@ export function validateRestoreTarget(sel: { file?: string; tar?: string }): {
 }
 
 /**
- * 备份仓库同步（走 deploy key）：没有就 clone，有就 pull，并切到指定分支。
+ * 备份仓库同步（HTTPS + Token）：没有就 clone，有就 pull，并切到指定分支。
  * branch 为空 = 默认分支（行为与之前一致）；填了分支时：
  *  - 没有本地克隆：先 clone -b，远端还没有该分支就 clone 默认分支再 checkout -b 新建；
  *  - 已有克隆：fetch 后 checkout（远端已有则自动建跟踪分支），没有就 checkout -b 新建，
@@ -793,7 +900,7 @@ export function validateRestoreTarget(sel: { file?: string; tar?: string }): {
  */
 export async function syncBackupRepo(
   repo: string,
-  deps: { home: string; backupDir?: string; exec?: ExecFn },
+  deps: { home: string; backupDir?: string; exec?: ExecFn; token: string },
   branch = "",
 ): Promise<void> {
   const parsed = parseBackupRepo(repo);
@@ -801,27 +908,31 @@ export async function syncBackupRepo(
   if (!isValidBackupBranch(branch)) throw new Error("备份分支名格式不对");
   const dir = deps.backupDir ?? join(deps.home, "cronhub-backup-repo");
   const exec = deps.exec ?? execFileAsync;
-  const env = gitSshEnv(deps.home);
-  const cloneFailed = new Error("拉取备份仓库失败，请先把部署公钥加到备份仓库的 Deploy keys（勾选写权限）再试");
+  if (!deps.token) throw new Error("未提供 GitHub Token");
+  const remoteUrl = parsed.httpsUrl;
+  const env = gitTokenEnv(deps.token);
+  const cloneFailed = new Error(
+    "拉取备份仓库失败，请检查 GitHub Token 对备份仓库的 Contents 读写权限",
+  );
   if (!existsSync(join(dir, ".git"))) {
     if (branch) {
-      const r = await exec("git", ["clone", "-b", branch, parsed.sshUrl, dir], { env });
+      const r = await exec("git", ["clone", "-b", branch, remoteUrl, dir], { env });
       if (!r.ok) {
         // 分支在远端还不存在：clone 默认分支，再新建本地分支
-        const r2 = await exec("git", ["clone", parsed.sshUrl, dir], { env });
+        const r2 = await exec("git", ["clone", remoteUrl, dir], { env });
         if (!r2.ok) throw cloneFailed;
         const r3 = await exec("git", ["-C", dir, "checkout", "-b", branch], { env });
         if (!r3.ok) throw new Error("创建备份分支失败");
       }
     } else {
-      const r = await exec("git", ["clone", parsed.sshUrl, dir], { env });
+      const r = await exec("git", ["clone", remoteUrl, dir], { env });
       if (!r.ok) throw cloneFailed;
     }
   } else if (branch) {
     // 换过备份仓库时旧克隆的 origin 还是旧地址：先改过来再 fetch，
     // 否则列表/恢复/备份全都还在读旧仓库
-    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", parsed.sshUrl], { env });
-    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", parsed.sshUrl], { env });
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env });
     // fetch 失败不阻断：本地已有该分支时仍可切过去用（离线也能列出/恢复本地备份）
     await exec("git", ["-C", dir, "fetch", "origin"], { env });
     const co = await exec("git", ["-C", dir, "checkout", branch], { env });
@@ -833,8 +944,8 @@ export async function syncBackupRepo(
       await exec("git", ["-C", dir, "pull", "--ff-only", "origin", branch], { env });
     }
   } else {
-    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", parsed.sshUrl], { env });
-    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", parsed.sshUrl], { env });
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env });
     const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env });
     if (!r.ok) throw new Error("备份仓库更新失败");
   }
@@ -884,7 +995,6 @@ export async function restoreBackup(
       const zipTmp = join(tmp, target.file);
       const r = await shell(
         `git -C ${shellQuote(dir)} show HEAD:${shellQuote(target.file)} > ${shellQuote(zipTmp)}`,
-        gitSshEnv(deps.home),
       );
       if (!r.ok) throw new Error("从备份仓库取备份文件失败");
       const extDir = join(tmp, "extracted");
@@ -940,7 +1050,7 @@ type BackupAdminDeps = {
   deps: BackupDeps;
 };
 
-/** /api/backup/status|config|key|run|list|restore 的分发（不含 token 版 /api/backup） */
+/** /api/backup/status|config|run|list|restore 的分发（不含 token 版 /api/backup） */
 export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): Promise<Response> {
   if (!(await admin.isAdmin(req))) return jsonErr("未登录", 401);
   const { store, deps } = admin;
@@ -960,20 +1070,60 @@ export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): P
     const repo = typeof body.repo === "string" ? body.repo.trim() : "";
     // branch 不传 = 不改分支；传空字符串 = 改回默认分支
     const branch = typeof body.branch === "string" ? body.branch.trim() : undefined;
+    // 备份是可选项：accountId 不传 = 沿用已选账号；传 0 = 不使用备份（清除账号）；
+    // 只有开启定时备份或填了仓库地址时才必须有有效账号
+    const accountId =
+      body.accountId === undefined ? undefined : Number(body.accountId);
     if (!isValidBackupTime(time)) return jsonErr("备份时间格式不对，用 HH:MM（如 02:30）", 400);
     if (timezone && !isValidTimezone(timezone)) return jsonErr("时区名称无效", 400);
     if (repo && !parseBackupRepo(repo)) return jsonErr("备份仓库地址格式不对", 400);
     if (branch !== undefined && !isValidBackupBranch(branch)) {
       return jsonErr("备份分支名格式不对：只能用字母、数字、. _ / -，不能以 / 开头或结尾、不能含 ..", 400);
     }
+    if (accountId !== undefined && (!Number.isInteger(accountId) || accountId < 0)) {
+      return jsonErr("账号选择无效", 400);
+    }
+    if (accountId !== undefined && accountId > 0) {
+      const token = deps.resolveAccountToken
+        ? await deps.resolveAccountToken(accountId)
+        : null;
+      if (!token) return jsonErr("所选 GitHub 账号不存在或 Token 无法解密，请重新选择账号", 400);
+    }
+    if (enabled) {
+      const effAccountId =
+        accountId ?? (await resolveBackupRepoBranch(store, deps.configPath)).accountId;
+      if (effAccountId <= 0) {
+        return jsonErr("开启定时备份需要选择 GitHub 账号；不用备份请关闭定时备份并选「不使用备份」", 400);
+      }
+    }
     try {
       if (repo) {
-        await ensureBackupSetup(repo, store, { home: deps.home, appDir: deps.appDir, configPath: deps.configPath }, branch);
-      } else if (branch !== undefined) {
-        // 只改分支：记 settings 与 config，并立即按新分支重生成 backup.sh
-        await store.set(KEY_BACKUP_BRANCH, branch);
+        const effAccountId =
+          accountId ?? (await resolveBackupRepoBranch(store, deps.configPath)).accountId;
+        if (effAccountId <= 0) return jsonErr("填了备份仓库需要选择 GitHub 账号；不用备份请清空仓库地址并选「不使用备份」", 400);
+        await ensureBackupSetup(
+          repo,
+          store,
+          {
+            home: deps.home,
+            appDir: deps.appDir,
+            configPath: deps.configPath,
+            resolveAccountToken: deps.resolveAccountToken,
+          },
+          branch,
+          effAccountId,
+        );
+      } else if (branch !== undefined || accountId !== undefined) {
+        // 只改分支/账号（accountId=0 = 不使用备份，清除账号双写）；账号有效性已在上面校验
         const cfg = readLiveConfig(deps.configPath);
-        cfg.BACKUP_BRANCH = branch;
+        if (branch !== undefined) {
+          await store.set(KEY_BACKUP_BRANCH, branch);
+          cfg.BACKUP_BRANCH = branch;
+        }
+        if (accountId !== undefined) {
+          await store.set(KEY_BACKUP_ACCOUNT_ID, String(accountId));
+          cfg.BACKUP_ACCOUNT_ID = String(accountId);
+        }
         writeLiveConfig(deps.configPath, cfg);
         await ensureCurrentBackupScript(store, deps);
       }
@@ -989,8 +1139,13 @@ export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): P
       void (async () => {
         try {
           const effRepo = status.repo;
-          if (effRepo) {
-            await syncBackupRepo(effRepo, { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec }, status.branch);
+          if (effRepo && status.accountId > 0) {
+            const { token } = await resolveBackupAuth(store, deps);
+            await syncBackupRepo(
+              effRepo,
+              { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token },
+              status.branch,
+            );
           }
         } catch {
           /* 同步失败不影响已保存的配置 */
@@ -999,15 +1154,6 @@ export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): P
       return jsonOk(status);
     } catch (e) {
       return jsonErr(`保存失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
-    }
-  }
-
-  if (p === "/api/backup/key" && method === "GET") {
-    try {
-      const { publicKey } = ensureDeployKey(deps.home);
-      return jsonOk({ publicKey });
-    } catch (e) {
-      return jsonErr(`生成部署公钥失败：${e instanceof Error ? e.message : "未知错误"}`, 500);
     }
   }
 
@@ -1020,11 +1166,21 @@ export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): P
   }
 
   if (p === "/api/backup/list" && method === "GET") {
-    // 先按当前配置的分支同步本地克隆（clone/fetch 该分支），失败时仍返回本地列表
+    // 未选账号/账号被删等认证问题明确报错；网络同步失败仍返回本地列表
+    let token: string;
+    try {
+      ({ token } = await resolveBackupAuth(store, deps));
+    } catch (e) {
+      return jsonErr(e instanceof Error ? e.message : "备份认证不可用", 500);
+    }
     try {
       const { repo, branch } = await resolveBackupRepoBranch(store, deps.configPath);
       if (repo) {
-        await syncBackupRepo(repo, { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec }, branch);
+        await syncBackupRepo(
+          repo,
+          { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token },
+          branch,
+        );
       }
     } catch {
       /* 同步失败不阻断列表展示 */
@@ -1046,7 +1202,12 @@ export async function handleBackupAdmin(req: Request, admin: BackupAdminDeps): P
       if (file) {
         const { repo, branch } = await resolveBackupRepoBranch(store, deps.configPath);
         if (repo && branch) {
-          await syncBackupRepo(repo, { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec }, branch);
+          const { token } = await resolveBackupAuth(store, deps);
+          await syncBackupRepo(
+            repo,
+            { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token },
+            branch,
+          );
         }
       }
       const r = await restoreBackup(store, deps, { file, tar });

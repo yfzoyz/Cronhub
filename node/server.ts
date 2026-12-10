@@ -9,7 +9,7 @@
 //  - 首次访问设置 /api/setup/*（见 node/setup.ts）：全新安装后没有管理员密码，
 //    首次访问必须先设置密码或从备份恢复（/api/setup/backups 拉取备份列表选备份）；
 //    设置完成前登录一律 401
-//  - 备份与恢复 /api/backup/status|config|key|run|list|restore（见 node/backup.ts），
+//  - 备份与恢复 /api/backup/status|config|run|list|restore（见 node/backup.ts），
 //    定时备份是内置定时（interval tick 里检查，每天最多一次）；
 //    token 版 GET/POST /api/backup 保留，供外部触发兼容
 //  - 热升级 /api/version、/api/upgrade/*（见 node/upgrade.ts）
@@ -20,7 +20,7 @@ import { execFile } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { serve } from "@hono/node-server";
 import app from "../src/app";
-import { verifySessionToken } from "../src/server/crypto";
+import { decryptText, verifySessionToken } from "../src/server/crypto";
 import type { Env } from "../src/server/types";
 import { getAuthState, getSetting, KEY_PASSWORD_HASH, setSetting } from "../src/server/settings";
 import { SqliteDatabase } from "./database";
@@ -29,10 +29,13 @@ import { makeAssets } from "./assets";
 import { makeRateLimiter } from "./ratelimit";
 import { handleUpgradeApply, handleUpgradeCheck, handleUpgradeProgress, handleVersion, readVersion, startUpgradeBackupCleanup } from "./upgrade";
 import {
+  BACKUP_TOKEN_ENV,
+  backupGitEnv,
   ensureCurrentBackupScript,
   handleBackupAdmin,
   isBackupRunning,
   makeNotifyFailure,
+  makeNotifyWarning,
   readLiveConfig,
   releaseBackupLock,
   runBackupIfDue,
@@ -40,7 +43,7 @@ import {
   type BackupDeps,
   type SettingsStore,
 } from "./backup";
-import { handleSetupBackupKey, handleSetupBackups, handleSetupPassword, handleSetupRestore, handleSetupStatus, needsSetup, type SetupDeps } from "./setup";
+import { handleSetupBackups, handleSetupPassword, handleSetupRestore, handleSetupStatus, needsSetup, type SetupDeps } from "./setup";
 
 const here =
   typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
@@ -117,15 +120,32 @@ const handleBackup = async (req: Request): Promise<Response> => {
       { status: 500 },
     );
   }
+  // 运行时解密账号 Token 注入 env（未选账号/账号被删明确报错）
+  let gitEnv: NodeJS.ProcessEnv;
+  try {
+    gitEnv = await backupGitEnv(store, backupDeps);
+  } catch (e) {
+    return Response.json(
+      { ok: false, error: e instanceof Error ? e.message : "备份认证不可用" },
+      { status: 500 },
+    );
+  }
   if (!tryAcquireBackupLock())
     return Response.json({ ok: false, error: "backup already running" }, { status: 409 });
   return new Promise((resolve) => {
-    execFile("bash", [backupScript], { timeout: 180_000, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+    execFile(
+      "bash",
+      [backupScript],
+      { timeout: 180_000, maxBuffer: 1 << 20, env: { ...process.env, ...gitEnv } },
+      (err, stdout, stderr) => {
       releaseBackupLock();
-      const out = `${stdout}\n${stderr}`.trim().slice(-2000);
+      const token = gitEnv[BACKUP_TOKEN_ENV];
+      const raw = `${stdout}\n${stderr}`.trim();
+      const out = (token ? raw.split(token).join("***") : raw).slice(-2000);
       if (err) resolve(Response.json({ ok: false, error: String(err.message), output: out }, { status: 500 }));
       else resolve(Response.json({ ok: true, output: out }));
-    });
+      },
+    );
   });
 };
 
@@ -176,6 +196,19 @@ const backupDeps: BackupDeps = {
     db.execSync("PRAGMA wal_checkpoint(TRUNCATE)");
   },
   notifyFailure: makeNotifyFailure(env),
+  notifyWarning: makeNotifyWarning(env),
+  // 备份复用账号 Token：按 id 查 accounts 解密，账号不存在/解密失败返回 null
+  resolveAccountToken: async (accountId: number) => {
+    try {
+      const row = await env.DB.prepare("SELECT token_encrypted FROM accounts WHERE id=?")
+        .bind(accountId)
+        .first<{ token_encrypted: string }>();
+      if (!row?.token_encrypted) return null;
+      return (await decryptText(row.token_encrypted, env.TOKEN_ENC_KEY)) || null;
+    } catch {
+      return null;
+    }
+  },
 };
 const backupAdminDeps = { isAdmin, store, deps: backupDeps };
 
@@ -199,7 +232,6 @@ async function handleNodeRequest(req: Request): Promise<Response> {
   if (p === "/api/backup") return handleBackup(req);
   if (p === "/api/setup/status") return handleSetupStatus(req, setupDeps);
   if (p === "/api/setup/password") return handleSetupPassword(req, setupDeps);
-  if (p === "/api/setup/backup-key") return handleSetupBackupKey(req, setupDeps);
   if (p === "/api/setup/backups") return handleSetupBackups(req, setupDeps);
   if (p === "/api/setup/restore") return handleSetupRestore(req, setupDeps);
   // 未完成首次设置时登录一律拒绝（空密码也拒绝；verifyPassword("", "")
@@ -216,7 +248,6 @@ async function handleNodeRequest(req: Request): Promise<Response> {
   if (
     p === "/api/backup/status" ||
     p === "/api/backup/config" ||
-    p === "/api/backup/key" ||
     p === "/api/backup/run" ||
     p === "/api/backup/list" ||
     p === "/api/backup/restore"
