@@ -7578,6 +7578,8 @@ var KEY_BACKUP_TIME = "backup_time";
 var KEY_BACKUP_TIMEZONE = "backup_timezone";
 var KEY_BACKUP_REPO = "backup_repo";
 var KEY_BACKUP_BRANCH = "backup_branch";
+var KEY_BACKUP_ACCOUNT_ID = "backup_account_id";
+var BACKUP_TOKEN_ENV = "CRONHUB_BACKUP_GITHUB_TOKEN";
 var KEY_BACKUP_LAST_AT = "backup_last_at";
 var KEY_BACKUP_LAST_STATUS = "backup_last_status";
 var KEY_BACKUP_LAST_ERROR = "backup_last_error";
@@ -7671,15 +7673,15 @@ function parseBackupRepo(repo) {
   const m = SSH_RE.exec(trimmed) ?? HTTPS_RE.exec(trimmed);
   if (m) {
     const [, owner2, name2] = m;
-    return { sshUrl: `git@github.com:${owner2}/${name2}.git` };
+    return { httpsUrl: `https://github.com/${owner2}/${name2}.git` };
   }
-  const s = SHORT_RE.exec(trimmed);
-  if (!s) return null;
-  const [, owner, rawName] = s;
+  const sh = SHORT_RE.exec(trimmed);
+  if (!sh) return null;
+  const [, owner, rawName] = sh;
   if (owner.includes("..") || rawName.includes("..")) return null;
   const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
   if (!name) return null;
-  return { sshUrl: `git@github.com:${owner}/${name}.git` };
+  return { httpsUrl: `https://github.com/${owner}/${name}.git` };
 }
 function extractRepoFromScript(content) {
   const m = /(git@github\.com:[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git|https:\/\/github\.com\/[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git)/.exec(
@@ -7690,38 +7692,39 @@ function extractRepoFromScript(content) {
 }
 async function resolveBackupRepoBranch(store2, configPath2) {
   const cfg2 = readLiveConfig(configPath2);
-  const repo = await store2.get(KEY_BACKUP_REPO) ?? cfg2.BACKUP_REPO ?? null;
+  const rawRepo = await store2.get(KEY_BACKUP_REPO) ?? cfg2.BACKUP_REPO ?? null;
+  const repo = rawRepo ? parseBackupRepo(rawRepo)?.httpsUrl ?? rawRepo : null;
   const branch = await store2.get(KEY_BACKUP_BRANCH) ?? cfg2.BACKUP_BRANCH ?? "";
-  return { repo, branch };
+  const rawAccount = await store2.get(KEY_BACKUP_ACCOUNT_ID) ?? cfg2.BACKUP_ACCOUNT_ID ?? "";
+  const accountId = Number.parseInt(rawAccount, 10);
+  return { repo, branch, accountId: Number.isInteger(accountId) && accountId > 0 ? accountId : 0 };
 }
-function defaultKeyRunner(file, args) {
-  const out = (0, import_node_child_process2.execFileSync)(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  return { stdout: typeof out === "string" ? out : "" };
-}
-function ensureDeployKey(home, runner = defaultKeyRunner) {
-  const sshDir = (0, import_node_path3.join)(home, ".ssh");
-  (0, import_node_fs2.mkdirSync)(sshDir, { recursive: true });
-  try {
-    (0, import_node_fs2.chmodSync)(sshDir, 448);
-  } catch {
+async function resolveBackupAuth(store2, deps) {
+  const { accountId } = await resolveBackupRepoBranch(store2, deps.configPath);
+  if (accountId === 0) {
+    throw new Error("\u5C1A\u672A\u9009\u62E9\u5907\u4EFD\u8D26\u53F7\uFF0C\u8BF7\u5728\u5907\u4EFD\u8BBE\u7F6E\u91CC\u9009\u62E9 GitHub \u8D26\u53F7");
   }
-  const keyPath = (0, import_node_path3.join)(sshDir, "cronhub_backup");
-  const pubPath = `${keyPath}.pub`;
-  let created = false;
-  if (!(0, import_node_fs2.existsSync)(keyPath)) {
-    runner("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "cronhub-backup@ct8", "-f", keyPath]);
-    created = true;
+  const token = deps.resolveAccountToken ? await deps.resolveAccountToken(accountId) : null;
+  if (!token) {
+    throw new Error("\u5907\u4EFD\u6240\u9009\u7684 GitHub \u8D26\u53F7\u4E0D\u5B58\u5728\u6216 Token \u65E0\u6CD5\u89E3\u5BC6\uFF0C\u8BF7\u5728\u5907\u4EFD\u8BBE\u7F6E\u91CC\u91CD\u65B0\u9009\u62E9\u8D26\u53F7");
   }
-  const pub = runner("ssh-keygen", ["-y", "-f", keyPath]).stdout.trim();
-  if (!pub) throw new Error("\u8BFB\u53D6\u90E8\u7F72\u516C\u94A5\u5931\u8D25");
-  (0, import_node_fs2.writeFileSync)(pubPath, `${pub}
-`, "utf8");
-  return { publicKey: pub, created };
+  return { accountId, token };
 }
-function gitSshEnv(home) {
+function gitTokenEnv(token) {
   return {
-    GIT_SSH_COMMAND: `ssh -i ${(0, import_node_path3.join)(home, ".ssh", "cronhub_backup")} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`
+    [BACKUP_TOKEN_ENV]: token,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "credential.helper",
+    GIT_CONFIG_VALUE_0: `!f() { echo username=x-access-token; echo "password=$${BACKUP_TOKEN_ENV}"; }; f`
   };
+}
+async function backupGitEnv(store2, deps) {
+  const { token } = await resolveBackupAuth(store2, deps);
+  return gitTokenEnv(token);
+}
+function redactToken(text, token) {
+  return token ? text.split(token).join("***") : text;
 }
 function readLiveConfig(configPath2) {
   try {
@@ -7779,11 +7782,19 @@ cd "$BK"
 git remote set-url origin ${opts.backupRepo} 2>/dev/null || git remote add origin ${opts.backupRepo}
 git pull --ff-only`;
   const pushCmd = branch ? `git push -u origin "$BRANCH"` : "git push";
+  const authBlock = `if [ -z "\${${BACKUP_TOKEN_ENV}:-}" ]; then
+  echo "\u5907\u4EFD\u5931\u8D25\uFF1A\u672A\u63D0\u4F9B GitHub Token\uFF08${BACKUP_TOKEN_ENV}\uFF09\uFF0C\u8BF7\u5728\u9762\u677F\u91CC\u89E6\u53D1\u5907\u4EFD" >&2
+  exit 1
+fi
+export GIT_TERMINAL_PROMPT=0
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=credential.helper
+export GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$${BACKUP_TOKEN_ENV}"; }; f'`;
   return `#!/bin/bash
 set -e
 APPDIR=${opts.appDir}
 BK=${opts.backupDir}
-export GIT_SSH_COMMAND="ssh -i ~/.ssh/cronhub_backup -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+${authBlock}
 ${syncBlock}
 NODE=""
 for v in 26 24 22 20 18; do
@@ -7798,6 +7809,13 @@ $NODE -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(
 TS=$(TZ=Asia/Shanghai date +%Y-%m-%d-%H-%M-%S)
 NAME="Cronhub-$TS.zip"
 ${buildZipPackSnippet('"$APPDIR/cronhub.db"', '"$APPDIR/config.json"', '"$NAME"')}
+# GitHub \u5355\u6587\u4EF6 100MB \u786C\u4E0A\u9650\uFF08>50MB \u8B66\u544A\uFF09\uFF1A\u53EA\u8B66\u544A\u4E0D\u62E6\u622A\uFF0C\u5927\u5C0F\u7528 wc -c \u53D6\u7CBE\u786E\u5B57\u8282\u6570\u3002
+# \u8B66\u544A\u884C\u56FA\u5B9A\u683C\u5F0F BACKUP_SIZE_WARNING\uFF0C\u670D\u52A1\u7AEF\u636E\u6B64\u7ECF\u901A\u77E5\u6E20\u9053\u53D1\u8B66\u544A\u3002
+BYTES=$(wc -c < "$NAME" | tr -d ' ')
+if [ "$BYTES" -gt 52428800 ]; then
+  echo "BACKUP_SIZE_WARNING name=$NAME bytes=$BYTES" >&2
+  echo "\u8B66\u544A\uFF1A\u5907\u4EFD\u6587\u4EF6 $NAME \u5927\u5C0F $BYTES \u5B57\u8282\uFF0C\u5DF2\u8D85\u8FC7 50MB\uFF0C\u63A5\u8FD1 GitHub \u5355\u6587\u4EF6 100MB \u4E0A\u9650" >&2
+fi
 # \u53EA\u7559\u6700\u65B0 ${MAX_BACKUPS} \u4E2A zip\uFF0C\u5220\u66F4\u65E7\u7684\uFF1B\u65E7\u683C\u5F0F\u6563\u6587\u4EF6\u4E00\u5E76\u5220\u6389
 COUNT=$(ls Cronhub-*.zip 2>/dev/null | wc -l)
 if [ "$COUNT" -gt ${MAX_BACKUPS} ]; then
@@ -7809,7 +7827,6 @@ rm -f cronhub.db config.json
 # du \u663E\u793A file system block usage\uFF0C\u771F\u5B9E\u5927\u5C0F\u8981\u7528 -A\uFF09\uFF0C\u5728 serv00 \u4E0A\u66FE\u628A
 # 168054 \u5B57\u8282\u7684 zip \u62A5\u6210 512B\uFF1B\u672C\u5730\u590D\u73B0 1462 \u5B57\u8282\u7684 zip \u88AB du \u62A5\u6210 4.0K\u3002
 # README \u6BCF\u884C\u672B\u5C3E\u4E24\u4E2A\u7A7A\u683C\u662F Markdown \u786C\u6362\u884C\uFF0C\u5426\u5219 GitHub \u6E32\u67D3\u4F1A\u8FDE\u6210\u4E00\u884C\u3002
-BYTES=$(wc -c < "$NAME" | tr -d ' ')
 if [ "$BYTES" -ge 1073741824 ]; then
   SIZE="$((BYTES / 1073741824))G"
 elif [ "$BYTES" -ge 1048576 ]; then
@@ -7842,15 +7859,15 @@ async function ensureCurrentBackupScript(store2, deps) {
   if (!parsed) {
     parsed = cur ? extractRepoFromScript(cur) : null;
     if (!parsed) return;
-    await store2.set(KEY_BACKUP_REPO, parsed.sshUrl);
+    await store2.set(KEY_BACKUP_REPO, parsed.httpsUrl);
     const cfg2 = readLiveConfig(deps.configPath);
-    cfg2.BACKUP_REPO = parsed.sshUrl;
+    cfg2.BACKUP_REPO = parsed.httpsUrl;
     writeLiveConfig(deps.configPath, cfg2);
   }
   const content = buildBackupScriptContent({
     appDir: deps.appDir,
     backupDir: (0, import_node_path3.join)(deps.home, "cronhub-backup-repo"),
-    backupRepo: parsed.sshUrl,
+    backupRepo: parsed.httpsUrl,
     branch
   });
   if (cur !== content) {
@@ -7858,32 +7875,51 @@ async function ensureCurrentBackupScript(store2, deps) {
     (0, import_node_fs2.chmodSync)(p, 493);
   }
 }
-async function ensureBackupSetup(repo, store2, deps, branch) {
-  const parsed = parseBackupRepo(repo);
-  if (!parsed) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9");
-  const effectiveBranch = branch ?? (await resolveBackupRepoBranch(store2, deps.configPath)).branch;
-  if (!isValidBackupBranch(effectiveBranch)) throw new Error("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9");
-  const { publicKey, created } = ensureDeployKey(deps.home, deps.keyRunner);
+function writeBackupScriptAndConfig(parsed, branch, deps) {
   const scriptPath = (0, import_node_path3.join)(deps.home, "backup.sh");
   (0, import_node_fs2.writeFileSync)(
     scriptPath,
     buildBackupScriptContent({
       appDir: deps.appDir,
       backupDir: (0, import_node_path3.join)(deps.home, "cronhub-backup-repo"),
-      backupRepo: parsed.sshUrl,
-      branch: effectiveBranch
+      backupRepo: parsed.httpsUrl,
+      branch
     }),
     "utf8"
   );
   (0, import_node_fs2.chmodSync)(scriptPath, 493);
   const cfg2 = readLiveConfig(deps.configPath);
   if (!cfg2.BACKUP_TOKEN) cfg2.BACKUP_TOKEN = Buffer.from((0, import_node_crypto2.randomBytes)(24)).toString("hex");
-  cfg2.BACKUP_REPO = parsed.sshUrl;
-  cfg2.BACKUP_BRANCH = effectiveBranch;
+  cfg2.BACKUP_REPO = parsed.httpsUrl;
+  cfg2.BACKUP_BRANCH = branch;
   writeLiveConfig(deps.configPath, cfg2);
-  await store2.set(KEY_BACKUP_REPO, parsed.sshUrl);
+}
+async function ensureBackupSetup(repo, store2, deps, branch, accountId) {
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9");
+  const existing = await resolveBackupRepoBranch(store2, deps.configPath);
+  const effectiveBranch = branch ?? existing.branch;
+  if (!isValidBackupBranch(effectiveBranch)) throw new Error("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9");
+  if (!Number.isInteger(accountId) || accountId <= 0) {
+    throw new Error("\u8BF7\u9009\u62E9 GitHub \u8D26\u53F7");
+  }
+  const token = deps.resolveAccountToken ? await deps.resolveAccountToken(accountId) : null;
+  if (!token) {
+    throw new Error("\u6240\u9009 GitHub \u8D26\u53F7\u4E0D\u5B58\u5728\u6216 Token \u65E0\u6CD5\u89E3\u5BC6\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u8D26\u53F7");
+  }
+  writeBackupScriptAndConfig(parsed, effectiveBranch, deps);
+  const cfg2 = readLiveConfig(deps.configPath);
+  cfg2.BACKUP_ACCOUNT_ID = String(accountId);
+  writeLiveConfig(deps.configPath, cfg2);
+  await store2.set(KEY_BACKUP_REPO, parsed.httpsUrl);
   await store2.set(KEY_BACKUP_BRANCH, effectiveBranch);
-  return { publicKey, created };
+  await store2.set(KEY_BACKUP_ACCOUNT_ID, String(accountId));
+}
+async function ensureRestoredBackupScript(repo, deps, branch) {
+  const parsed = parseBackupRepo(repo);
+  if (!parsed) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9");
+  if (!isValidBackupBranch(branch)) throw new Error("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9");
+  writeBackupScriptAndConfig(parsed, branch, deps);
 }
 function execFileAsync(file, args, opts = {}) {
   return new Promise((resolve) => {
@@ -7926,14 +7962,14 @@ function defaultRestart(domain) {
   });
   child.unref();
 }
-function makeNotifyFailure(env2) {
-  return async (error) => {
+function makeBackupNotify(env2, title) {
+  return async (message) => {
     try {
       const channels = await getChannels(env2);
       if (channels.length === 0) return;
       const payload = {
         event: "job_failed",
-        title: `[\u5B9A\u65F6\u5907\u4EFD] [\u274C \u5907\u4EFD\u5931\u8D25] ${error}`.slice(0, 500),
+        title: title(message).slice(0, 500),
         body: ""
       };
       await Promise.allSettled(channels.map((ch) => sendNotify(ch, payload)));
@@ -7941,14 +7977,28 @@ function makeNotifyFailure(env2) {
     }
   };
 }
-async function doBackup(deps) {
+function makeNotifyFailure(env2) {
+  return makeBackupNotify(env2, (error) => `[\u5B9A\u65F6\u5907\u4EFD] [\u274C \u5907\u4EFD\u5931\u8D25] ${error}`);
+}
+function makeNotifyWarning(env2) {
+  return makeBackupNotify(env2, (message) => `[\u5B9A\u65F6\u5907\u4EFD] [\u26A0\uFE0F \u5907\u4EFD\u6587\u4EF6\u8FC7\u5927] ${message}`);
+}
+async function doBackup(store2, deps) {
   try {
     await (deps.checkpoint ?? (() => defaultCheckpoint((0, import_node_path3.join)(deps.appDir, "cronhub.db"))))();
   } catch {
   }
+  const { token } = await resolveBackupAuth(store2, deps);
   const exec = deps.exec ?? execFileAsync;
-  const r = await exec("bash", [backupScriptPath(deps)], { timeout: BACKUP_TIMEOUT_MS });
-  return r.ok ? { ok: true } : { ok: false, error: (r.output || "\u5907\u4EFD\u811A\u672C\u6267\u884C\u5931\u8D25").slice(0, 500) };
+  const r = await exec("bash", [backupScriptPath(deps)], {
+    timeout: BACKUP_TIMEOUT_MS,
+    env: gitTokenEnv(token)
+  });
+  if (!r.ok) {
+    return { ok: false, error: redactToken(r.output || "\u5907\u4EFD\u811A\u672C\u6267\u884C\u5931\u8D25", token).slice(0, 500) };
+  }
+  const warn = /BACKUP_SIZE_WARNING\b[^\n]*\bbytes=(\d+)/.exec(r.output);
+  return warn ? { ok: true, sizeWarningBytes: Number(warn[1]) } : { ok: true };
 }
 async function startBackup(store2, deps, opts) {
   if (!tryAcquireBackupLock()) return { ok: false, error: "\u5907\u4EFD\u6B63\u5728\u8FDB\u884C\u4E2D" };
@@ -7964,7 +8014,7 @@ async function startBackup(store2, deps, opts) {
     let result;
     try {
       await ensureCurrentBackupScript(store2, deps);
-      result = await doBackup(deps);
+      result = await doBackup(store2, deps);
     } catch (e) {
       result = { ok: false, error: `\u5907\u4EFD\u6267\u884C\u5F02\u5E38\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`.slice(0, 500) };
     }
@@ -7974,6 +8024,13 @@ async function startBackup(store2, deps, opts) {
     if (!result.ok && deps.notifyFailure) {
       try {
         await deps.notifyFailure(result.error ?? "\u5907\u4EFD\u5931\u8D25");
+      } catch {
+      }
+    }
+    if (result.ok && result.sizeWarningBytes && deps.notifyWarning) {
+      try {
+        const mb = (result.sizeWarningBytes / 1024 / 1024).toFixed(1);
+        await deps.notifyWarning(`\u5907\u4EFD\u6587\u4EF6 ${mb} MB\uFF0C\u5DF2\u8D85\u8FC7 50MB\uFF0C\u63A5\u8FD1 GitHub \u5355\u6587\u4EF6 100MB \u4E0A\u9650`);
       } catch {
       }
     }
@@ -8020,7 +8077,7 @@ async function readBackupStatus(store2, deps) {
     store2.get(KEY_BACKUP_LAST_ERROR),
     store2.get(KEY_BACKUP_LAST_DATE)
   ]);
-  const { repo, branch } = await resolveBackupRepoBranch(store2, deps.configPath);
+  const { repo, branch, accountId } = await resolveBackupRepoBranch(store2, deps.configPath);
   const t = time && isValidBackupTime(time) ? time : DEFAULT_BACKUP_TIME;
   const zone = tz && isValidTimezone(tz) ? tz : DEFAULT_BACKUP_TIMEZONE;
   const isEnabled = enabled === "1";
@@ -8039,6 +8096,7 @@ async function readBackupStatus(store2, deps) {
     timezone: zone,
     repo,
     branch,
+    accountId,
     nextRunAt,
     lastAt: Number.isFinite(lastAtNum) && lastAtNum > 0 ? lastAtNum : null,
     lastStatus: lastStatus || null,
@@ -8101,24 +8159,28 @@ async function syncBackupRepo(repo, deps, branch = "") {
   if (!isValidBackupBranch(branch)) throw new Error("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9");
   const dir = deps.backupDir ?? (0, import_node_path3.join)(deps.home, "cronhub-backup-repo");
   const exec = deps.exec ?? execFileAsync;
-  const env2 = gitSshEnv(deps.home);
-  const cloneFailed = new Error("\u62C9\u53D6\u5907\u4EFD\u4ED3\u5E93\u5931\u8D25\uFF0C\u8BF7\u5148\u628A\u90E8\u7F72\u516C\u94A5\u52A0\u5230\u5907\u4EFD\u4ED3\u5E93\u7684 Deploy keys\uFF08\u52FE\u9009\u5199\u6743\u9650\uFF09\u518D\u8BD5");
+  if (!deps.token) throw new Error("\u672A\u63D0\u4F9B GitHub Token");
+  const remoteUrl = parsed.httpsUrl;
+  const env2 = gitTokenEnv(deps.token);
+  const cloneFailed = new Error(
+    "\u62C9\u53D6\u5907\u4EFD\u4ED3\u5E93\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5 GitHub Token \u5BF9\u5907\u4EFD\u4ED3\u5E93\u7684 Contents \u8BFB\u5199\u6743\u9650"
+  );
   if (!(0, import_node_fs2.existsSync)((0, import_node_path3.join)(dir, ".git"))) {
     if (branch) {
-      const r = await exec("git", ["clone", "-b", branch, parsed.sshUrl, dir], { env: env2 });
+      const r = await exec("git", ["clone", "-b", branch, remoteUrl, dir], { env: env2 });
       if (!r.ok) {
-        const r2 = await exec("git", ["clone", parsed.sshUrl, dir], { env: env2 });
+        const r2 = await exec("git", ["clone", remoteUrl, dir], { env: env2 });
         if (!r2.ok) throw cloneFailed;
         const r3 = await exec("git", ["-C", dir, "checkout", "-b", branch], { env: env2 });
         if (!r3.ok) throw new Error("\u521B\u5EFA\u5907\u4EFD\u5206\u652F\u5931\u8D25");
       }
     } else {
-      const r = await exec("git", ["clone", parsed.sshUrl, dir], { env: env2 });
+      const r = await exec("git", ["clone", remoteUrl, dir], { env: env2 });
       if (!r.ok) throw cloneFailed;
     }
   } else if (branch) {
-    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", parsed.sshUrl], { env: env2 });
-    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", parsed.sshUrl], { env: env2 });
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env: env2 });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env: env2 });
     await exec("git", ["-C", dir, "fetch", "origin"], { env: env2 });
     const co = await exec("git", ["-C", dir, "checkout", branch], { env: env2 });
     if (!co.ok) {
@@ -8128,8 +8190,8 @@ async function syncBackupRepo(repo, deps, branch = "") {
       await exec("git", ["-C", dir, "pull", "--ff-only", "origin", branch], { env: env2 });
     }
   } else {
-    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", parsed.sshUrl], { env: env2 });
-    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", parsed.sshUrl], { env: env2 });
+    const setUrl = await exec("git", ["-C", dir, "remote", "set-url", "origin", remoteUrl], { env: env2 });
+    if (!setUrl.ok) await exec("git", ["-C", dir, "remote", "add", "origin", remoteUrl], { env: env2 });
     const r = await exec("git", ["-C", dir, "pull", "--ff-only"], { env: env2 });
     if (!r.ok) throw new Error("\u5907\u4EFD\u4ED3\u5E93\u66F4\u65B0\u5931\u8D25");
   }
@@ -8160,8 +8222,7 @@ async function restoreBackup(_store, deps, sel, opts = {}) {
     try {
       const zipTmp = (0, import_node_path3.join)(tmp, target.file);
       const r = await shell(
-        `git -C ${shellQuote(dir)} show HEAD:${shellQuote(target.file)} > ${shellQuote(zipTmp)}`,
-        gitSshEnv(deps.home)
+        `git -C ${shellQuote(dir)} show HEAD:${shellQuote(target.file)} > ${shellQuote(zipTmp)}`
       );
       if (!r.ok) throw new Error("\u4ECE\u5907\u4EFD\u4ED3\u5E93\u53D6\u5907\u4EFD\u6587\u4EF6\u5931\u8D25");
       const extDir = (0, import_node_path3.join)(tmp, "extracted");
@@ -8220,19 +8281,52 @@ async function handleBackupAdmin(req, admin) {
     const timezone = typeof body.timezone === "string" ? body.timezone : "";
     const repo = typeof body.repo === "string" ? body.repo.trim() : "";
     const branch = typeof body.branch === "string" ? body.branch.trim() : void 0;
+    const accountId = body.accountId === void 0 ? void 0 : Number(body.accountId);
     if (!isValidBackupTime(time)) return jsonErr("\u5907\u4EFD\u65F6\u95F4\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u7528 HH:MM\uFF08\u5982 02:30\uFF09", 400);
     if (timezone && !isValidTimezone(timezone)) return jsonErr("\u65F6\u533A\u540D\u79F0\u65E0\u6548", 400);
     if (repo && !parseBackupRepo(repo)) return jsonErr("\u5907\u4EFD\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9", 400);
     if (branch !== void 0 && !isValidBackupBranch(branch)) {
       return jsonErr("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9\uFF1A\u53EA\u80FD\u7528\u5B57\u6BCD\u3001\u6570\u5B57\u3001. _ / -\uFF0C\u4E0D\u80FD\u4EE5 / \u5F00\u5934\u6216\u7ED3\u5C3E\u3001\u4E0D\u80FD\u542B ..", 400);
     }
+    if (accountId !== void 0 && (!Number.isInteger(accountId) || accountId < 0)) {
+      return jsonErr("\u8D26\u53F7\u9009\u62E9\u65E0\u6548", 400);
+    }
+    if (accountId !== void 0 && accountId > 0) {
+      const token = deps.resolveAccountToken ? await deps.resolveAccountToken(accountId) : null;
+      if (!token) return jsonErr("\u6240\u9009 GitHub \u8D26\u53F7\u4E0D\u5B58\u5728\u6216 Token \u65E0\u6CD5\u89E3\u5BC6\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u8D26\u53F7", 400);
+    }
+    if (enabled) {
+      const effAccountId = accountId ?? (await resolveBackupRepoBranch(store2, deps.configPath)).accountId;
+      if (effAccountId <= 0) {
+        return jsonErr("\u5F00\u542F\u5B9A\u65F6\u5907\u4EFD\u9700\u8981\u9009\u62E9 GitHub \u8D26\u53F7\uFF1B\u4E0D\u7528\u5907\u4EFD\u8BF7\u5173\u95ED\u5B9A\u65F6\u5907\u4EFD\u5E76\u9009\u300C\u4E0D\u4F7F\u7528\u5907\u4EFD\u300D", 400);
+      }
+    }
     try {
       if (repo) {
-        await ensureBackupSetup(repo, store2, { home: deps.home, appDir: deps.appDir, configPath: deps.configPath }, branch);
-      } else if (branch !== void 0) {
-        await store2.set(KEY_BACKUP_BRANCH, branch);
+        const effAccountId = accountId ?? (await resolveBackupRepoBranch(store2, deps.configPath)).accountId;
+        if (effAccountId <= 0) return jsonErr("\u586B\u4E86\u5907\u4EFD\u4ED3\u5E93\u9700\u8981\u9009\u62E9 GitHub \u8D26\u53F7\uFF1B\u4E0D\u7528\u5907\u4EFD\u8BF7\u6E05\u7A7A\u4ED3\u5E93\u5730\u5740\u5E76\u9009\u300C\u4E0D\u4F7F\u7528\u5907\u4EFD\u300D", 400);
+        await ensureBackupSetup(
+          repo,
+          store2,
+          {
+            home: deps.home,
+            appDir: deps.appDir,
+            configPath: deps.configPath,
+            resolveAccountToken: deps.resolveAccountToken
+          },
+          branch,
+          effAccountId
+        );
+      } else if (branch !== void 0 || accountId !== void 0) {
         const cfg2 = readLiveConfig(deps.configPath);
-        cfg2.BACKUP_BRANCH = branch;
+        if (branch !== void 0) {
+          await store2.set(KEY_BACKUP_BRANCH, branch);
+          cfg2.BACKUP_BRANCH = branch;
+        }
+        if (accountId !== void 0) {
+          await store2.set(KEY_BACKUP_ACCOUNT_ID, String(accountId));
+          cfg2.BACKUP_ACCOUNT_ID = String(accountId);
+        }
         writeLiveConfig(deps.configPath, cfg2);
         await ensureCurrentBackupScript(store2, deps);
       }
@@ -8246,8 +8340,13 @@ async function handleBackupAdmin(req, admin) {
       void (async () => {
         try {
           const effRepo = status.repo;
-          if (effRepo) {
-            await syncBackupRepo(effRepo, { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec }, status.branch);
+          if (effRepo && status.accountId > 0) {
+            const { token } = await resolveBackupAuth(store2, deps);
+            await syncBackupRepo(
+              effRepo,
+              { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token },
+              status.branch
+            );
           }
         } catch {
         }
@@ -8255,14 +8354,6 @@ async function handleBackupAdmin(req, admin) {
       return jsonOk(status);
     } catch (e) {
       return jsonErr(`\u4FDD\u5B58\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
-    }
-  }
-  if (p === "/api/backup/key" && method === "GET") {
-    try {
-      const { publicKey } = ensureDeployKey(deps.home);
-      return jsonOk({ publicKey });
-    } catch (e) {
-      return jsonErr(`\u751F\u6210\u90E8\u7F72\u516C\u94A5\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
     }
   }
   if (p === "/api/backup/run" && method === "POST") {
@@ -8273,10 +8364,20 @@ async function handleBackupAdmin(req, admin) {
     return jsonOk({ started: true });
   }
   if (p === "/api/backup/list" && method === "GET") {
+    let token;
+    try {
+      ({ token } = await resolveBackupAuth(store2, deps));
+    } catch (e) {
+      return jsonErr(e instanceof Error ? e.message : "\u5907\u4EFD\u8BA4\u8BC1\u4E0D\u53EF\u7528", 500);
+    }
     try {
       const { repo, branch } = await resolveBackupRepoBranch(store2, deps.configPath);
       if (repo) {
-        await syncBackupRepo(repo, { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec }, branch);
+        await syncBackupRepo(
+          repo,
+          { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token },
+          branch
+        );
       }
     } catch {
     }
@@ -8294,7 +8395,12 @@ async function handleBackupAdmin(req, admin) {
       if (file) {
         const { repo, branch } = await resolveBackupRepoBranch(store2, deps.configPath);
         if (repo && branch) {
-          await syncBackupRepo(repo, { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec }, branch);
+          const { token } = await resolveBackupAuth(store2, deps);
+          await syncBackupRepo(
+            repo,
+            { home: deps.home, backupDir: backupRepoDir(deps), exec: deps.exec, token },
+            branch
+          );
         }
       }
       const r = await restoreBackup(store2, deps, { file, tar });
@@ -8342,15 +8448,6 @@ async function handleSetupPassword(req, deps) {
     setupBusy = false;
   }
 }
-async function handleSetupBackupKey(_req, deps) {
-  if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
-  try {
-    const { publicKey } = ensureDeployKey(deps.backupDeps.home, deps.keyRunner);
-    return jsonOk({ publicKey });
-  } catch (e) {
-    return jsonErr(`\u751F\u6210\u90E8\u7F72\u516C\u94A5\u5931\u8D25\uFF1A${e instanceof Error ? e.message : "\u672A\u77E5\u9519\u8BEF"}`, 500);
-  }
-}
 async function handleSetupBackups(req, deps) {
   if (req.method !== "POST") return jsonErr("Method Not Allowed", 405);
   if (!await needsSetup(deps)) return jsonErr("\u5DF2\u5B8C\u6210\u9996\u6B21\u8BBE\u7F6E", 403);
@@ -8362,10 +8459,11 @@ async function handleSetupBackups(req, deps) {
   }
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
   if (!isValidBackupBranch(branch)) return jsonErr("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9", 400);
+  const token = body && typeof body.token === "string" ? body.token.trim() : "";
+  if (!token) return jsonErr("\u8BF7\u586B GitHub Token", 400);
   const backupDeps2 = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
   try {
-    ensureDeployKey(backupDeps2.home, deps.keyRunner);
-    await syncBackupRepo(parsed.sshUrl, { home: backupDeps2.home, backupDir: backupRepoDir(backupDeps2), exec: deps.exec }, branch);
+    await syncBackupRepo(parsed.httpsUrl, { home: backupDeps2.home, backupDir: backupRepoDir(backupDeps2), exec: deps.exec, token }, branch);
     const { zips } = listRepoBackups(backupRepoDir(backupDeps2));
     return jsonOk({ zips, branch });
   } catch (e) {
@@ -8393,10 +8491,11 @@ async function setupRestoreInner(req, deps) {
   const fileRaw = body && typeof body.file === "string" ? body.file.trim() : "";
   const branch = body && typeof body.branch === "string" ? body.branch.trim() : "";
   if (!isValidBackupBranch(branch)) return jsonErr("\u5907\u4EFD\u5206\u652F\u540D\u683C\u5F0F\u4E0D\u5BF9", 400);
+  const token = body && typeof body.token === "string" ? body.token.trim() : "";
+  if (!token) return jsonErr("\u8BF7\u586B GitHub Token", 400);
   const backupDeps2 = { ...deps.backupDeps, exec: deps.exec, shell: deps.shell };
   try {
-    ensureDeployKey(backupDeps2.home, deps.keyRunner);
-    await syncBackupRepo(parsed.sshUrl, { home: backupDeps2.home, backupDir: backupRepoDir(backupDeps2), exec: deps.exec }, branch);
+    await syncBackupRepo(parsed.httpsUrl, { home: backupDeps2.home, backupDir: backupRepoDir(backupDeps2), exec: deps.exec, token }, branch);
     const { zips } = listRepoBackups(backupRepoDir(backupDeps2));
     let sel;
     if (fileRaw) {
@@ -8413,11 +8512,10 @@ async function setupRestoreInner(req, deps) {
       // 恢复后、重启前补写 backup.sh 与 BACKUP_TOKEN（写进恢复后的 config.json，
       // 这样重启后定时备份立即可用；settings 的写入走旧库、重启后丢弃，无妨）
       onRestored: async () => {
-        await ensureBackupSetup(parsed.sshUrl, deps.store, {
+        await ensureRestoredBackupScript(parsed.httpsUrl, {
           home: backupDeps2.home,
           appDir: backupDeps2.appDir,
-          configPath: backupDeps2.configPath,
-          keyRunner: deps.keyRunner
+          configPath: backupDeps2.configPath
         }, branch);
       }
     });
@@ -8484,16 +8582,32 @@ var handleBackup = async (req) => {
       { status: 500 }
     );
   }
+  let gitEnv;
+  try {
+    gitEnv = await backupGitEnv(store, backupDeps);
+  } catch (e) {
+    return Response.json(
+      { ok: false, error: e instanceof Error ? e.message : "\u5907\u4EFD\u8BA4\u8BC1\u4E0D\u53EF\u7528" },
+      { status: 500 }
+    );
+  }
   if (!tryAcquireBackupLock())
     return Response.json({ ok: false, error: "backup already running" }, { status: 409 });
   return new Promise((resolve) => {
-    (0, import_node_child_process3.execFile)("bash", [backupScript], { timeout: 18e4, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
-      releaseBackupLock();
-      const out = `${stdout}
-${stderr}`.trim().slice(-2e3);
-      if (err) resolve(Response.json({ ok: false, error: String(err.message), output: out }, { status: 500 }));
-      else resolve(Response.json({ ok: true, output: out }));
-    });
+    (0, import_node_child_process3.execFile)(
+      "bash",
+      [backupScript],
+      { timeout: 18e4, maxBuffer: 1 << 20, env: { ...process.env, ...gitEnv } },
+      (err, stdout, stderr) => {
+        releaseBackupLock();
+        const token = gitEnv[BACKUP_TOKEN_ENV];
+        const raw2 = `${stdout}
+${stderr}`.trim();
+        const out = (token ? raw2.split(token).join("***") : raw2).slice(-2e3);
+        if (err) resolve(Response.json({ ok: false, error: String(err.message), output: out }, { status: 500 }));
+        else resolve(Response.json({ ok: true, output: out }));
+      }
+    );
   });
 };
 var port = Number(process.env.PORT ?? 3e3);
@@ -8527,7 +8641,18 @@ var backupDeps = {
   checkpoint: async () => {
     db.execSync("PRAGMA wal_checkpoint(TRUNCATE)");
   },
-  notifyFailure: makeNotifyFailure(env)
+  notifyFailure: makeNotifyFailure(env),
+  notifyWarning: makeNotifyWarning(env),
+  // 备份复用账号 Token：按 id 查 accounts 解密，账号不存在/解密失败返回 null
+  resolveAccountToken: async (accountId) => {
+    try {
+      const row = await env.DB.prepare("SELECT token_encrypted FROM accounts WHERE id=?").bind(accountId).first();
+      if (!row?.token_encrypted) return null;
+      return await decryptText(row.token_encrypted, env.TOKEN_ENC_KEY) || null;
+    } catch {
+      return null;
+    }
+  }
 };
 var backupAdminDeps = { isAdmin, store, deps: backupDeps };
 var setupDeps = {
@@ -8546,7 +8671,6 @@ async function handleNodeRequest(req) {
   if (p === "/api/backup") return handleBackup(req);
   if (p === "/api/setup/status") return handleSetupStatus(req, setupDeps);
   if (p === "/api/setup/password") return handleSetupPassword(req, setupDeps);
-  if (p === "/api/setup/backup-key") return handleSetupBackupKey(req, setupDeps);
   if (p === "/api/setup/backups") return handleSetupBackups(req, setupDeps);
   if (p === "/api/setup/restore") return handleSetupRestore(req, setupDeps);
   if (p === "/api/auth/login") {
@@ -8557,7 +8681,7 @@ async function handleNodeRequest(req) {
     } catch {
     }
   }
-  if (p === "/api/backup/status" || p === "/api/backup/config" || p === "/api/backup/key" || p === "/api/backup/run" || p === "/api/backup/list" || p === "/api/backup/restore") {
+  if (p === "/api/backup/status" || p === "/api/backup/config" || p === "/api/backup/run" || p === "/api/backup/list" || p === "/api/backup/restore") {
     return handleBackupAdmin(req, backupAdminDeps);
   }
   if (p === "/api/version") return handleVersion(req, upgradeDeps);

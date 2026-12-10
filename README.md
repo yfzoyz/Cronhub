@@ -60,10 +60,10 @@ bash install.sh uninstall         # 卸载：交互确认，输入域名确认�
 DOMAIN=xxx.ct8.pl bash install.sh uninstall
 bash install.sh uninstall --yes           # 跳过确认（脚本/定时任务用）
 bash install.sh uninstall --keep-data     # 除 tar 备份外，另保留一份站点目录副本
-bash install.sh uninstall --remove-backup # 连同删除 ~/backup.sh、备份仓库 clone 与 deploy key
+bash install.sh uninstall --remove-backup # 连同删除 ~/backup.sh 与备份仓库 clone
 ```
 
-卸载流程：核对 `devil www list` 确有该站点（精确匹配，域名不存在时直接退出、什么也不删）→ 打包 `~/domains/<域名>`（含 `cronhub.db`、`config.json`）为 `~/<域名>-backup-<时间戳>.tar.gz` 并校验包内容 → `devil www del <域名>` → 再核对站点已不在列表中。默认保留 `~/backup.sh`、备份仓库 clone、deploy key 与 `~/cronhub_admin_password.txt`，只在 `--remove-backup` 时删除；`~/cronhub-src`（分支源码）不受影响，可手动删除。
+卸载流程：核对 `devil www list` 确有该站点（精确匹配，域名不存在时直接退出、什么也不删）→ 打包 `~/domains/<域名>`（含 `cronhub.db`、`config.json`）为 `~/<域名>-backup-<时间戳>.tar.gz` 并校验包内容 → `devil www del <域名>` → 再核对站点已不在列表中。默认保留 `~/backup.sh`、备份仓库 clone 与 `~/cronhub_admin_password.txt`，只在 `--remove-backup` 时删除；`~/cronhub-src`（分支源码）不受影响，可手动删除。
 
 注意事项：
 - 卸载前确认 `DOMAIN=` 与实际安装域名一致；卸载后如需恢复，全新安装后首次访问 `/setup` 选从备份恢复，或登录后在站内「备份与恢复」面板恢复
@@ -74,7 +74,7 @@ bash install.sh uninstall --remove-backup # 连同删除 ~/backup.sh、备份仓
 全新安装后没有管理员密码，第一次打开站点会进设置页（`/setup`，登录页也会自动跳过去）：
 
 - **设置新密码**：输两次密码（8–100 位），保存后去登录。密码存 PBKDF2 哈希；同时生成 `TOKEN_ENC_KEY` 写进 `config.json`，不用重启。
-- **从备份恢复**：填备份仓库地址（备份在别的分支就再填分支名，留空用仓库默认分支）→ 点「获取部署公钥」，把公钥加到备份仓库 Settings → Deploy keys（勾选 Allow write access）→ 点「拉取备份列表」，仓库里的备份以 `Cronhub-<北京时间>.zip`（内含 cronhub.db 与 config.json）列出，单选一个（默认最新）→ 点「恢复选中备份」。仓库里没有可恢复的备份时会提示，无法恢复。恢复后任务、监控、配置和密码都回到备份那天的样子，恢复前现在的数据会自动留一份回滚包；恢复后还会自动配好 `~/backup.sh`（按恢复时用的分支），定时备份立即可用。只支持 zip 格式备份，旧格式散文件不再列为可恢复的备份。
+- **从备份恢复**：填备份仓库地址（备份在别的分支就再填分支名，留空用仓库默认分支）和对备份仓库有 Contents 读写权限的 GitHub Token（只用于本次拉取，不保存）→ 点「拉取备份列表」，仓库里的备份以 `Cronhub-<北京时间>.zip`（内含 cronhub.db 与 config.json）列出，单选一个（默认最新）→ 点「恢复选中备份」。仓库里没有可恢复的备份时会提示，无法恢复。恢复后任务、监控、配置和密码都回到备份那天的样子，恢复前现在的数据会自动留一份回滚包；恢复后还会自动配好 `~/backup.sh`（按恢复时用的分支），定时备份立即可用。只支持 zip 格式备份，旧格式散文件不再列为可恢复的备份。
 
 设置完成前登录一律拒绝（包括空密码）；设置接口成功一次后永久关闭。已设置过的站（包括从旧版升上来的）不受影响，直接登录。
 
@@ -118,13 +118,13 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 管理员菜单 →「备份与恢复」。
 
-**配置备份仓库**：在面板里填备份仓库地址，简写 `账号/仓库` 即可，也可填完整 git 地址（如 `git@github.com:账号/仓库.git`），点「保存设置」。服务端自动生成 deploy key 与 `~/backup.sh`，并给 `config.json` 补 `BACKUP_TOKEN`；点「查看部署公钥」复制公钥，加到备份仓库 Settings → Deploy keys（勾选 Allow write access）。已配置过的旧站（`~/backup.sh` 已存在）直接能用，仓库地址可以在面板里补填。
+**配置备份仓库**：在面板里填备份仓库地址，简写 `账号/仓库` 即可，也可填完整 git 地址（如 `https://github.com/账号/仓库.git`），选 GitHub 账号后点「保存设置」。备份复用「账号」里已保存的 Token（HTTPS），不用加公钥；Token 需对备份仓库有 Contents 读写 + Metadata 只读权限，fine-grained PAT 勾选备份仓库即可。服务端自动生成 `~/backup.sh` 并给 `config.json` 补 `BACKUP_TOKEN`；Token 运行时解密注入，不写进脚本。未选账号时备份会明确失败并提示选账号。已配置过的旧站（`~/backup.sh` 已存在）直接能用，仓库地址可以在面板里补填。
 
 **分支选择**：仓库地址下面还有个「分支（可选）」输入框，留空用仓库默认分支；填分支名（如 `ct8`）就把备份存到该分支，远端还没有这个分支时第一次备份自动新建。改分支后保存，恢复列表会重新拉取该分支的备份。不同分支的备份互不干扰，每分支各留最新 5 个。分支名只能用字母、数字、`.` `_` `/` `-`，不能以 `/` 开头或结尾、不能含 `..`。
 
-**备份格式**：每次备份生成单个 `Cronhub-<北京时间>.zip`（北京时间，`TZ=Asia/Shanghai`；文件名和提交时间都是北京时间），zip 根目录只有两个文件：`cronhub.db` 与 `config.json`，不带目录前缀。压缩优先用 `zip -j`，没有则用 `python3 -m zipfile`，都没有就明确失败并记入 `backup_last_error`。每次备份成功后，仓库根目录的 `README.md` 会随 zip 在同一次提交里更新，写明最新备份的文件名、备份时间（北京时间）与文件大小；四行每行末尾两个空格（Markdown 硬换行，GitHub 渲染为四行）；文件大小用 `wc -c` 取 zip 的精确字节数再格式化，不用量磁盘块占用的 `du`。每个分支各写各的 README。**仓库只保留最新 5 个备份**：每次备份成功后，仓库工作树里只留按文件名排序最新的 5 个 zip（定宽命名，文件名排序即时间排序），更旧的 zip 与旧格式散文件（`cronhub.db` / `config.json`）在同一次备份 commit 里删掉，不改 git 历史；填了分支时按分支算，每分支各留 5 个。**升级后自动切换**：已配置备份仓库的旧站升级到新版后，不用重新保存设置，第一次定时/手动/token 备份执行前会自动按新模板重生成 `~/backup.sh`，直接切到 zip 格式（带分支配置的也一样；如果旧站的仓库地址只嵌在旧 `~/backup.sh` 里、settings 与 config 都没有，迁移时会先从旧脚本里提取地址再重生成）。只支持 zip 格式备份，旧格式散文件不再列为可恢复的备份。
+**备份格式**：每次备份生成单个 `Cronhub-<北京时间>.zip`（GitHub 单文件上限 100MB，zip 超过 50MB 时经已有通知渠道发警告；每日备份的历史版本会留在仓库 git 历史里，仓库体积随时间累积变大）（北京时间，`TZ=Asia/Shanghai`；文件名和提交时间都是北京时间），zip 根目录只有两个文件：`cronhub.db` 与 `config.json`，不带目录前缀。压缩优先用 `zip -j`，没有则用 `python3 -m zipfile`，都没有就明确失败并记入 `backup_last_error`。每次备份成功后，仓库根目录的 `README.md` 会随 zip 在同一次提交里更新，写明最新备份的文件名、备份时间（北京时间）与文件大小；四行每行末尾两个空格（Markdown 硬换行，GitHub 渲染为四行）；文件大小用 `wc -c` 取 zip 的精确字节数再格式化，不用量磁盘块占用的 `du`。每个分支各写各的 README。**仓库只保留最新 5 个备份**：每次备份成功后，仓库工作树里只留按文件名排序最新的 5 个 zip（定宽命名，文件名排序即时间排序），更旧的 zip 与旧格式散文件（`cronhub.db` / `config.json`）在同一次备份 commit 里删掉，不改 git 历史；填了分支时按分支算，每分支各留 5 个。**升级后自动切换**：已配置备份仓库的旧站升级到新版后，不用重新保存设置，第一次定时/手动/token 备份执行前会自动按新模板重生成 `~/backup.sh`，直接切到 zip 格式（带分支配置的也一样；如果旧站的仓库地址只嵌在旧 `~/backup.sh` 里、settings 与 config 都没有，迁移时会先从旧脚本里提取地址再重生成）。只支持 zip 格式备份，旧格式散文件不再列为可恢复的备份。
 
-**定时备份**：开关 + 每天几点（默认 02:30，时区默认 Asia/Shanghai）。定时是内置的：调度器每秒那轮里检查，到点直接在服务器上跑 `~/backup.sh`（WAL checkpoint 后推私库），**每天只备份一次**。失败时只发一条失败通知（走已有的通知渠道），成功不发。到点时进程如果被回收，下次请求拉起后会立即补跑一次（当天只补一次）。
+**定时备份**：开关 + 每天几点（默认 02:30，时区默认 Asia/Shanghai）。定时是内置的：调度器每秒那轮里检查，到点直接在服务器上跑 `~/backup.sh`（WAL checkpoint 后推私库），**每天只备份一次**。失败时只发一条失败通知（走已有的通知渠道）；成功不发，zip 超过 50MB 时另发一条过大警告。到点时进程如果被回收，下次请求拉起后会立即补跑一次（当天只补一次）。
 
 **手动备份**：点「立即备份」随时跑，跑完显示结果；**手动备份不占每天一次的名额**。
 
@@ -136,8 +136,7 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 - 静态文件必须可被 nginx 读取（a+rX），否则 403
 - 不要用主机 crontab（管理员会随机清理）：保活走外部监控，备份走内置定时
 - Passenger 下进程可能被空闲回收：必须配外部保活，见上「外部保活（必配）」一节
-- 换 deploy key 时须同步重建同名 `.pub` 文件（ssh 优先用 `.pub` 里的公钥）
-- 备份包含 `config.json`（加密密钥 + 管理员密码），请用私库并只授权 deploy key
+- 备份包含 `config.json`（加密密钥 + 管理员密码），请用私库，Token 只给备份仓库 Contents 读写权限
 
 ## 使用说明
 
@@ -269,10 +268,11 @@ npm run build:node  # serv00/ct8 预构建：dist-node/app.js + dist-node/public
 `dist-node/` 是给 serv00/ct8 站点目录的预构建产物，不能在仓库根直接 `node dist-node/app.js` 运行：app.js 是 CJS 打包（仓库 `package.json` 为 `"type":"module"`），且运行时还要同目录的 `src/schema.sql`、CJS 版 `package.json` 与 `config.json`，这些由 install.sh 部署时组装到站点目录。本地验证用上面的 typecheck / test / build:node 即可。
 
 调度始终进程内秒级自驱（每秒查最近到期时间、到点即跑，60 秒保底一轮），无外部触发接口；`config.json` 里的 `SCHEDULER_MODE=interval` 只是 install.sh 写入的兼容标记，代码不再读取它。
-
 ## 更新记录
 
 最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
+
+- 2026-12-10 21:28 — 备份改复用 GitHub 账号 Token，Deploy Key（SSH）方式删除：备份设置选账号，备份/列表/恢复走 HTTPS + 该账号 Token（运行时解密注入，不落脚本/远程地址/日志），免往备份仓库加公钥；Token 需对备份仓库有 Contents 读写。首次设置恢复改为填 GitHub Token 拉取。备份是可选项：账号可选「不使用备份」，不开启定时备份时不选账号也能保存。备份保持单个 zip 不切分，超 50MB 经通知渠道警告（GitHub 单文件上限 100MB，当前 zip 约 164K）。
 
 - 2026-12-10 20:44 — 删冗余优化（不加功能）：前端抽共用通知渠道选择/表单分组/拖动手柄与动作按钮/排序与渠道解析，删死 CSS token 与无用导出；服务端 reorder/retention 路由、GitHub 错误提取与字段映射、并发池等重复实现合并，删未用常量；Node 删生产死代码 resolveCurrentDisplayVersion 及对应测试、备份 repo/branch 解析抽共用；文档过期段落清理。不再兼容 CF：删子请求预算层（budget.ts）、`src/worker.ts` 改纯 Node 应用入口、Env 去 CF 绑定类型、删 `@cloudflare/workers-types` 依赖、前端去掉 Node/CF 探测门控；`README-serv00-ct8.md` 转正合并为正式 `README.md`（功能/使用说明 + 部署/运维/更新记录合一，旧文件删除）。旧数据库迁移、公开状态页、SCHEDULER_MODE 未动。测试 234/234（删 5 个死代码/预算用例），远端克隆核对无差异（`af0e41c`）。随后发 v1.0.8.19 并站内升级部署。
 
