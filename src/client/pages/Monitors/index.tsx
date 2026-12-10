@@ -9,6 +9,7 @@ import { Globe, Inbox, Plus, Trash2 } from "../../ui/icons";
 import { cx } from "../../ui/styles";
 import { useAlive } from "../../utils/useAlive";
 import { useAutoRefresh } from "../../utils/useAutoRefresh";
+import { useDragSort } from "../../utils/useDragSort";
 import { loadView, saveView, type ViewMode } from "../../utils/view";
 import MonitorCard from "./MonitorCard";
 import MonitorDetail from "./MonitorDetail";
@@ -48,8 +49,6 @@ export default function Monitors() {
   const [busy, setBusy] = useState(false);
   const [probingId, setProbingId] = useState<number | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
-  const [dragId, setDragId] = useState<number | null>(null);
-  const [dragOverId, setDragOverId] = useState<number | null>(null);
   const [view, setView] = useState<ViewMode>(() => loadView(VIEW_KEY));
   const [retention, setRetention] = useState(30);
   const [cleanupOpen, setCleanupOpen] = useState(false);
@@ -79,8 +78,6 @@ export default function Monitors() {
     get<{ days: number }>("/api/monitors/retention").then(d => { if (alive.current) setRetention(d.days); }).catch(() => {});
   }, []);
 
-  // 自动刷新（60 秒）；表单打开时暂停，避免与表单快照竞态
-  useAutoRefresh(() => { load().catch(() => {}); }, 60_000, !form && detailId === null && dragId === null);
 
   function open(data: MonitorFormData) {
     setForm(data);
@@ -210,54 +207,13 @@ export default function Monitors() {
   const byOrder = (a: Monitor, b: Monitor) =>
     b.enabled - a.enabled || (a.sort_order ?? 0) - (b.sort_order ?? 0) || b.id - a.id;
   const filtered = (list ?? []).filter(m => matchesFilter(m, filter)).sort(byOrder);
-
-  /** 拖放落点：算出新顺序（筛选外监控位置不动），乐观更新后保存，失败回滚。 */
-  async function dropOn(targetId: number) {
-    const fromId = dragId;
-    setDragId(null);
-    setDragOverId(null);
-    if (!list || fromId === null || fromId === targetId) return;
-    const ids = filtered.map(m => m.id);
-    const from = ids.indexOf(fromId);
-    const to = ids.indexOf(targetId);
-    if (from < 0 || to < 0) return;
-    ids.splice(from, 1);
-    ids.splice(to, 0, fromId);
-    // 合并回完整顺序：筛选内的槽位依次填新顺序，筛选外保持原位
-    const inFilter = new Set(filtered.map(m => m.id));
-    let k = 0;
-    const fullIds = [...list].sort(byOrder).map(m => (inFilter.has(m.id) ? ids[k++] : m.id));
-    const prev = list;
-    const rank = new Map(fullIds.map((id, i) => [id, i]));
-    setList(list.map(m => ({ ...m, sort_order: rank.get(m.id) ?? m.sort_order })));
-    try {
-      await put("/api/monitors/reorder", { ids: fullIds });
-    } catch (e) {
-      setList(prev);
-      toast(errText(e), "err");
-    }
-  }
-
-  const dragProps = (m: Monitor) => ({
-    dragging: dragId === m.id,
-    dragOver: dragOverId === m.id && dragId !== null && dragId !== m.id,
-    onDragStart: (e: React.DragEvent) => {
-      setDragId(m.id);
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", String(m.id));
-    },
-    onDragOver: (e: React.DragEvent) => {
-      if (dragId === null) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      if (dragOverId !== m.id) setDragOverId(m.id);
-    },
-    onDrop: (e: React.DragEvent) => {
-      e.preventDefault();
-      void dropOn(m.id);
-    },
-    onDragEnd: () => { setDragId(null); setDragOverId(null); },
+  const { dragId, dragProps } = useDragSort({
+    list, setList, filtered, saveUrl: "/api/monitors/reorder",
+    onError: (msg) => toast(msg, "err"),
   });
+  // 自动刷新（60 秒）；表单打开/拖动中暂停，避免与表单快照/拖动竞态
+  useAutoRefresh(() => { load().catch(() => {}); }, 60_000, !form && detailId === null && dragId === null);
+
 
   return (
     <div>

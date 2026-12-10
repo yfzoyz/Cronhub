@@ -1,13 +1,10 @@
-import type { DragEvent } from "react";
+import type { PointerEvent } from "react";
 
-/** 手动拖动排序：任务/监控卡片与列表行共用的拖拽 props（手柄发起，整行/整卡为落点） */
+/** 手动拖动排序：任务/监控卡片与列表行共用的拖拽 props（Pointer 手柄发起，整行/整卡为落点） */
 export type DragProps = {
   dragging: boolean;
   dragOver: boolean;
-  onDragStart: (e: DragEvent) => void;
-  onDragOver: (e: DragEvent) => void;
-  onDrop: (e: DragEvent) => void;
-  onDragEnd: () => void;
+  onHandlePointerDown: (e: PointerEvent) => void;
 };
 
 export type Account = {

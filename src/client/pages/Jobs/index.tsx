@@ -12,6 +12,7 @@ import JobRow from "./JobRow";
 import { parseSchedule } from "./schedule";
 import { useAlive } from "../../utils/useAlive";
 import { useAutoRefresh } from "../../utils/useAutoRefresh";
+import { useDragSort } from "../../utils/useDragSort";
 import { loadView, saveView, type ViewMode } from "../../utils/view";
 
 const VIEW_KEY = "jobs.view";
@@ -29,8 +30,6 @@ export default function Jobs() {
   const [triggering, setTriggering] = useState<number | null>(null);
   const [view, setView] = useState<ViewMode>(() => loadView(VIEW_KEY));
   const [accountId, setAccountId] = useState(0); // 0 = 全部账号
-  const [dragId, setDragId] = useState<number | null>(null);
-  const [dragOverId, setDragOverId] = useState<number | null>(null);
   const alive = useAlive();
 
   async function load() {
@@ -52,8 +51,6 @@ export default function Jobs() {
     get<{ channels: Channel[] }>("/api/notify/channels").then(d => { if (alive.current) setChannels(d.channels); }).catch(() => {});
   }, []);
 
-  // 自动刷新任务列表与最近运行（60 秒）；表单抽屉打开时暂停，避免与表单快照竞态
-  useAutoRefresh(() => { load().catch(() => {}); }, 60_000, !form && dragId === null);
 
   function open(data: JobFormData) {
     setForm(data);
@@ -153,53 +150,13 @@ export default function Jobs() {
   const filtered = (list ?? [])
     .filter(j => accountId === 0 || j.account_id === accountId)
     .sort(byOrder);
-
-  /** 拖放落点：算出新顺序（筛选外任务位置不动），乐观更新后保存，失败回滚。 */
-  async function dropOn(targetId: number) {
-    const fromId = dragId;
-    setDragId(null);
-    setDragOverId(null);
-    if (!list || fromId === null || fromId === targetId) return;
-    const ids = filtered.map(j => j.id);
-    const from = ids.indexOf(fromId);
-    const to = ids.indexOf(targetId);
-    if (from < 0 || to < 0) return;
-    ids.splice(from, 1);
-    ids.splice(to, 0, fromId);
-    const inFilter = new Set(filtered.map(j => j.id));
-    let k = 0;
-    const fullIds = [...list].sort(byOrder).map(j => (inFilter.has(j.id) ? ids[k++] : j.id));
-    const prev = list;
-    const rank = new Map(fullIds.map((id, i) => [id, i]));
-    setList(list.map(j => ({ ...j, sort_order: rank.get(j.id) ?? j.sort_order })));
-    try {
-      await put("/api/jobs/reorder", { ids: fullIds });
-    } catch (e) {
-      setList(prev);
-      toast(errText(e), "err");
-    }
-  }
-
-  const dragProps = (j: Job) => ({
-    dragging: dragId === j.id,
-    dragOver: dragOverId === j.id && dragId !== null && dragId !== j.id,
-    onDragStart: (e: React.DragEvent) => {
-      setDragId(j.id);
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", String(j.id));
-    },
-    onDragOver: (e: React.DragEvent) => {
-      if (dragId === null) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      if (dragOverId !== j.id) setDragOverId(j.id);
-    },
-    onDrop: (e: React.DragEvent) => {
-      e.preventDefault();
-      void dropOn(j.id);
-    },
-    onDragEnd: () => { setDragId(null); setDragOverId(null); },
+  const { dragId, dragProps } = useDragSort({
+    list, setList, filtered, saveUrl: "/api/jobs/reorder",
+    onError: (msg) => toast(msg, "err"),
   });
+  // 自动刷新任务列表与最近运行（60 秒）；表单抽屉打开/拖动中暂停，避免竞态
+  useAutoRefresh(() => { load().catch(() => {}); }, 60_000, !form && dragId === null);
+
 
   const rowProps = (j: Job) => ({
     job: j,

@@ -25,9 +25,7 @@ export default function MonitorRow({ monitor: m, beats, probing, onToggle, onPro
   const badge = statusBadge(m);
   const safeUrl = safeHttpUrl(m.url);
   return (
-    <tr
-      onDragOver={drag.onDragOver}
-      onDrop={drag.onDrop}
+    <tr data-drag-id={m.id}
       className={cx(
         "border-b border-border/60 last:border-0",
         "transition-colors duration-fast ease-smooth hover:bg-panel-hover",
@@ -36,9 +34,9 @@ export default function MonitorRow({ monitor: m, beats, probing, onToggle, onPro
       )}>
       <td className="py-2.5 pl-2 pr-3">
         <div className="flex items-start gap-1">
-          <span draggable title="拖动排序" aria-label={`拖动「${m.name}」排序`}
-            onDragStart={drag.onDragStart} onDragEnd={drag.onDragEnd}
-            className="mt-0.5 shrink-0 cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
+          <span title="拖动排序" aria-label={`拖动「${m.name}」排序`}
+            onPointerDown={drag.onHandlePointerDown}
+            className="mt-0.5 shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
             <GripVertical className="size-4" aria-hidden />
           </span>
           <div className="min-w-0">

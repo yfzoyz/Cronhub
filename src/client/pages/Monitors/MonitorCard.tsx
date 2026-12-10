@@ -34,13 +34,13 @@ export default function MonitorCard({ monitor: m, beats, probing, onToggle, onPr
   const upTitle = [m.on_up_job_name, m.on_up_url && `访问 ${linkUrlLabel(m.on_up_url)}`].filter(Boolean).join(" + ") || "无";
   return (
     // 卡片内有按钮，整卡 hover 只提边框不做底色变化，避免噪音
-    <div onDragOver={drag.onDragOver} onDrop={drag.onDrop}
+    <div data-drag-id={m.id}
       className={cx(drag.dragging && "opacity-40", drag.dragOver && "rounded-xl ring-2 ring-border-strong")}>
     <Card className="flex h-full flex-col gap-2.5 p-4 transition-colors duration-fast ease-smooth hover:border-border-strong">
       <div className="flex items-center gap-2">
-        <span draggable title="拖动排序" aria-label={`拖动「${m.name}」排序`}
-          onDragStart={drag.onDragStart} onDragEnd={drag.onDragEnd}
-          className="shrink-0 cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
+        <span title="拖动排序" aria-label={`拖动「${m.name}」排序`}
+          onPointerDown={drag.onHandlePointerDown}
+          className="shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
           <GripVertical className="size-4" aria-hidden />
         </span>
         <span className="min-w-0 flex-1 truncate font-medium text-fg">{m.name}</span>
