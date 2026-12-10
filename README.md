@@ -274,7 +274,7 @@ npm run build:node  # serv00/ct8 预构建：dist-node/app.js + dist-node/public
 
 最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
-- 2026-12-10 20:44 — 删冗余优化（不加功能）：前端抽共用通知渠道选择/表单分组/拖动手柄与动作按钮/排序与渠道解析，删死 CSS token 与无用导出；服务端 reorder/retention 路由、GitHub 错误提取与字段映射、并发池等重复实现合并，删未用常量；Node 删生产死代码 resolveCurrentDisplayVersion 及对应测试、备份 repo/branch 解析抽共用；文档过期段落清理。不再兼容 CF：删子请求预算层（budget.ts）、`src/worker.ts` 改纯 Node 应用入口、Env 去 CF 绑定类型、删 `@cloudflare/workers-types` 依赖、前端去掉 Node/CF 探测门控；`README-serv00-ct8.md` 转正合并为正式 `README.md`（功能/使用说明 + 部署/运维/更新记录合一，旧文件删除）。旧数据库迁移、公开状态页、SCHEDULER_MODE 未动。测试 234/234（删 5 个死代码/预算用例），远端克隆核对无差异（`af0e41c`）。
+- 2026-12-10 20:44 — 删冗余优化（不加功能）：前端抽共用通知渠道选择/表单分组/拖动手柄与动作按钮/排序与渠道解析，删死 CSS token 与无用导出；服务端 reorder/retention 路由、GitHub 错误提取与字段映射、并发池等重复实现合并，删未用常量；Node 删生产死代码 resolveCurrentDisplayVersion 及对应测试、备份 repo/branch 解析抽共用；文档过期段落清理。不再兼容 CF：删子请求预算层（budget.ts）、`src/worker.ts` 改纯 Node 应用入口、Env 去 CF 绑定类型、删 `@cloudflare/workers-types` 依赖、前端去掉 Node/CF 探测门控；`README-serv00-ct8.md` 转正合并为正式 `README.md`（功能/使用说明 + 部署/运维/更新记录合一，旧文件删除）。旧数据库迁移、公开状态页、SCHEDULER_MODE 未动。测试 234/234（删 5 个死代码/预算用例），远端克隆核对无差异（`af0e41c`）。随后发 v1.0.8.19 并站内升级部署。
 
 - 2026-12-10 20:26 — 修拖动排序在 QQ 浏览器拖不动：弃用 HTML5 draggable，改 Pointer Events 手柄拖动（任务/监控共用 useDragSort，落点按坐标命中行/卡片，边缘自动滚动），兼容 QQ 浏览器与触屏（`627f5ac`，测试 239/239）。随后发 v1.0.8.18 并站内升级部署。
 
