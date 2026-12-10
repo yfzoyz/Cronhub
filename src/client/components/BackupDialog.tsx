@@ -8,6 +8,7 @@ import { errText, get, post } from "../api";
 import { Button, Dialog, Field, Input, Select, Switch, useConfirm } from "../ui";
 import type { Account } from "../types";
 import { BranchPicker, RepoPicker } from "./RepoPicker";
+import { useToast } from "./Toast";
 import { sleep } from "../utils/sleep";
 import { fmtTimeTz } from "../utils/time";
 
@@ -50,6 +51,7 @@ function statusText(s: string | null): string {
 
 export default function BackupDialog({ open, onClose }: Props) {
   const confirm = useConfirm();
+  const toast = useToast();
   const [status, setStatus] = useState<BackupStatusData | null>(null);
   const [list, setList] = useState<BackupListData | null>(null);
   const [listError, setListError] = useState("");
@@ -61,8 +63,6 @@ export default function BackupDialog({ open, onClose }: Props) {
   const [accountId, setAccountId] = useState(0);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
-  const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const alive = useRef(true);
@@ -91,15 +91,13 @@ export default function BackupDialog({ open, onClose }: Props) {
         });
     } catch (err) {
       if (!alive.current) return;
-      setError(errText(err));
+      toast(errText(err), "err");
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     alive.current = true;
     if (open) {
-      setError("");
-      setInfo("");
       void load();
     }
     return () => {
@@ -109,8 +107,6 @@ export default function BackupDialog({ open, onClose }: Props) {
 
   function close() {
     onClose();
-    setError("");
-    setInfo("");
     setBusy(false);
     setSaving(false);
   }
@@ -121,7 +117,6 @@ export default function BackupDialog({ open, onClose }: Props) {
   // 「保存设置」再落盘。保存失败回滚开关并报错。
   async function toggleEnabled(next: boolean) {
     setEnabled(next);
-    setError("");
     if (!status) return;
     if (next && !(status.configured && accountId > 0)) return;
     try {
@@ -132,11 +127,11 @@ export default function BackupDialog({ open, onClose }: Props) {
       });
       if (!alive.current) return;
       setStatus(s);
-      setInfo(next ? "定时备份已开启。" : "定时备份已关闭。");
+      toast(next ? "定时备份已开启" : "定时备份已关闭");
     } catch (err) {
       if (!alive.current) return;
       setEnabled(!next);
-      setError(errText(err));
+      toast(errText(err), "err");
     }
   }
 
@@ -144,11 +139,10 @@ export default function BackupDialog({ open, onClose }: Props) {
     // 备份是可选项：只有开启定时备份时才必须选账号；选「不使用备份」(0)
     // 时不提交仓库地址，直接按不用备份保存（清掉已选账号）
     if (enabled && accountId <= 0) {
-      setError("开启定时备份需要选择 GitHub 账号；不用备份请关闭定时备份并选「不使用备份」");
+      toast("开启定时备份需要选择 GitHub 账号；不用备份请关闭定时备份并选「不使用备份」", "err");
       return;
     }
     setSaving(true);
-    setError("");
     try {
       const s = await post<BackupStatusData>("/api/backup/config", {
         enabled,
@@ -160,14 +154,12 @@ export default function BackupDialog({ open, onClose }: Props) {
       });
       if (!alive.current) return;
       setStatus(s);
-      setInfo(accountId <= 0
-        ? "已保存（不使用备份）。"
-        : "已保存。" + (s.configured ? "" : "还没有备份仓库，定时备份还跑不起来。"));
+      toast(accountId <= 0 ? "已保存（不使用备份）" : "已保存" + (s.configured ? "" : "，还没有备份仓库，定时备份还跑不起来"));
       // 分支可能改了，重新拉恢复列表
       await load();
     } catch (err) {
       if (!alive.current) return;
-      setError(errText(err));
+      toast(errText(err), "err");
     } finally {
       setSaving(false);
     }
@@ -175,8 +167,7 @@ export default function BackupDialog({ open, onClose }: Props) {
 
   async function runNow() {
     setBusy(true);
-    setError("");
-    setInfo("备份进行中，请稍候…");
+    toast("备份进行中，请稍候…");
     try {
       await post("/api/backup/run");
       // 轮询状态直到跑完（备份最长 3 分钟，3 秒一轮、最多 70 轮）
@@ -187,7 +178,8 @@ export default function BackupDialog({ open, onClose }: Props) {
           const s = await get<BackupStatusData>("/api/backup/status");
           if (!s.running) {
             setStatus(s);
-            setInfo(s.lastStatus === "success" ? "备份完成。" : `备份失败：${s.lastError ?? "未知原因"}`);
+            if (s.lastStatus === "success") toast("备份完成");
+            else toast(`备份失败：${s.lastError ?? "未知原因"}`, "err");
             await load();
             return;
           }
@@ -195,11 +187,10 @@ export default function BackupDialog({ open, onClose }: Props) {
           /* 状态接口短暂失败就等下一轮 */
         }
       }
-      setInfo("备份还在跑，稍后刷新页面看结果。");
+      toast("备份还在跑，稍后刷新页面看结果");
     } catch (err) {
       if (!alive.current) return;
-      setError(errText(err));
-      setInfo("");
+      toast(errText(err), "err");
     } finally {
       setBusy(false);
     }
@@ -216,8 +207,7 @@ export default function BackupDialog({ open, onClose }: Props) {
     });
     if (!ok) return;
     setBusy(true);
-    setError("");
-    setInfo("正在恢复，服务器会重启一次，请稍候…");
+    toast("正在恢复，服务器会重启一次，请稍候…");
     try {
       const r = await post<{ restoring: boolean; preRestore: string }>("/api/backup/restore", sel);
       if (!r.restoring) throw new Error("恢复没有启动");
@@ -235,11 +225,10 @@ export default function BackupDialog({ open, onClose }: Props) {
           sawDown = true;
         }
       }
-      setInfo(`恢复已提交，但 120 秒内没确认到重启完成。回滚包在：${r.preRestore}，请手动检查站点状态。`);
+      toast(`恢复已提交，但 120 秒内没确认到重启完成。回滚包在：${r.preRestore}，请手动检查站点状态。`, "err");
     } catch (err) {
       if (!alive.current) return;
-      setError(errText(err));
-      setInfo("");
+      toast(errText(err), "err");
     } finally {
       setBusy(false);
     }
@@ -249,8 +238,6 @@ export default function BackupDialog({ open, onClose }: Props) {
     <Dialog open={open} onClose={close} title="备份与恢复" width="max-w-lg"
       footer={<Button variant="secondary" onClick={close}>关闭</Button>}>
       <div className="space-y-5 text-sm">
-        {error && <p className="text-sm text-danger">{error}</p>}
-        {info && <p className="text-sm text-fg-muted">{info}</p>}
 
         <section className="space-y-3">
           <h3 className="font-medium">定时备份</h3>
