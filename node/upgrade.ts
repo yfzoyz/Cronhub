@@ -628,7 +628,7 @@ export function buildUpgradeCommand(deps: UpgradeDeps, progressFile: string | un
     );
   } else {
     lines.push(
-      `cd "${srcDir}" && git fetch --depth 1 origin tag ${targetTag} && git reset --hard FETCH_HEAD${guard(2, "拉取代码", "拉取代码失败")}`,
+      `cd "${srcDir}" && git fetch --force --depth 1 origin tag ${targetTag} && git reset --hard FETCH_HEAD${guard(2, "拉取代码", "拉取代码失败")}`,
     );
   }
   if (progressFile) {

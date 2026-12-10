@@ -603,7 +603,7 @@ describe("buildUpgradeCommand", () => {
     const appDir = makeAppDir(home);
     mkdirSync(join(home, "cronhub-src", ".git"), { recursive: true });
     const cmd = buildUpgradeCommand(makeDeps(home, appDir), undefined, "v1.0.8");
-    expect(cmd).toContain("git fetch --depth 1 origin tag v1.0.8");
+    expect(cmd).toContain("git fetch --force --depth 1 origin tag v1.0.8");
     expect(cmd).toContain("git reset --hard FETCH_HEAD");
     expect(cmd).not.toContain("origin/serv00-ct8");
     expect(cmd).toContain(`cp "${join(home, "cronhub-src", "dist-node", "app.js")}"`);
@@ -712,7 +712,7 @@ describe("handleUpgradeApply", () => {
     expect(data.latest).toBe("v1.0.9");
     for (let i = 0; i < 50 && !existsSync(gitLog); i++) await sleep(100);
     const log = readFileSync(gitLog, "utf8");
-    expect(log).toContain("fetch --depth 1 origin tag v1.0.9");
+    expect(log).toContain("fetch --force --depth 1 origin tag v1.0.9");
     expect(log).toContain("reset --hard FETCH_HEAD");
     expect(log).not.toContain("serv00-ct8");
     await sleep(300);
@@ -1151,7 +1151,7 @@ describe("buildUpgradeCommand（带进度上报）", () => {
     expect(cmd).not.toContain("progress()");
     expect(cmd).not.toContain("fail()");
     expect(cmd).not.toContain("curl");
-    expect(cmd).toContain("git fetch --depth 1 origin tag v1.0.8");
+    expect(cmd).toContain("git fetch --force --depth 1 origin tag v1.0.8");
     rmSync(home, { recursive: true, force: true });
   });
 

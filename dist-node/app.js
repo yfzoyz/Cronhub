@@ -7489,7 +7489,7 @@ function buildUpgradeCommand(deps, progressFile, targetTag) {
     );
   } else {
     lines.push(
-      `cd "${srcDir}" && git fetch --depth 1 origin tag ${targetTag} && git reset --hard FETCH_HEAD${guard(2, "\u62C9\u53D6\u4EE3\u7801", "\u62C9\u53D6\u4EE3\u7801\u5931\u8D25")}`
+      `cd "${srcDir}" && git fetch --force --depth 1 origin tag ${targetTag} && git reset --hard FETCH_HEAD${guard(2, "\u62C9\u53D6\u4EE3\u7801", "\u62C9\u53D6\u4EE3\u7801\u5931\u8D25")}`
     );
   }
   if (progressFile) {
