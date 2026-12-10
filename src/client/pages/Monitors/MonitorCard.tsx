@@ -1,5 +1,5 @@
-import { Badge, Card, Switch, iconActionDanger, iconActionInfo, iconActionSuccess } from "../../ui";
-import { Activity, Globe, GripVertical, LoaderCircle, Pencil, Play, Timer, Trash2 } from "../../ui/icons";
+import { Badge, Card, DragHandle, RowActions, Switch } from "../../ui";
+import { Globe, Timer } from "../../ui/icons";
 import { cx } from "../../ui/styles";
 import type { DragProps, Heartbeat, Monitor } from "../../types";
 import { relativeTime } from "../../utils/time";
@@ -38,11 +38,7 @@ export default function MonitorCard({ monitor: m, beats, probing, onToggle, onPr
       className={cx(drag.dragging && "opacity-40", drag.dragOver && "rounded-xl ring-2 ring-border-strong")}>
     <Card className="flex h-full flex-col gap-2.5 p-4 transition-colors duration-fast ease-smooth hover:border-border-strong">
       <div className="flex items-center gap-2">
-        <span title="拖动排序" aria-label={`拖动「${m.name}」排序`}
-          onPointerDown={drag.onHandlePointerDown}
-          className="shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
-          <GripVertical className="size-4" aria-hidden />
-        </span>
+        <DragHandle name={m.name} drag={drag} className="shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing" />
         <span className="min-w-0 flex-1 truncate font-medium text-fg">{m.name}</span>
         <Badge tone={badge.tone}>{badge.label}</Badge>
       </div>
@@ -87,23 +83,8 @@ export default function MonitorCard({ monitor: m, beats, probing, onToggle, onPr
 
       <div className="mt-auto flex items-center justify-between gap-2 border-t border-border pt-3">
         <Switch checked={m.enabled === 1} onChange={() => onToggle()} label={`启用「${m.name}」`} />
-        <div className="flex items-center gap-1">
-          <button type="button" className={iconActionInfo} aria-label="查看详情" title="查看详情" onClick={onDetail}>
-            <Activity className="size-4" aria-hidden />
-          </button>
-          <button type="button" className={iconActionSuccess} aria-label="立即检测" title="立即检测"
-            disabled={probing} onClick={onProbe}>
-            {probing
-              ? <LoaderCircle className="size-4 animate-spin" aria-hidden />
-              : <Play className="size-4" aria-hidden />}
-          </button>
-          <button type="button" className={iconActionInfo} aria-label="编辑" title="编辑" onClick={onEdit}>
-            <Pencil className="size-4" aria-hidden />
-          </button>
-          <button type="button" className={iconActionDanger} aria-label="删除" title="删除" onClick={onRemove}>
-            <Trash2 className="size-4" aria-hidden />
-          </button>
-        </div>
+        <RowActions className="flex items-center gap-1" triggerLabel="立即检测" triggering={probing}
+          onTrigger={onProbe} onEdit={onEdit} onRemove={onRemove} onDetail={onDetail} />
       </div>
     </Card>
     </div>

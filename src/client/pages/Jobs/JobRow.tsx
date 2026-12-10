@@ -1,5 +1,4 @@
-import { Badge, Switch, iconActionDanger, iconActionInfo, iconActionSuccess } from "../../ui";
-import { GripVertical, LoaderCircle, Pencil, Play, Trash2 } from "../../ui/icons";
+import { Badge, DragHandle, RowActions, Switch } from "../../ui";
 import { cx } from "../../ui/styles";
 import type { DragProps, Job, Run } from "../../types";
 import { fmtShortTz, relativeTime } from "../../utils/time";
@@ -36,11 +35,7 @@ export default function JobRow({ job, lastRun, triggering, onToggle, onTrigger, 
       )}>
       <td className="py-2.5 pl-2 pr-3">
         <div className="flex items-start gap-1">
-          <span title="拖动排序" aria-label={`拖动「${job.name}」排序`}
-            onPointerDown={drag.onHandlePointerDown}
-            className="mt-0.5 shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
-            <GripVertical className="size-4" aria-hidden />
-          </span>
+          <DragHandle name={job.name} drag={drag} className="mt-0.5 shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing" />
           <div className="min-w-0">
             <div className="font-medium text-fg">{job.name}</div>
             <div className="mt-0.5 text-xs text-fg-subtle">{job.account_name ?? "账号已删除"}</div>
@@ -89,20 +84,8 @@ export default function JobRow({ job, lastRun, triggering, onToggle, onTrigger, 
       </td>
       <td className="py-2.5 pr-3 pl-3">
         {/* 触发/编辑/删除语义配色：绿/蓝/红；按钮簇与标题一起居中，空白对称分布 */}
-        <div className="flex items-center justify-center gap-1">
-          <button type="button" className={iconActionSuccess} aria-label="立即触发" title="立即触发"
-            disabled={triggering} onClick={onTrigger}>
-            {triggering
-              ? <LoaderCircle className="size-4 animate-spin" aria-hidden />
-              : <Play className="size-4" aria-hidden />}
-          </button>
-          <button type="button" className={iconActionInfo} aria-label="编辑" title="编辑" onClick={onEdit}>
-            <Pencil className="size-4" aria-hidden />
-          </button>
-          <button type="button" className={iconActionDanger} aria-label="删除" title="删除" onClick={onRemove}>
-            <Trash2 className="size-4" aria-hidden />
-          </button>
-        </div>
+        <RowActions className="flex items-center justify-center gap-1" triggerLabel="立即触发" triggering={triggering}
+          onTrigger={onTrigger} onEdit={onEdit} onRemove={onRemove} />
       </td>
     </tr>
   );

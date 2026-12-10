@@ -52,8 +52,7 @@ const CARDS: StatCard[] = [
 /** 侧栏「即将运行」最多展示的条数 */
 const UPCOMING_LIMIT = 10;
 
-// 心跳超过 5 个调度周期（cron 每分钟一跳，免费计划的触发延迟约 1 分钟）未更新，
-// 判定定时触发链路停了。阈值不压到 2-3 个周期，给触发延迟的抖动留余量防误报。
+// 心跳超过 5 分钟未更新，判定定时触发链路停了。阈值留足余量防误报。
 const HEARTBEAT_STALE_MS = 5 * 60_000;
 
 // next_run_at 已过但尚未被调度器认领（通常不超过一个调度周期）时显示「即将」，
@@ -67,8 +66,6 @@ export default function Dashboard() {
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [statsError, setStatsError] = useState(false);
-  // 保活提示只在 Node 版显示：CF 版没有 /api/version（404），也不需要外部保活
-  const [isNode, setIsNode] = useState(false);
   const [runsError, setRunsError] = useState(false);
   const [jobsError, setJobsError] = useState(false);
   const alive = useAlive();
@@ -91,12 +88,6 @@ export default function Dashboard() {
   }
 
   useEffect(load, []);
-
-  useEffect(() => {
-    fetch("/api/version", { signal: AbortSignal.timeout(5_000) })
-      .then(res => { if (alive.current && res.ok) setIsNode(true); })
-      .catch(() => { /* CF 版或网络异常：不显示保活提示 */ });
-  }, []);
 
   // 自动刷新：统计/最近运行/即将运行每 30 秒重拉，页面不可见时暂停
   useAutoRefresh(load, 30_000);
@@ -176,11 +167,9 @@ export default function Dashboard() {
             {hb === null
               ? "调度器尚未运行过"
               : `调度器 ${relativeTime(Math.min(hb, Date.now()))}活动${stale ? "，定时触发可能已停止" : ""}`}
-            {isNode && (
-              <span className="text-fg-subtle">
-                · 保活：外部监控每分钟访问 <code className="font-mono">{window.location.origin}/api/auth/me</code>（期望 401）
-              </span>
-            )}
+            <span className="text-fg-subtle">
+              · 保活：外部监控每分钟访问 <code className="font-mono">{window.location.origin}/api/auth/me</code>（期望 401）
+            </span>
           </p>
         );
       })()}

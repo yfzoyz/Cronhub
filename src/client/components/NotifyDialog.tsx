@@ -11,7 +11,6 @@ import {
 
 type ChannelType = Channel["type"];
 
-type ChannelView = { id: number; name: string; type: ChannelType; url: string };
 
 type FieldDef = { key: string; label: string; placeholder: string; required?: boolean };
 type ChannelMeta = {
@@ -160,7 +159,6 @@ const CHANNELS: ChannelMeta[] = [
 
 const CATEGORIES = ["全部", "办公协作", "移动推送", "基础服务"] as const;
 
-const TYPE_LABEL = CHANNEL_TYPE_LABEL;
 
 /** 消息样例：与 monitor_down 事件的实际推送文案一致（纯文本渠道的最终观感） */
 const SAMPLE_NOTIFY = [
@@ -175,12 +173,12 @@ const SAMPLE_NOTIFY = [
 export default function NotifyDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const toast = useToast();
   const confirm = useConfirm();
-  const [channels, setChannels] = useState<ChannelView[] | null>(null);
+  const [channels, setChannels] = useState<Channel[] | null>(null);
   const [threshold, setThreshold] = useState(0);
   const [thresholdDraft, setThresholdDraft] = useState(0);
   const [savingThreshold, setSavingThreshold] = useState(false);
   /** null = 列表；"pick" = 选择渠道；"new" = 配置新渠道；对象 = 编辑 */
-  const [editing, setEditing] = useState<ChannelView | "new" | "pick" | null>(null);
+  const [editing, setEditing] = useState<Channel | "new" | "pick" | null>(null);
   const [name, setName] = useState("");
   const [type, setType] = useState<ChannelType>("telegram");
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -192,7 +190,7 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
   async function load() {
     try {
       const [chs, cfg] = await Promise.all([
-        get<{ channels: ChannelView[] }>("/api/notify/channels"),
+        get<{ channels: Channel[] }>("/api/notify/channels"),
         get<{ auto_pause_threshold: number }>("/api/notify/config"),
       ]);
       setChannels(chs.channels);
@@ -220,13 +218,13 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
 
   function pickType(t: ChannelType) {
     setType(t);
-    setName(TYPE_LABEL[t]);
+    setName(CHANNEL_TYPE_LABEL[t]);
     setFields({});
     setFieldErr({});
     setEditing("new");
   }
 
-  function openEdit(ch: ChannelView) {
+  function openEdit(ch: Channel) {
     const meta = CHANNELS.find((c) => c.value === ch.type);
     setEditing(ch);
     setName(ch.name); setType(ch.type);
@@ -264,7 +262,7 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
     }
   }
 
-  async function testChannel(ch: ChannelView) {
+  async function testChannel(ch: Channel) {
     setBusy(true);
     try {
       await post(`/api/notify/channels/${ch.id}/test`);
@@ -276,7 +274,7 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
     }
   }
 
-  async function removeChannel(ch: ChannelView) {
+  async function removeChannel(ch: Channel) {
     const ok = await confirm({
       title: `删除渠道「${ch.name}」？`,
       description: "正在使用该渠道的任务将不再收到推送（任务仍正常调度）。",
@@ -315,7 +313,7 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
   const MetaIcon = meta.icon;
   const visible = CHANNELS.filter((c) =>
     (category === "全部" || c.category === category) &&
-    (!search.trim() || `${TYPE_LABEL[c.value]} ${c.desc}`.toLowerCase().includes(search.trim().toLowerCase())));
+    (!search.trim() || `${CHANNEL_TYPE_LABEL[c.value]} ${c.desc}`.toLowerCase().includes(search.trim().toLowerCase())));
 
   return (
     <Dialog open={open} onClose={close}
@@ -362,7 +360,7 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
                     <Icon className="size-4.5" aria-hidden />
                   </span>
                   <span className="min-w-0">
-                    <span className="block truncate text-sm font-medium text-fg">{TYPE_LABEL[c.value]}</span>
+                    <span className="block truncate text-sm font-medium text-fg">{CHANNEL_TYPE_LABEL[c.value]}</span>
                     <span className="block truncate text-xs text-fg-subtle">{c.desc}</span>
                   </span>
                 </button>
@@ -402,7 +400,7 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span className="truncate text-sm font-medium text-fg">{ch.name}</span>
-                          <Badge>{TYPE_LABEL[ch.type]}</Badge>
+                          <Badge>{CHANNEL_TYPE_LABEL[ch.type]}</Badge>
                         </div>
                         <p className="mt-0.5 truncate font-mono text-xs text-fg-subtle" title={ch.url}>{ch.url}</p>
                       </div>
@@ -462,7 +460,7 @@ export default function NotifyDialog({ open, onClose }: { open: boolean; onClose
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-2">
-                <span className="truncate text-sm font-medium text-fg">{TYPE_LABEL[type]}</span>
+                <span className="truncate text-sm font-medium text-fg">{CHANNEL_TYPE_LABEL[type]}</span>
                 <Badge>{meta.category}</Badge>
               </span>
               <span className="block truncate text-xs text-fg-subtle">{meta.desc}</span>

@@ -1,4 +1,4 @@
-// 首次访问设置（仅 Node 版）：全新安装后第一次打开站点，没有管理员密码，
+// 首次访问设置：全新安装后第一次打开站点，没有管理员密码，
 // 必须先设置密码，或从备份恢复。公开路由，不套 RequireAuth/Layout。
 // 两种方式二选一，文案给小白看，不用术语。
 import { useEffect, useRef, useState } from "react";
@@ -38,7 +38,7 @@ export default function Setup() {
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
 
-  // 已设置过就直接去登录（CF 版没有这个接口，404 也去登录）
+  // 已设置过就直接去登录
   useEffect(() => {
     alive.current = true;
     (async () => {

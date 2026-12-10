@@ -3,7 +3,7 @@ import { CircleAlert, CircleCheck, CircleX, type LucideIcon } from "../../ui/ico
 import { fmtShort, relativeTime } from "../../utils/time";
 import type { Job, Run } from "../../types";
 
-export type Line = { tone: "success" | "danger" | "muted"; text: string };
+type Line = { tone: "success" | "danger" | "muted"; text: string };
 
 export function lastLine(job: Job, lastRun?: Run): Line | null {
   if (lastRun) {

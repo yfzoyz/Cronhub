@@ -1,5 +1,5 @@
-import { Badge, Card, Switch, iconActionDanger, iconActionInfo, iconActionSuccess } from "../../ui";
-import { ArrowRight, GitBranch, GripVertical, LoaderCircle, Pencil, Play, Timer, Trash2 } from "../../ui/icons";
+import { Badge, Card, DragHandle, RowActions, Switch } from "../../ui";
+import { ArrowRight, GitBranch, Timer } from "../../ui/icons";
 import { cx } from "../../ui/styles";
 import type { DragProps, Job, Run } from "../../types";
 import { fmtShortTz, relativeTime } from "../../utils/time";
@@ -32,11 +32,7 @@ export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger,
       className={cx(drag.dragging && "opacity-40", drag.dragOver && "rounded-xl ring-2 ring-border-strong")}>
     <Card className="flex h-full flex-col gap-2.5 p-4 transition-colors duration-fast ease-smooth hover:border-border-strong">
       <div className="flex items-center gap-2">
-        <span title="拖动排序" aria-label={`拖动「${job.name}」排序`}
-          onPointerDown={drag.onHandlePointerDown}
-          className="shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
-          <GripVertical className="size-4" aria-hidden />
-        </span>
+        <DragHandle name={job.name} drag={drag} className="shrink-0 touch-none select-none cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing" />
         <span className="min-w-0 flex-1 truncate font-medium text-fg">{job.name}</span>
       </div>
 
@@ -80,22 +76,9 @@ export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger,
           )}
           <Switch checked={job.enabled === 1} onChange={() => onToggle()} label={`启用「${job.name}」`} />
         </div>
-        {/* 触发/编辑/删除三个动作统一为图标按钮，删除 hover 红色提醒 */}
         {/* 触发/编辑/删除语义配色：绿/蓝/红，删除 hover 红色提醒 */}
-        <div className="flex items-center gap-1">
-          <button type="button" className={iconActionSuccess} aria-label="立即触发" title="立即触发"
-            disabled={triggering} onClick={onTrigger}>
-            {triggering
-              ? <LoaderCircle className="size-4 animate-spin" aria-hidden />
-              : <Play className="size-4" aria-hidden />}
-          </button>
-          <button type="button" className={iconActionInfo} aria-label="编辑" title="编辑" onClick={onEdit}>
-            <Pencil className="size-4" aria-hidden />
-          </button>
-          <button type="button" className={iconActionDanger} aria-label="删除" title="删除" onClick={onRemove}>
-            <Trash2 className="size-4" aria-hidden />
-          </button>
-        </div>
+        <RowActions className="flex items-center gap-1" triggerLabel="立即触发" triggering={triggering}
+          onTrigger={onTrigger} onEdit={onEdit} onRemove={onRemove} />
       </div>
     </Card>
     </div>

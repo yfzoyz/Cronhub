@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { errText, get } from "../../api";
-import { CHANNEL_TYPE_LABEL, type Account, type Channel, type Schedule } from "../../types";
-import { Badge, Button, Checkbox, Drawer, Field, Input, Segmented, Select, Switch, Textarea, useDrawerClose } from "../../ui";
+import type { Account, Channel, Schedule } from "../../types";
+import { Button, CancelButton, Drawer, Field, Group, Input, NotifyChannelPicker, notifyChannelError, Segmented, Select, Textarea } from "../../ui";
 import { ChevronDown } from "../../ui/icons";
 import { validateInputsJson, validateName, validateRepo } from "../../utils/validate";
 import { EMPTY_SCHEDULE, LOCAL_TZ } from "./schedule";
@@ -56,25 +56,6 @@ function validate(f: JobFormData): Record<Key, string | null> {
       ? "请填写 repository_dispatch 事件类型" : null,
     inputs_json: validateInputsJson(f.inputs_json),
   };
-}
-
-/** 取消按钮：走 Drawer 的 attemptClose（dirty 时二次确认），不在 Drawer 内时回退 onClose。须渲染在 Drawer 子树内才能拿到 context。 */
-function CancelButton({ onClose }: { onClose: () => void }) {
-  const attemptClose = useDrawerClose();
-  return (
-    <Button type="button" variant="secondary" onClick={() => { if (attemptClose) void attemptClose(); else onClose(); }}>
-      取消
-    </Button>
-  );
-}
-
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="mb-6">
-      <h3 className="mb-3 text-xs font-semibold tracking-wide text-fg-subtle uppercase">{title}</h3>
-      {children}
-    </section>
-  );
 }
 
 type Props = {
@@ -194,11 +175,7 @@ export default function JobForm({
     wfStatus = "选择账号并填写仓库后，可从列表选择 workflow";
   }
 
-  // 失败通知多选：全部渠道 = null；开关开着但一个渠道都没勾 → 阻止保存
-  const notifyError = form.notify === 1 && channels.length > 0
-    && form.channelIds !== null && form.channelIds.length === 0
-    ? "请至少勾选一个渠道，或勾选「全部渠道」"
-    : null;
+  const notifyError = notifyChannelError(form.notify, channels, form.channelIds);
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -301,47 +278,13 @@ export default function JobForm({
               </>
             )}
           </Field>
-          <div>
-            {/* 标题与开关同行，不嵌套 Field 避免出现两层「失败通知」文案；
-                校验错误只在这一处显示 */}
-            <div className="flex items-center justify-between rounded-lg border border-border bg-surface px-3 py-2.5">
-              <span className="text-sm text-fg">失败通知</span>
-              <Switch checked={form.notify === 1} label="失败通知"
-                onChange={v => set({ notify: v ? 1 : 0 })} />
-            </div>
-            {form.notify === 1 && (channels.length > 0 ? (
-              // 勾选范围：「全部」是快捷项（含以后新增的渠道）；
-              // 取消全部后可逐个勾选，一个都不勾时保存被阻止
-              <div className="mt-2 space-y-2 rounded-lg border border-border px-3 py-2.5">
-                <Checkbox checked={form.channelIds === null}
-                  onChange={on => set({ channelIds: on ? null : channels.map(ch => ch.id) })}>
-                  全部渠道
-                </Checkbox>
-                {form.channelIds !== null && (
-                  <div className="space-y-2 border-t border-border/60 pt-2">
-                    {channels.map(ch => (
-                      <Checkbox key={ch.id} checked={form.channelIds!.includes(ch.id)}
-                        onChange={on => set({
-                          channelIds: on
-                            ? [...form.channelIds!, ch.id]
-                            : form.channelIds!.filter(id => id !== ch.id),
-                        })}>
-                        <span className="inline-flex max-w-full items-center gap-2">
-                          <span className="truncate">{ch.name}</span>
-                          <Badge>{CHANNEL_TYPE_LABEL[ch.type]}</Badge>
-                        </span>
-                      </Checkbox>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <p className="mt-2 text-xs text-fg-subtle">
-                还没有通知渠道。到「账户 → 通知设置」添加后即可选择推送目标；自动停用不受此影响。
-              </p>
-            ))}
-            {notifyError && <p role="alert" className="mt-2 text-xs text-danger">{notifyError}</p>}
-          </div>
+          {/* 标题与开关同行，不嵌套 Field 避免出现两层「失败通知」文案；
+              校验错误只在这一处显示 */}
+          <NotifyChannelPicker title="失败通知" switchLabel="失败通知"
+            emptyText="还没有通知渠道。到「账户 → 通知设置」添加后即可选择推送目标；自动停用不受此影响。"
+            notify={form.notify} channelIds={form.channelIds} channels={channels} error={notifyError}
+            onNotifyChange={notify => set({ notify })}
+            onChannelIdsChange={channelIds => set({ channelIds })} />
         </Group>
 
         <Group title="触发方式">

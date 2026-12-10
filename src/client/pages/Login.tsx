@@ -13,7 +13,7 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [shaking, setShaking] = useState(false);
 
-  // 全新安装还没设置密码时去 /setup（CF 版没有这个接口，404 就留在登录页）
+  // 全新安装还没设置密码时去 /setup
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -23,7 +23,7 @@ export default function Login() {
         const j = (await res.json().catch(() => null)) as { ok?: boolean; data?: { needsSetup?: boolean } } | null;
         if (alive && j?.data?.needsSetup) nav("/setup", { replace: true });
       } catch {
-        /* 无此接口或网络异常：留在登录页 */
+        /* 网络异常：留在登录页 */
       }
     })();
     return () => {
