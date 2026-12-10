@@ -3,11 +3,12 @@
 // 不占每天一次的名额。恢复会把任务、监控、配置和密码都还原成备份那天的
 // 样子，恢复前当前数据会自动打回滚包，恢复后站点重启、需要重新登录。
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { errText, get, post } from "../api";
 import { Button, Dialog, Field, Input, Select, Switch, useConfirm } from "../ui";
 import type { Account } from "../types";
 import { sleep } from "../utils/sleep";
-import { fmtBackupDate, fmtTimeTz } from "../utils/time";
+import { fmtTimeTz } from "../utils/time";
 
 type Props = { open: boolean; onClose: () => void };
 
@@ -57,6 +58,7 @@ export default function BackupDialog({ open, onClose }: Props) {
   const [branch, setBranch] = useState("");
   const [accountId, setAccountId] = useState(0);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,7 +77,7 @@ export default function BackupDialog({ open, onClose }: Props) {
       setBranch(s.branch ?? "");
       setAccountId(s.accountId ?? 0);
       get<Account[]>("/api/accounts")
-        .then(a => { if (alive.current) setAccounts(a); })
+        .then(a => { if (alive.current) { setAccounts(a); setAccountsLoaded(true); } })
         .catch(() => {});
       const l = await get<BackupListData>("/api/backup/list");
       if (!alive.current) return;
@@ -104,6 +106,31 @@ export default function BackupDialog({ open, onClose }: Props) {
     setInfo("");
     setBusy(false);
     setSaving(false);
+  }
+
+  // 开关切换即保存 enabled 状态（只带已保存的时间/时区，不动表单里未保存的
+  // 修改；accountId/branch 不传 = 沿用）。关闭后选项全部收起，所以关闭必须
+  // 当场保存；打开时若还没配置好（没仓库/没选账号）只展开选项，等填好点
+  // 「保存设置」再落盘。保存失败回滚开关并报错。
+  async function toggleEnabled(next: boolean) {
+    setEnabled(next);
+    setError("");
+    if (!status) return;
+    if (next && !(status.configured && accountId > 0)) return;
+    try {
+      const s = await post<BackupStatusData>("/api/backup/config", {
+        enabled: next,
+        time: status.time,
+        timezone: status.timezone,
+      });
+      if (!alive.current) return;
+      setStatus(s);
+      setInfo(next ? "定时备份已开启。" : "定时备份已关闭。");
+    } catch (err) {
+      if (!alive.current) return;
+      setEnabled(!next);
+      setError(errText(err));
+    }
   }
 
   async function saveConfig() {
@@ -221,70 +248,82 @@ export default function BackupDialog({ open, onClose }: Props) {
         <section className="space-y-3">
           <h3 className="font-medium">定时备份</h3>
           <div className="flex items-center gap-3">
-            <Switch label="每天自动备份一次" checked={enabled} onChange={setEnabled} />
+            <Switch label="每天自动备份一次" checked={enabled} onChange={v => void toggleEnabled(v)} />
             <span className="text-fg-muted">{enabled ? "已开启" : "已关闭"}</span>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="每天几点备份">
-              {({ id, describedBy }) => (
-                <Input id={id} type="time" aria-describedby={describedBy}
-                  value={time} onChange={e => setTime(e.target.value)} />
+          {enabled && (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="每天几点备份">
+                  {({ id, describedBy }) => (
+                    <Input id={id} type="time" aria-describedby={describedBy}
+                      value={time} onChange={e => setTime(e.target.value)} />
+                  )}
+                </Field>
+                <Field label="时区">
+                  {({ id, describedBy }) => (
+                    <Input id={id} aria-describedby={describedBy}
+                      value={timezone} onChange={e => setTimezone(e.target.value)} />
+                  )}
+                </Field>
+              </div>
+              {accountsLoaded && accounts.length === 0 ? (
+                <p className="text-fg-muted">
+                  还没有 GitHub 账号，备份需要复用账号的 Token。请先到
+                  <Link to="/accounts" onClick={close} className="font-medium text-fg underline">账号页添加账号</Link>
+                  ，再回来选择。
+                </p>
+              ) : (
+                <Field label="GitHub 账号" hint="备份是可选项，不用就选「不使用备份」；使用时复用该账号已保存的 Token，Token 需对备份仓库有 Contents 读写 + Metadata 只读权限">
+                  {({ id, describedBy }) => (
+                    <Select id={id} aria-describedby={describedBy} value={accountId}
+                      onChange={e => setAccountId(Number(e.target.value))}>
+                      <option value={0}>不使用备份</option>
+                      {accounts.map(a => (
+                        <option key={a.id} value={a.id}>
+                          {a.github_login ? `${a.name}（${a.github_login}）` : a.name}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </Field>
               )}
-            </Field>
-            <Field label="时区">
-              {({ id, describedBy }) => (
-                <Input id={id} aria-describedby={describedBy}
-                  value={timezone} onChange={e => setTimezone(e.target.value)} />
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <Field label="仓库">
+                    {({ id, describedBy }) => (
+                      <Input id={id} autoComplete="off" placeholder="账号/仓库"
+                        aria-describedby={describedBy} value={repo} onChange={e => setRepo(e.target.value)} />
+                    )}
+                  </Field>
+                </div>
+                <Field label="分支">
+                  {({ id, describedBy }) => (
+                    <Input id={id} autoComplete="off" placeholder="main"
+                      aria-describedby={describedBy} value={branch} onChange={e => setBranch(e.target.value)} />
+                  )}
+                </Field>
+              </div>
+              <p className="text-xs text-fg-muted">留空用仓库默认分支；填分支名可把备份存到该分支，不存在时自动新建</p>
+              {status && (
+                <div className="space-y-1 text-fg-muted">
+                  <p>状态：{status.configured ? "已配置" : "未配置"}{status.repo ? `（${status.repo}）` : ""}</p>
+                  <p>下次备份：{status.nextRunAt ? fmtTimeTz(status.nextRunAt, status.timezone) : "未安排"}</p>
+                  <p>上次备份：{status.lastAt ? fmtTimeTz(status.lastAt, status.timezone) : "—"}（{statusText(status.lastStatus)}）</p>
+                  {status.lastStatus === "failed" && status.lastError && <p className="text-danger">失败原因：{status.lastError}</p>}
+                </div>
               )}
-            </Field>
-          </div>
-          {status && (
-            <div className="space-y-1 text-fg-muted">
-              <p>下次备份：{status.nextRunAt ? fmtTimeTz(status.nextRunAt, status.timezone) : "未安排"}</p>
-              <p>上次备份：{status.lastAt ? fmtTimeTz(status.lastAt, status.timezone) : "—"}（{statusText(status.lastStatus)}）</p>
-              {status.lastStatus === "failed" && status.lastError && <p className="text-danger">失败原因：{status.lastError}</p>}
-            </div>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" loading={saving} disabled={!status} onClick={() => void saveConfig()}>保存设置</Button>
+                <Button variant="primary" loading={busy}
+                  disabled={!status?.configured || accountId <= 0 || status?.running}
+                  onClick={() => void runNow()}>
+                  {status?.running ? "备份进行中…" : "立即备份"}
+                </Button>
+              </div>
+              <p className="text-xs text-fg-muted">手动点的“立即备份”随时能跑，不占每天一次的名额。</p>
+            </>
           )}
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" loading={saving} disabled={!status} onClick={() => void saveConfig()}>保存设置</Button>
-            <Button variant="primary" loading={busy} disabled={status?.running} onClick={() => void runNow()}>
-              {status?.running ? "备份进行中…" : "立即备份"}
-            </Button>
-          </div>
-          <p className="text-xs text-fg-muted">手动点的“立即备份”随时能跑，不占每天一次的名额。</p>
-        </section>
-
-        <section className="space-y-3 border-t border-border pt-4">
-          <h3 className="font-medium">备份仓库</h3>
-          <Field label="仓库地址" hint="填 账号/仓库，也可填完整 git 地址；填好后点上面的“保存设置”">
-            {({ id, describedBy }) => (
-              <Input id={id} autoComplete="off" placeholder="账号/仓库"
-                aria-describedby={describedBy} value={repo} onChange={e => setRepo(e.target.value)} />
-            )}
-          </Field>
-          <Field label="分支（可选）" hint="留空用仓库默认分支；填分支名可把备份存到该分支，不存在时自动新建">
-            {({ id, describedBy }) => (
-              <Input id={id} autoComplete="off" placeholder="如 ct8，留空为默认分支"
-                aria-describedby={describedBy} value={branch} onChange={e => setBranch(e.target.value)} />
-            )}
-          </Field>
-          <p className="text-fg-muted">
-            状态：{status ? (status.configured ? "已配置" : "未配置") : "读取中…"}
-            {status?.repo ? `（${status.repo}）` : ""}
-          </p>
-          <Field label="GitHub 账号（可选）" hint="备份是可选项，不用就选「不使用备份」；使用时复用该账号已保存的 Token，Token 需对备份仓库有 Contents 读写 + Metadata 只读权限">
-            {({ id, describedBy }) => (
-              <Select id={id} aria-describedby={describedBy} value={accountId}
-                onChange={e => setAccountId(Number(e.target.value))}>
-                <option value={0}>不使用备份</option>
-                {accounts.map(a => (
-                  <option key={a.id} value={a.id}>
-                    {a.github_login ? `${a.name}（${a.github_login}）` : a.name}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
         </section>
 
         <section className="space-y-3 border-t border-border pt-4">
@@ -299,8 +338,8 @@ export default function BackupDialog({ open, onClose }: Props) {
               {list.zips.map(z => (
                 <div key={z.name} className="flex items-center gap-2">
                   <span className="min-w-0 flex-1 truncate">
-                    <code>{z.name}</code>{" "}
-                    <span className="text-fg-muted">{fmtBackupDate(z.date)} · {fmtSize(z.size)}</span>
+                    <code>{z.name}</code>
+                    <span className="text-fg-muted"> · {fmtSize(z.size)}</span>
                   </span>
                   <Button variant="secondary" loading={busy} onClick={() => void restore({ file: z.name }, z.name)}>恢复</Button>
                 </div>
