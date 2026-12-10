@@ -1,4 +1,4 @@
-// 备份与恢复（仅 Node 版）：纯逻辑与 handler 测试，不跑真备份、不推真仓库。
+// 备份与恢复：纯逻辑与 handler 测试，不跑真备份、不推真仓库。
 // git/tar 的恢复 happy path 用本地临时仓库 + 真实 git/tar 跑（本机有 git/tar），
 // 不连网、不碰线上站。
 import { execFile, execFileSync } from "node:child_process";
@@ -81,14 +81,11 @@ const failExec: ExecFn = async () => ({ ok: false, output: "boom" });
 
 describe("parseBackupRepo", () => {
   it("只接受 github.com 的 ssh/https 两种写法", () => {
-    expect(parseBackupRepo("git@github.com:octocat/backup-repo.git")).toMatchObject({
-      owner: "octocat",
-      name: "backup-repo",
+    expect(parseBackupRepo("git@github.com:octocat/backup-repo.git")).toEqual({
       sshUrl: "git@github.com:octocat/backup-repo.git",
     });
-    expect(parseBackupRepo("https://github.com/octocat/backup-repo.git")).toMatchObject({
-      owner: "octocat",
-      httpsUrl: "https://github.com/octocat/backup-repo.git",
+    expect(parseBackupRepo("https://github.com/octocat/backup-repo.git")).toEqual({
+      sshUrl: "git@github.com:octocat/backup-repo.git",
     });
     expect(parseBackupRepo("https://github.com/octocat/backup-repo")).toBe(null);
     expect(parseBackupRepo("git@gitlab.com:octocat/x.git")).toBe(null);
@@ -98,21 +95,14 @@ describe("parseBackupRepo", () => {
   });
 
   it("简写 账号/仓库：归一化成 SSH 地址", () => {
-    expect(parseBackupRepo("octocat/hello-world")).toMatchObject({
-      owner: "octocat",
-      name: "hello-world",
+    expect(parseBackupRepo("octocat/hello-world")).toEqual({
       sshUrl: "git@github.com:octocat/hello-world.git",
-      httpsUrl: "https://github.com/octocat/hello-world.git",
     });
     // 前后空格容忍、末尾多余的 .git 去掉
-    expect(parseBackupRepo("  octocat/my-repo  ")).toMatchObject({
-      owner: "octocat",
-      name: "my-repo",
+    expect(parseBackupRepo("  octocat/my-repo  ")).toEqual({
       sshUrl: "git@github.com:octocat/my-repo.git",
     });
-    expect(parseBackupRepo("octocat/my-repo.git")).toMatchObject({
-      owner: "octocat",
-      name: "my-repo",
+    expect(parseBackupRepo("octocat/my-repo.git")).toEqual({
       sshUrl: "git@github.com:octocat/my-repo.git",
     });
   });

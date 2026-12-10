@@ -1,5 +1,4 @@
-// ASSETS binding 的本地文件实现：等价于 Workers 静态资源 + SPA 回退
-// （wrangler.jsonc 的 not_found_handling: single-page-application）。
+// 静态资源的本地文件实现：本地文件 + SPA 回退（无扩展名路径回 index.html）。
 // 缓存口径（只分静态资源与动态数据，不混用）：
 //  - /assets/*：Vite 输出，文件名自带 content hash，内容变即 URL 变 →
 //    长期缓存（public, max-age=31536000, immutable），回访用户零请求；
@@ -11,6 +10,7 @@
 // 保证每次读到的都是最新数据。
 import { readFile } from "node:fs/promises";
 import { join, normalize } from "node:path";
+import type { Assets } from "../src/server/types";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -39,7 +39,7 @@ export function cacheControlFor(rel: string): string | undefined {
   return undefined;
 }
 
-export function makeAssets(root: string) {
+export function makeAssets(root: string): Assets {
   return {
     async fetch(req: Request): Promise<Response> {
       const url = new URL(req.url);
