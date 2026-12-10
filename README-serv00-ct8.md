@@ -128,7 +128,7 @@ curl -X POST -H "Authorization: Bearer <TOKEN>" -H "Accept: application/vnd.gith
 
 只记本分支自己的事，最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
-- 2026-12-10 12:34 `d27cb6d` — 通知渠道扩充（参考 baihu-panel，只收单 URL 简单渠道）：新增钉钉（含加签）、PushPlus、Server酱、PushMe、Gotify、ntfy，加上原有企业微信/飞书/Telegram/Bark/通用 JSON 共 11 种；邮件/短信/企业微信应用/微信公众号/WxPusher/VoceChat 等多字段渠道未收。令牌编码在渠道 URL 里，弹窗有格式提示。测试 227/227、类型检查通过、build:node 通过。只推分支，未发版未部署。
+- 2026-12-10 12:34 `d27cb6d` — 通知渠道扩充（参考 baihu-panel，只收单 URL 简单渠道）：新增钉钉（含加签）、PushPlus、Server酱、PushMe、Gotify、ntfy，加上原有企业微信/飞书/Telegram/Bark/通用 JSON 共 11 种；邮件/短信/企业微信应用/微信公众号/WxPusher/VoceChat 等多字段渠道未收。令牌编码在渠道 URL 里，弹窗有格式提示。测试 227/227、类型检查通过、build:node 通过。随后发 v1.0.8.10（复用已删版号）并站内升级部署。
 
 - 2026-12-10 12:07 `ae1c3e5` — 分支一并撤回 v1.0.8.9 内容：绿字改动与 WRITEBACK-TEMPLATE.md 移除，分支树与 v1.0.8.9 tag 一致（仅本条记录除外）。线上已回退 v1.0.8.9，v1.0.8.10 Release+tag 已删。
 
