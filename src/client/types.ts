@@ -11,7 +11,7 @@ export type Account = {
 export type Channel = {
   id: number;
   name: string;
-  type: "wecom" | "feishu" | "telegram" | "bark" | "generic";
+  type: "wecom" | "feishu" | "dingtalk" | "telegram" | "bark" | "pushplus" | "serverchan" | "pushme" | "gotify" | "ntfy" | "generic";
   url: string;
 };
 
@@ -30,8 +30,14 @@ export type ApiToken = {
 export const CHANNEL_TYPE_LABEL: Record<Channel["type"], string> = {
   wecom: "企业微信",
   feishu: "飞书",
+  dingtalk: "钉钉",
   telegram: "Telegram",
   bark: "Bark",
+  pushplus: "PushPlus",
+  serverchan: "Server酱",
+  pushme: "PushMe",
+  gotify: "Gotify",
+  ntfy: "ntfy",
   generic: "通用 JSON",
 };
 

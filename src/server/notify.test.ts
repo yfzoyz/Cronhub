@@ -2,6 +2,7 @@
 // 现共用 notify.ts 的 notifyTargets / sendNotifications。
 import { describe, expect, it } from "vitest";
 import {
+  buildNotifyRequest,
   notifyJobFailed,
   notifyTargets,
   sendNotifications,
@@ -57,5 +58,38 @@ describe("sendNotifications", () => {
     }) as unknown as typeof fetch;
     const payload = notifyJobFailed({ name: "J" });
     await sendNotifications([{ channels: [ch(1), ch(2)], payload }], [ch(1), ch(2)], fetchFn);
+  });
+});
+
+describe("buildNotifyRequest 新渠道", () => {
+  const payload = { event: "test" as const, title: "标题", body: "正文" };
+  it("钉钉加签：secret 剥离并换算 timestamp/sign", async () => {
+    const r = await buildNotifyRequest({ type: "dingtalk", url: "https://oapi.dingtalk.com/robot/send?access_token=abc&secret=SECxyz" }, payload);
+    const u = new URL(r.url);
+    expect(u.searchParams.get("access_token")).toBe("abc");
+    expect(u.searchParams.get("secret")).toBeNull();
+    expect(u.searchParams.get("timestamp")).toMatch(/^\d+$/);
+    expect(u.searchParams.get("sign")).toBeTruthy();
+    expect(JSON.parse(r.body).msgtype).toBe("markdown");
+  });
+  it("PushPlus token 从 URL 提取进请求体", async () => {
+    const r = await buildNotifyRequest({ type: "pushplus", url: "https://www.pushplus.plus/send?token=tok1&topic=g1" }, payload);
+    expect(r.url).toBe("https://www.pushplus.plus/send");
+    expect(JSON.parse(r.body)).toMatchObject({ token: "tok1", topic: "g1", title: "标题", content: "正文" });
+  });
+  it("Server酱 / PushMe 表单体", async () => {
+    const a = await buildNotifyRequest({ type: "serverchan", url: "https://sctapi.ftqq.com/SCT1.send" }, payload);
+    expect(new URLSearchParams(a.body).get("title")).toBe("标题");
+    const b = await buildNotifyRequest({ type: "pushme", url: "https://push.i-i.me/?push_key=k1" }, payload);
+    expect(b.url).toBe("https://push.i-i.me/");
+    expect(new URLSearchParams(b.body).get("push_key")).toBe("k1");
+  });
+  it("Gotify / ntfy", async () => {
+    const g = await buildNotifyRequest({ type: "gotify", url: "https://gotify.example.com/message?token=t1" }, payload);
+    expect(JSON.parse(g.body)).toMatchObject({ title: "标题", message: "正文" });
+    const n = await buildNotifyRequest({ type: "ntfy", url: "https://ntfy.sh/mytopic?token=tk_1" }, payload);
+    expect(n.url).toBe("https://ntfy.sh/mytopic");
+    expect(n.headers.Authorization).toBe("Bearer tk_1");
+    expect(n.body).toBe("正文");
   });
 });

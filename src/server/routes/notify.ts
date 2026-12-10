@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { getChannel, getChannels, isNotifyType, notifyTest, sendNotify, type ChannelRow } from "../notify";
+import { getChannel, getChannels, isNotifyType, notifyTest, sendNotify, type ChannelRow, type NotifyType } from "../notify";
 import { KEY_AUTO_PAUSE_THRESHOLD, getAutoPauseThreshold, setSetting } from "../settings";
 import { checkPublicUrl } from "../ssrf";
 import { parseIdParam, parseJsonObject } from "../body";
@@ -7,7 +7,7 @@ import type { Env } from "../types";
 
 const notifyRoutes = new Hono<{ Bindings: Env }>();
 
-function validateBody(body: Record<string, unknown>): { ok: true; name: string; type: "wecom" | "feishu" | "telegram" | "bark" | "generic"; url: string | null } | { ok: false; error: string } {
+function validateBody(body: Record<string, unknown>): { ok: true; name: string; type: NotifyType; url: string | null } | { ok: false; error: string } {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || name.length > 100) return { ok: false, error: "渠道名称必填（≤100 字）" };
   if (!isNotifyType(body.type)) return { ok: false, error: "通知渠道类型不合法" };

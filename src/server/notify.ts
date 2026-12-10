@@ -6,9 +6,14 @@ import { checkPublicUrl } from "./ssrf";
 import { drainBody } from "./http";
 import type { Env } from "./types";
 
-export type NotifyType = "wecom" | "feishu" | "telegram" | "bark" | "generic";
+export type NotifyType =
+  | "wecom" | "feishu" | "dingtalk" | "telegram" | "bark"
+  | "pushplus" | "serverchan" | "pushme" | "gotify" | "ntfy" | "generic";
 
-const TYPES: NotifyType[] = ["wecom", "feishu", "telegram", "bark", "generic"];
+const TYPES: NotifyType[] = [
+  "wecom", "feishu", "dingtalk", "telegram", "bark",
+  "pushplus", "serverchan", "pushme", "gotify", "ntfy", "generic",
+];
 
 export function isNotifyType(v: unknown): v is NotifyType {
   return typeof v === "string" && (TYPES as string[]).includes(v);
@@ -54,19 +59,68 @@ function escHtml(s: string): string {
 }
 
 /** 渠道适配：统一转成各平台 webhook 的请求体。第一行（标题）加粗、正文原样，
- * 正文为空时输出单行消息。emoji 状态嵌在方括号里，五种渠道观感一致。 */
-export function buildNotifyRequest(cfg: { type: NotifyType; url: string }, p: NotifyPayload): { url: string; headers: Record<string, string>; body: string } {
+ * 正文为空时输出单行消息。emoji 状态嵌在方括号里，各渠道观感一致。
+ * 渠道配置只有一个 URL 字段，令牌等参数都编码在 URL 里（见 NotifyDialog 提示）。
+ * 渠道清单参考 baihu-panel（engigu/baihu-panel），只收单 URL 能配的简单渠道；
+ * 邮件/短信/企业微信应用/微信公众号/WxPusher/VoceChat 等多字段的未收。 */
+export async function buildNotifyRequest(cfg: { type: NotifyType; url: string }, p: NotifyPayload): Promise<{ url: string; headers: Record<string, string>; body: string }> {
   const text = p.body ? `${p.title}\n${p.body}` : p.title;
+  const form = (fields: Record<string, string>) => ({
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(fields).toString(),
+  });
   switch (cfg.type) {
     case "wecom": // 企业微信群机器人：支持 markdown，首行加粗即可，正文保持简洁换行
       return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ msgtype: "markdown", markdown: { content: p.body ? `**${p.title}**\n${p.body}` : `**${p.title}**` } }) };
     case "feishu": // 飞书自定义机器人：text 消息不渲染 markdown，纯文本单行已足够清晰
       return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ msg_type: "text", content: { text } }) };
+    case "dingtalk": { // 钉钉群机器人；URL 可带 &secret=SEC…（加签），发送前剥掉并换算 timestamp/sign
+      const u = new URL(cfg.url);
+      const secret = u.searchParams.get("secret");
+      u.searchParams.delete("secret");
+      if (secret) {
+        const ts = Date.now();
+        const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+        const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${ts}\n${secret}`));
+        u.searchParams.set("timestamp", String(ts));
+        u.searchParams.set("sign", btoa(String.fromCharCode(...new Uint8Array(sig))));
+      }
+      return { url: u.toString(), headers: JSON_HEADERS, body: JSON.stringify({ msgtype: "markdown", markdown: { title: p.title, text: p.body ? `**${p.title}**\n\n${p.body}` : `**${p.title}**` } }) };
+    }
     case "telegram":
       // URL 自带 chat_id：https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<ID>
       return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ text: p.body ? `<b>${escHtml(p.title)}</b>\n${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML" }) };
     case "bark": // Bark（iOS 推送），url 形如 https://api.day.app/<deviceKey>
       return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ title: p.title, body: p.body, group: "Cronhub" }) };
+    case "pushplus": { // PushPlus：https://www.pushplus.plus/send?token=<TOKEN>（可带 topic/channel）
+      const u = new URL(cfg.url);
+      const token = u.searchParams.get("token") ?? "";
+      const topic = u.searchParams.get("topic");
+      const channel = u.searchParams.get("channel");
+      u.search = "";
+      return { url: u.toString(), headers: JSON_HEADERS, body: JSON.stringify({ token, title: p.title, content: p.body || p.title, ...(topic ? { topic } : {}), ...(channel ? { channel } : {}) }) };
+    }
+    case "serverchan": // Server酱：https://sctapi.ftqq.com/<SendKey>.send
+      return { url: cfg.url, ...form({ title: p.title, desp: p.body }) };
+    case "pushme": { // PushMe：https://push.i-i.me/?push_key=<KEY>
+      const u = new URL(cfg.url);
+      const pushKey = u.searchParams.get("push_key") ?? "";
+      u.search = "";
+      return { url: u.toString(), ...form({ push_key: pushKey, title: p.title, content: p.body }) };
+    }
+    case "gotify": // Gotify：https://<host>/message?token=<TOKEN>
+      return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ title: p.title, message: p.body || p.title, priority: 5 }) };
+    case "ntfy": { // ntfy：https://ntfy.sh/<topic>（可带 ?token=tk_…）
+      const u = new URL(cfg.url);
+      const token = u.searchParams.get("token");
+      u.search = "";
+      const title64 = btoa(String.fromCharCode(...new TextEncoder().encode(p.title)));
+      return {
+        url: u.toString(),
+        headers: { "Content-Type": "text/plain; charset=utf-8", Title: `=?utf-8?B?${title64}?=`, Priority: "4", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: p.body || p.title,
+      };
+    }
     case "generic": // 通用 JSON POST，原文透传全部字段
       return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify(p) };
   }
@@ -80,7 +134,7 @@ export async function sendNotify(
   // 共享子请求预算（见 budget.ts）：唤醒路径传入，耗尽时跳过发送返回 false
   budget?: SubrequestBudget,
 ): Promise<boolean> {
-  const req = buildNotifyRequest(cfg, payload);
+  const req = await buildNotifyRequest(cfg, payload);
   // 发送前复验 SSRF（防存量脏数据）；重定向不跟随，防 302 跳内网
   if (!checkPublicUrl(req.url, true).ok) return false;
   if (budget && !budget.tryAcquire()) return false;

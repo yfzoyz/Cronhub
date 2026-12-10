@@ -4570,7 +4570,19 @@ function isDangerousHeader(name) {
 }
 
 // src/server/notify.ts
-var TYPES = ["wecom", "feishu", "telegram", "bark", "generic"];
+var TYPES = [
+  "wecom",
+  "feishu",
+  "dingtalk",
+  "telegram",
+  "bark",
+  "pushplus",
+  "serverchan",
+  "pushme",
+  "gotify",
+  "ntfy",
+  "generic"
+];
 function isNotifyType(v) {
   return typeof v === "string" && TYPES.includes(v);
 }
@@ -4586,26 +4598,75 @@ var JSON_HEADERS = { "Content-Type": "application/json" };
 function escHtml(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
-function buildNotifyRequest(cfg2, p) {
+async function buildNotifyRequest(cfg2, p) {
   const text = p.body ? `${p.title}
 ${p.body}` : p.title;
+  const form = (fields) => ({
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(fields).toString()
+  });
   switch (cfg2.type) {
     case "wecom":
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify({ msgtype: "markdown", markdown: { content: p.body ? `**${p.title}**
 ${p.body}` : `**${p.title}**` } }) };
     case "feishu":
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify({ msg_type: "text", content: { text } }) };
+    case "dingtalk": {
+      const u = new URL(cfg2.url);
+      const secret = u.searchParams.get("secret");
+      u.searchParams.delete("secret");
+      if (secret) {
+        const ts = Date.now();
+        const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+        const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${ts}
+${secret}`));
+        u.searchParams.set("timestamp", String(ts));
+        u.searchParams.set("sign", btoa(String.fromCharCode(...new Uint8Array(sig))));
+      }
+      return { url: u.toString(), headers: JSON_HEADERS, body: JSON.stringify({ msgtype: "markdown", markdown: { title: p.title, text: p.body ? `**${p.title}**
+
+${p.body}` : `**${p.title}**` } }) };
+    }
     case "telegram":
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify({ text: p.body ? `<b>${escHtml(p.title)}</b>
 ${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML" }) };
     case "bark":
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify({ title: p.title, body: p.body, group: "Cronhub" }) };
+    case "pushplus": {
+      const u = new URL(cfg2.url);
+      const token = u.searchParams.get("token") ?? "";
+      const topic = u.searchParams.get("topic");
+      const channel = u.searchParams.get("channel");
+      u.search = "";
+      return { url: u.toString(), headers: JSON_HEADERS, body: JSON.stringify({ token, title: p.title, content: p.body || p.title, ...topic ? { topic } : {}, ...channel ? { channel } : {} }) };
+    }
+    case "serverchan":
+      return { url: cfg2.url, ...form({ title: p.title, desp: p.body }) };
+    case "pushme": {
+      const u = new URL(cfg2.url);
+      const pushKey = u.searchParams.get("push_key") ?? "";
+      u.search = "";
+      return { url: u.toString(), ...form({ push_key: pushKey, title: p.title, content: p.body }) };
+    }
+    case "gotify":
+      return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify({ title: p.title, message: p.body || p.title, priority: 5 }) };
+    case "ntfy": {
+      const u = new URL(cfg2.url);
+      const token = u.searchParams.get("token");
+      u.search = "";
+      const title64 = btoa(String.fromCharCode(...new TextEncoder().encode(p.title)));
+      return {
+        url: u.toString(),
+        headers: { "Content-Type": "text/plain; charset=utf-8", Title: `=?utf-8?B?${title64}?=`, Priority: "4", ...token ? { Authorization: `Bearer ${token}` } : {} },
+        body: p.body || p.title
+      };
+    }
     case "generic":
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify(p) };
   }
 }
 async function sendNotify(cfg2, payload, fetchFn = fetch, timeoutMs = 8e3, budget) {
-  const req = buildNotifyRequest(cfg2, payload);
+  const req = await buildNotifyRequest(cfg2, payload);
   if (!checkPublicUrl(req.url, true).ok) return false;
   if (budget && !budget.tryAcquire()) return false;
   try {

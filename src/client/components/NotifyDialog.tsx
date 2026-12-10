@@ -29,6 +29,30 @@ const CHANNEL_TYPES: { value: ChannelType; hint: string; placeholder: string }[]
     hint: "iOS 应用 Bark 的设备推送地址，在 App 内复制。",
   },
   {
+    value: "dingtalk", placeholder: "https://oapi.dingtalk.com/robot/send?access_token=…&secret=SEC…",
+    hint: "钉钉群机器人地址。安全设置选「加签」时把密钥以 &secret=SEC… 附在地址后（关键词/白名单模式不用附）。",
+  },
+  {
+    value: "pushplus", placeholder: "https://www.pushplus.plus/send?token=<你的Token>",
+    hint: "PushPlus 推送地址，token 在 pushplus.plus 个人中心获取；群组推送可再附 &topic=<群组编码>。",
+  },
+  {
+    value: "serverchan", placeholder: "https://sctapi.ftqq.com/<SendKey>.send",
+    hint: "Server酱 Turbo 推送地址，SendKey 在 sct.ftqq.com 获取。",
+  },
+  {
+    value: "pushme", placeholder: "https://push.i-i.me/?push_key=<你的Key>",
+    hint: "PushMe 推送地址，push_key 在 App 内获取。",
+  },
+  {
+    value: "gotify", placeholder: "https://<你的Gotify域名>/message?token=<TOKEN>",
+    hint: "Gotify 应用推送地址，token 在 Gotify 面板 Apps 里创建应用后获取。",
+  },
+  {
+    value: "ntfy", placeholder: "https://ntfy.sh/<你的topic>",
+    hint: "ntfy 主题地址，自建服务器换成自己的域名；需要鉴权时附 ?token=tk_…。",
+  },
+  {
     value: "generic", placeholder: "https://example.com/webhook",
     hint: "向该地址 POST JSON：{ event, title, body }，适合自建接收端或 n8n 等自动化平台。",
   },
