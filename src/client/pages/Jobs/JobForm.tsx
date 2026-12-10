@@ -136,8 +136,8 @@ export default function JobForm({
   const repoFiltered = (repos ?? []).filter(r =>
     !repoQuery || repoExact || r.full_name.toLowerCase().includes(repoQuery));
   const repoGroups = [
-    { label: "私库", items: repoFiltered.filter(r => r.private) },
-    { label: "公库", items: repoFiltered.filter(r => !r.private) },
+    { label: "私有仓库", items: repoFiltered.filter(r => r.private) },
+    { label: "公开仓库", items: repoFiltered.filter(r => !r.private) },
   ].filter(g => g.items.length > 0);
   const repoLoading = open && form.account_id > 0 && repos === null && !repoErr;
 
