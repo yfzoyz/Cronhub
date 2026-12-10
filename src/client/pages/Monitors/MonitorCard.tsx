@@ -1,11 +1,11 @@
 import { Badge, Card, Switch, iconActionDanger, iconActionInfo, iconActionSuccess } from "../../ui";
 import { Activity, Globe, GripVertical, LoaderCircle, Pencil, Play, Timer, Trash2 } from "../../ui/icons";
 import { cx } from "../../ui/styles";
-import type { Heartbeat, Monitor } from "../../types";
+import type { DragProps, Heartbeat, Monitor } from "../../types";
 import { relativeTime } from "../../utils/time";
 import { linkUrlLabel, safeHttpUrl } from "../../utils/url";
 import HeartbeatBar from "../../ui/HeartbeatBar";
-import { describeMonitorSchedule, statusBadge, type MonitorDragProps } from "./shared";
+import { describeMonitorSchedule, statusBadge } from "./shared";
 
 type Props = {
   monitor: Monitor;
@@ -17,7 +17,7 @@ type Props = {
   onEdit: () => void;
   onRemove: () => void;
   onDetail: () => void;
-  drag: MonitorDragProps;
+  drag: DragProps;
 };
 
 export default function MonitorCard({ monitor: m, beats, probing, onToggle, onProbe, onEdit, onRemove, onDetail, drag }: Props) {

@@ -5157,7 +5157,7 @@ function validateJobBody(body) {
 }
 jobRoutes.get("/", async (c) => {
   const rows = await c.env.DB.prepare(
-    "SELECT j.*, a.name AS account_name FROM jobs j LEFT JOIN accounts a ON j.account_id=a.id ORDER BY j.enabled DESC, j.id DESC"
+    "SELECT j.*, a.name AS account_name FROM jobs j LEFT JOIN accounts a ON j.account_id=a.id ORDER BY j.enabled DESC, j.sort_order ASC, j.id DESC"
   ).all();
   return c.json({ ok: true, data: rows.results ?? [] });
 });
@@ -5173,7 +5173,7 @@ jobRoutes.post("/", async (c) => {
   const now = Date.now();
   const next_run_at = computeNextRun(v.schedule, now, Math.random, v.data.timezone ?? void 0);
   const job = await c.env.DB.prepare(
-    "INSERT INTO jobs (name, account_id, repo, trigger_type, workflow_id, event_type, ref, inputs_json, schedule_json, notify, notify_channel_ids, timezone, enabled, next_run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *"
+    "INSERT INTO jobs (name, account_id, repo, trigger_type, workflow_id, event_type, ref, inputs_json, schedule_json, notify, notify_channel_ids, timezone, enabled, sort_order, next_run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MIN(sort_order), 0) - 1 FROM jobs),?,?,?) RETURNING *"
   ).bind(
     v.data.name,
     v.data.account_id,
@@ -5193,6 +5193,21 @@ jobRoutes.post("/", async (c) => {
     now
   ).first();
   return c.json({ ok: true, data: job }, 201);
+});
+jobRoutes.put("/reorder", async (c) => {
+  const body = await parseJsonObject(c);
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1e3 || !ids.every((x) => Number.isInteger(x) && x > 0) || new Set(ids).size !== ids.length) {
+    return c.json({ ok: false, error: "ids \u5FC5\u987B\u662F\u4E0D\u91CD\u590D\u7684\u6B63\u6574\u6570\u6570\u7EC4" }, 400);
+  }
+  const found = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM jobs WHERE id IN (${ids.map(() => "?").join(",")})`
+  ).bind(...ids).first();
+  if (!found || found.n !== ids.length) {
+    return c.json({ ok: false, error: "\u4EFB\u52A1\u4E0D\u5B58\u5728" }, 404);
+  }
+  await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare("UPDATE jobs SET sort_order=? WHERE id=?").bind(i, id)));
+  return c.json({ ok: true, data: { ids } });
 });
 jobRoutes.put("/:id", async (c) => {
   const id = parseIdParam(c);
@@ -6893,6 +6908,15 @@ var MIGRATIONS = [
     statements: [
       "ALTER TABLE monitors ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
       "UPDATE monitors SET sort_order = -id"
+    ]
+  },
+  {
+    // 定时任务手动拖动排序：与监控同口径，存量按原顺序（id 倒序）回填。
+    id: 10,
+    name: "job-sort-order",
+    statements: [
+      "ALTER TABLE jobs ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+      "UPDATE jobs SET sort_order = -id"
     ]
   }
 ];

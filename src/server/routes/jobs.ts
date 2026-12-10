@@ -98,7 +98,7 @@ function validateJobBody(body: Record<string, unknown>): { ok: true; data: JobIn
 
 jobRoutes.get("/", async (c) => {
   const rows = await c.env.DB.prepare(
-    "SELECT j.*, a.name AS account_name FROM jobs j LEFT JOIN accounts a ON j.account_id=a.id ORDER BY j.enabled DESC, j.id DESC",
+    "SELECT j.*, a.name AS account_name FROM jobs j LEFT JOIN accounts a ON j.account_id=a.id ORDER BY j.enabled DESC, j.sort_order ASC, j.id DESC",
   ).all();
   return c.json({ ok: true, data: rows.results ?? [] });
 });
@@ -116,12 +116,33 @@ jobRoutes.post("/", async (c) => {
   const now = Date.now();
   const next_run_at = computeNextRun(v.schedule, now, Math.random, v.data.timezone ?? undefined);
   const job = await c.env.DB.prepare(
-    "INSERT INTO jobs (name, account_id, repo, trigger_type, workflow_id, event_type, ref, inputs_json, schedule_json, notify, notify_channel_ids, timezone, enabled, next_run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
+    "INSERT INTO jobs (name, account_id, repo, trigger_type, workflow_id, event_type, ref, inputs_json, schedule_json, notify, notify_channel_ids, timezone, enabled, sort_order, next_run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MIN(sort_order), 0) - 1 FROM jobs),?,?,?) RETURNING *",
   )
     .bind(v.data.name, v.data.account_id, v.data.repo, v.data.trigger_type, v.data.workflow_id, v.data.event_type,
       v.data.ref, v.data.inputs_json, JSON.stringify(v.schedule), v.data.notify, v.data.notify_channel_ids, v.data.timezone, v.enabled, next_run_at, now, now)
     .first<JobRow>();
   return c.json({ ok: true, data: job }, 201);
+});
+
+// 手动拖动排序：ids 为拖动后的完整顺序，依次写入 sort_order 0..n-1。
+// 必须注册在 PUT /:id 之前，否则 "reorder" 会被当作 id。
+jobRoutes.put("/reorder", async (c) => {
+  const body = await parseJsonObject(c);
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000
+    || !ids.every((x) => Number.isInteger(x) && (x as number) > 0)
+    || new Set(ids).size !== ids.length) {
+    return c.json({ ok: false, error: "ids 必须是不重复的正整数数组" }, 400);
+  }
+  const found = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM jobs WHERE id IN (${ids.map(() => "?").join(",")})`,
+  ).bind(...ids).first<{ n: number }>();
+  if (!found || found.n !== ids.length) {
+    return c.json({ ok: false, error: "任务不存在" }, 404);
+  }
+  await c.env.DB.batch(ids.map((id, i) =>
+    c.env.DB.prepare("UPDATE jobs SET sort_order=? WHERE id=?").bind(i, id)));
+  return c.json({ ok: true, data: { ids } });
 });
 
 jobRoutes.put("/:id", async (c) => {

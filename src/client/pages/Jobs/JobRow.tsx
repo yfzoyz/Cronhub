@@ -1,7 +1,7 @@
 import { Badge, Switch, iconActionDanger, iconActionInfo, iconActionSuccess } from "../../ui";
-import { LoaderCircle, Pencil, Play, Trash2 } from "../../ui/icons";
+import { GripVertical, LoaderCircle, Pencil, Play, Trash2 } from "../../ui/icons";
 import { cx } from "../../ui/styles";
-import type { Job, Run } from "../../types";
+import type { DragProps, Job, Run } from "../../types";
 import { fmtShortTz, relativeTime } from "../../utils/time";
 import { describeLocal, displayTzOf, parseSchedule } from "./schedule";
 import { lastLine, LINE_CLS, LINE_ICON, targetOf } from "./shared";
@@ -15,10 +15,11 @@ type Props = {
   onTrigger: () => void;
   onEdit: () => void;
   onRemove: () => void;
+  drag: DragProps;
 };
 
 /** 列表视图：表格行，信息密度高于卡片网格 */
-export default function JobRow({ job, lastRun, triggering, onToggle, onTrigger, onEdit, onRemove }: Props) {
+export default function JobRow({ job, lastRun, triggering, onToggle, onTrigger, onEdit, onRemove, drag }: Props) {
   const scheduleJson = parseSchedule(job.schedule_json);
   const schedule = describeLocal(scheduleJson, job.timezone, job.next_run_at);
   const dTz = displayTzOf(scheduleJson, job.timezone); // 「下次运行」与调度列同时区
@@ -26,13 +27,27 @@ export default function JobRow({ job, lastRun, triggering, onToggle, onTrigger, 
   const LineIcon = line && LINE_ICON[line.tone];
 
   return (
-    <tr className={cx(
-      "border-b border-border/60 last:border-0",
-      "transition-colors duration-fast ease-smooth hover:bg-panel-hover",
-    )}>
-      <td className="py-2.5 pl-4 pr-3">
-        <div className="font-medium text-fg">{job.name}</div>
-        <div className="mt-0.5 text-xs text-fg-subtle">{job.account_name ?? "账号已删除"}</div>
+    <tr
+      onDragOver={drag.onDragOver}
+      onDrop={drag.onDrop}
+      className={cx(
+        "border-b border-border/60 last:border-0",
+        "transition-colors duration-fast ease-smooth hover:bg-panel-hover",
+        drag.dragging && "opacity-40",
+        drag.dragOver && "bg-panel-hover",
+      )}>
+      <td className="py-2.5 pl-2 pr-3">
+        <div className="flex items-start gap-1">
+          <span draggable title="拖动排序" aria-label={`拖动「${job.name}」排序`}
+            onDragStart={drag.onDragStart} onDragEnd={drag.onDragEnd}
+            className="mt-0.5 shrink-0 cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
+            <GripVertical className="size-4" aria-hidden />
+          </span>
+          <div className="min-w-0">
+            <div className="font-medium text-fg">{job.name}</div>
+            <div className="mt-0.5 text-xs text-fg-subtle">{job.account_name ?? "账号已删除"}</div>
+          </div>
+        </div>
       </td>
       <td className="p-3 text-xs">
         <div className="font-mono text-fg">{job.repo}</div>

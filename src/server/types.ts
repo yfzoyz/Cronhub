@@ -45,6 +45,8 @@ export type JobRow = {
   fail_streak: number;
   /** cron 计算时区（IANA 名称）；null = UTC */
   timezone: string | null;
+  /** 手动拖动排序（越小越靠前，启用/停用分组内生效） */
+  sort_order: number;
   created_at: number;
   updated_at: number;
 };

@@ -175,6 +175,15 @@ const MIGRATIONS: Migration[] = [
       "UPDATE monitors SET sort_order = -id",
     ],
   },
+  {
+    // 定时任务手动拖动排序：与监控同口径，存量按原顺序（id 倒序）回填。
+    id: 10,
+    name: "job-sort-order",
+    statements: [
+      "ALTER TABLE jobs ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+      "UPDATE jobs SET sort_order = -id",
+    ],
+  },
 ];
 
 let migrated = false;

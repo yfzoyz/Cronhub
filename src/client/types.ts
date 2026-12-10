@@ -1,3 +1,15 @@
+import type { DragEvent } from "react";
+
+/** 手动拖动排序：任务/监控卡片与列表行共用的拖拽 props（手柄发起，整行/整卡为落点） */
+export type DragProps = {
+  dragging: boolean;
+  dragOver: boolean;
+  onDragStart: (e: DragEvent) => void;
+  onDragOver: (e: DragEvent) => void;
+  onDrop: (e: DragEvent) => void;
+  onDragEnd: () => void;
+};
+
 export type Account = {
   id: number;
   name: string;
@@ -78,6 +90,8 @@ export type Job = {
   fail_streak: number;
   /** cron 计算时区（IANA 名称）；null/空 = UTC */
   timezone: string | null;
+  /** 手动拖动排序（越小越靠前，启用/停用分组内生效） */
+  sort_order: number;
 };
 
 export type Run = {

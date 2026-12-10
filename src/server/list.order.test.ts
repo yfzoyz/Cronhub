@@ -1,5 +1,5 @@
 // 列表顺序：启用在前、停用沉底，组内 id 倒序（任务 / 监控两个列表接口）。
-// 监控额外：组内按手动拖动顺序 sort_order（PUT /reorder 保存）。
+// 任务/监控组内按手动拖动顺序 sort_order（PUT /reorder 保存）。
 // 直接调用路由实例（jobRoutes / monitorRoutes）的 .request()，不走鉴权中间件；
 // D1 用 node:sqlite 内存库 + 轻量适配器（与 monitor.schedule.test.ts 同款）。
 // 测试库：node:sqlite 内存库 + test-db.ts 的轻量适配器；schema.sql 用 ?raw 内联。
@@ -57,6 +57,25 @@ describe("任务列表顺序", () => {
     db.prepare("INSERT INTO accounts (name, token_encrypted, token_fingerprint, created_at, updated_at) VALUES ('a', 'x', 'y', 0, 0)").run();
     const ids = [insertJob(db, 0), insertJob(db, 0), insertJob(db, 0)];
     await expect(getIds(jobRoutes as never, makeEnv(db))).resolves.toEqual(ids.reverse());
+  });
+
+  it("手动拖动顺序：reorder 后按 sort_order 排，停用仍沉底", async () => {
+    const db = freshDb();
+    db.prepare("INSERT INTO accounts (name, token_encrypted, token_fingerprint, created_at, updated_at) VALUES ('a', 'x', 'y', 0, 0)").run();
+    const a = insertJob(db, 1);
+    const b = insertJob(db, 1);
+    const c = insertJob(db, 1);
+    const off = insertJob(db, 0);
+    const env = makeEnv(db);
+    const res = await (jobRoutes as never as {
+      request: (input: string, init: RequestInit, env: Env) => Promise<Response>;
+    }).request("/reorder", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids: [off, a, c, b] }),
+    }, env);
+    expect(res.status).toBe(200);
+    await expect(getIds(jobRoutes as never, env)).resolves.toEqual([a, c, b, off]);
   });
 });
 

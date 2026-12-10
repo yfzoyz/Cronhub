@@ -29,6 +29,8 @@ export default function Jobs() {
   const [triggering, setTriggering] = useState<number | null>(null);
   const [view, setView] = useState<ViewMode>(() => loadView(VIEW_KEY));
   const [accountId, setAccountId] = useState(0); // 0 = 全部账号
+  const [dragId, setDragId] = useState<number | null>(null);
+  const [dragOverId, setDragOverId] = useState<number | null>(null);
   const alive = useAlive();
 
   async function load() {
@@ -51,7 +53,7 @@ export default function Jobs() {
   }, []);
 
   // 自动刷新任务列表与最近运行（60 秒）；表单抽屉打开时暂停，避免与表单快照竞态
-  useAutoRefresh(() => { load().catch(() => {}); }, 60_000, !form);
+  useAutoRefresh(() => { load().catch(() => {}); }, 60_000, !form && dragId === null);
 
   function open(data: JobFormData) {
     setForm(data);
@@ -145,10 +147,60 @@ export default function Jobs() {
   const dirty = !!form && !!snapshot && JSON.stringify(form) !== JSON.stringify(snapshot);
 
   // list 为 null（首屏加载中）时 filtered 是空数组，加载骨架屏由 list === null 分支负责
-  // 启用在前、停用沉底，组内 id 倒序；派生排序让启停开关一点就即时沉底/上浮
+  // 启用在前、停用沉底，组内按手动拖动顺序 sort_order；派生排序让启停开关一点就即时沉底/上浮
+  const byOrder = (a: Job, b: Job) =>
+    b.enabled - a.enabled || (a.sort_order ?? 0) - (b.sort_order ?? 0) || b.id - a.id;
   const filtered = (list ?? [])
     .filter(j => accountId === 0 || j.account_id === accountId)
-    .sort((a, b) => b.enabled - a.enabled || b.id - a.id);
+    .sort(byOrder);
+
+  /** 拖放落点：算出新顺序（筛选外任务位置不动），乐观更新后保存，失败回滚。 */
+  async function dropOn(targetId: number) {
+    const fromId = dragId;
+    setDragId(null);
+    setDragOverId(null);
+    if (!list || fromId === null || fromId === targetId) return;
+    const ids = filtered.map(j => j.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    ids.splice(from, 1);
+    ids.splice(to, 0, fromId);
+    const inFilter = new Set(filtered.map(j => j.id));
+    let k = 0;
+    const fullIds = [...list].sort(byOrder).map(j => (inFilter.has(j.id) ? ids[k++] : j.id));
+    const prev = list;
+    const rank = new Map(fullIds.map((id, i) => [id, i]));
+    setList(list.map(j => ({ ...j, sort_order: rank.get(j.id) ?? j.sort_order })));
+    try {
+      await put("/api/jobs/reorder", { ids: fullIds });
+    } catch (e) {
+      setList(prev);
+      toast(errText(e), "err");
+    }
+  }
+
+  const dragProps = (j: Job) => ({
+    dragging: dragId === j.id,
+    dragOver: dragOverId === j.id && dragId !== null && dragId !== j.id,
+    onDragStart: (e: React.DragEvent) => {
+      setDragId(j.id);
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", String(j.id));
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (dragId === null) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      if (dragOverId !== j.id) setDragOverId(j.id);
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      void dropOn(j.id);
+    },
+    onDragEnd: () => { setDragId(null); setDragOverId(null); },
+  });
+
   const rowProps = (j: Job) => ({
     job: j,
     lastRun: lastRuns[j.id],
@@ -157,6 +209,7 @@ export default function Jobs() {
     onTrigger: () => void triggerNow(j),
     onEdit: () => edit(j),
     onRemove: () => void remove(j),
+    drag: dragProps(j),
   });
 
   function switchView(v: ViewMode) {

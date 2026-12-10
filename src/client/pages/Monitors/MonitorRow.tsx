@@ -1,11 +1,11 @@
 import { Badge, Switch, iconActionDanger, iconActionInfo, iconActionSuccess } from "../../ui";
 import { Activity, GripVertical, LoaderCircle, Pencil, Play, Trash2 } from "../../ui/icons";
 import { cx } from "../../ui/styles";
-import type { Heartbeat, Monitor } from "../../types";
+import type { DragProps, Heartbeat, Monitor } from "../../types";
 import { relativeTime } from "../../utils/time";
 import { safeHttpUrl } from "../../utils/url";
 import HeartbeatBar from "../../ui/HeartbeatBar";
-import { describeMonitorSchedule, statusBadge, type MonitorDragProps } from "./shared";
+import { describeMonitorSchedule, statusBadge } from "./shared";
 
 type Props = {
   monitor: Monitor;
@@ -17,7 +17,7 @@ type Props = {
   onEdit: () => void;
   onRemove: () => void;
   onDetail: () => void;
-  drag: MonitorDragProps;
+  drag: DragProps;
 };
 
 /** 列表视图：表格行，信息密度高于卡片网格 */

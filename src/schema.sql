@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   fail_streak INTEGER NOT NULL DEFAULT 0,
   timezone TEXT,
   notify_channel_ids TEXT,
+  -- 手动拖动排序（越小越靠前；启用/停用分组内生效，新建取当前最小值-1 置顶）
+  sort_order INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

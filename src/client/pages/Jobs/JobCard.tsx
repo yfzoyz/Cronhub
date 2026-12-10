@@ -1,6 +1,7 @@
 import { Badge, Card, Switch, iconActionDanger, iconActionInfo, iconActionSuccess } from "../../ui";
-import { ArrowRight, GitBranch, LoaderCircle, Pencil, Play, Timer, Trash2 } from "../../ui/icons";
-import type { Job, Run } from "../../types";
+import { ArrowRight, GitBranch, GripVertical, LoaderCircle, Pencil, Play, Timer, Trash2 } from "../../ui/icons";
+import { cx } from "../../ui/styles";
+import type { DragProps, Job, Run } from "../../types";
 import { fmtShortTz, relativeTime } from "../../utils/time";
 import { describeLocal, displayTzOf, parseSchedule } from "./schedule";
 import { lastLine, LINE_CLS, LINE_ICON, targetOf } from "./shared";
@@ -14,10 +15,11 @@ type Props = {
   onTrigger: () => void;
   onEdit: () => void;
   onRemove: () => void;
+  drag: DragProps;
 };
 
 /** 卡片视图：窄卡片进自适应网格，比通栏行卡片放得下更多列 */
-export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger, onEdit, onRemove }: Props) {
+export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger, onEdit, onRemove, drag }: Props) {
   const scheduleJson = parseSchedule(job.schedule_json);
   const schedule = describeLocal(scheduleJson, job.timezone, job.next_run_at);
   const dTz = displayTzOf(scheduleJson, job.timezone); // 「下次运行」与调度列同时区
@@ -26,8 +28,15 @@ export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger,
 
   return (
     // 卡片内有按钮，整卡 hover 只提边框不做底色变化，避免噪音
-    <Card className="flex flex-col gap-2.5 p-4 transition-colors duration-fast ease-smooth hover:border-border-strong">
+    <div onDragOver={drag.onDragOver} onDrop={drag.onDrop}
+      className={cx(drag.dragging && "opacity-40", drag.dragOver && "rounded-xl ring-2 ring-border-strong")}>
+    <Card className="flex h-full flex-col gap-2.5 p-4 transition-colors duration-fast ease-smooth hover:border-border-strong">
       <div className="flex items-center gap-2">
+        <span draggable title="拖动排序" aria-label={`拖动「${job.name}」排序`}
+          onDragStart={drag.onDragStart} onDragEnd={drag.onDragEnd}
+          className="shrink-0 cursor-grab text-fg-subtle hover:text-fg active:cursor-grabbing">
+          <GripVertical className="size-4" aria-hidden />
+        </span>
         <span className="min-w-0 flex-1 truncate font-medium text-fg">{job.name}</span>
       </div>
 
@@ -89,5 +98,6 @@ export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger,
         </div>
       </div>
     </Card>
+    </div>
   );
 }
