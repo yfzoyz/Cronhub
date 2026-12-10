@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { CircleCheck, CircleX, X } from "../ui/icons";
 import { cx, focusRing } from "../ui/styles";
 
@@ -16,6 +16,20 @@ let seq = 0;
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
   const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  // 弹窗是原生 <dialog> showModal，位于浏览器顶层，普通 z-index 压不过它，
+  // 提示会被遮罩盖住。容器改用 Popover 同样进顶层；每来一条新提示就
+  // hide+show 一次，把它重新顶到当前弹窗之上。
+  useEffect(() => {
+    const el = boxRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+    if (!el?.showPopover) return;
+    el.setAttribute("popover", "manual");
+    try {
+      if (items.length) { el.hidePopover?.(); el.showPopover(); }
+      else el.hidePopover?.();
+    } catch { /* 老浏览器不支持时退回普通 fixed 定位 */ }
+  }, [items]);
 
   // 手动关闭时要把自动消失的定时器一并清掉，否则 3 秒后它还会再跑一次
   // dismiss，filter 返回新数组引用，白白触发一轮 provider 子树重渲染。
@@ -37,8 +51,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={push}>
       {children}
-      <div aria-live="polite" aria-atomic="false"
-        className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col gap-2">
+      <div ref={boxRef} aria-live="polite" aria-atomic="false"
+        className="pointer-events-none fixed inset-auto right-4 bottom-4 z-50 m-0 flex flex-col gap-2 overflow-visible border-0 bg-transparent p-0">
         {items.map(t => (
           <div key={t.id}
             className={cx(
