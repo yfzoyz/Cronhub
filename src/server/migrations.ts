@@ -1,6 +1,6 @@
-// D1 轻量迁移：schema.sql 只负责新建库（CREATE TABLE IF NOT EXISTS 全量建表），
+// 数据库轻量迁移：schema.sql 只负责新建库（CREATE TABLE IF NOT EXISTS 全量建表），
 // 已有库的结构变更走这里的有序迁移列表，fetch 与 scheduled 入口各自先调
-// ensureMigrated。isolate 内缓存检查结果，冷启动只多一条 SELECT。
+// ensureMigrated。进程内缓存检查结果，冷启动只多一条 SELECT。
 import type { Env } from "./types";
 
 type Migration = { id: number; name: string; statements: string[] };
@@ -220,7 +220,7 @@ async function runMigrations(env: Env): Promise<void> {
 }
 
 async function execMigration(env: Env, m: Migration): Promise<void> {
-  // 不用 batch 做整段事务：多 isolate 并发冷启动时，后到的一方会撞上
+  // 不用 batch 做整段事务：并发冷启动时，后到的一方会撞上
   // duplicate column，batch 会整体失败重试再失败。逐条执行并容忍
   // 「列已存在」类错误（新库经 schema.sql 建表后同样触发），迁移行用
   // INSERT OR IGNORE 防并发重复写入。

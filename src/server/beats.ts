@@ -13,7 +13,7 @@ export type BeatRow = {
  * 取每监控最新 per 条心跳（旧→新排序，无心跳的监控返回空数组）。
  * 逐监控走索引 LIMIT（idx_heartbeats_monitor），不做全表 ROW_NUMBER()：
  * 旧写法先对整张 heartbeats 表算窗口函数再过滤 rn，表越大每次读的行越多
- * （曾占 D1 当天读行数的 5.84M/7.94M）；这里每监控只读 per 行。
+ * 表越大读行越多；这里每监控只读 per 行。
  */
 export async function fetchLatestBeats(env: Env, monitorIds: number[], per: number): Promise<Map<number, BeatRow[]>> {
   const out = new Map<number, BeatRow[]>();

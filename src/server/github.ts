@@ -1,7 +1,6 @@
-import type { SubrequestBudget } from "./budget";
 import { drainBody } from "./http";
 
-export type TriggerConfig = {
+type TriggerConfig = {
   repo: string;
   triggerType: "workflow_dispatch" | "repository_dispatch";
   workflowId?: string | null;
@@ -10,9 +9,9 @@ export type TriggerConfig = {
   inputsJson?: string | null;
 };
 
-export type TriggerResult =
+type TriggerResult =
   | { ok: true; httpStatus: number }
-  | { ok: false; httpStatus: number; error: string; budgetExhausted?: boolean };
+  | { ok: false; httpStatus: number; error: string };
 
 function parsePayloadJson(json?: string | null): Record<string, unknown> {
   if (!json || !json.trim()) return {};
@@ -26,23 +25,23 @@ function parsePayloadJson(json?: string | null): Record<string, unknown> {
   return v as Record<string, unknown>;
 }
 
-/** repo 段编码：owner/repo 各段 encodeURIComponent，拒绝 `.`/`..` 段防路径穿越。 */
-export function encodeRepo(repo: string): string {
-  const parts = repo.split("/");
-  if (parts.length !== 2 || parts.some((p) => !p || p === "." || p === ".." || /[?#\\]/.test(p))) {
-    throw new Error("仓库格式应为 owner/repo");
+/** 路径分段编码：各段 encodeURIComponent，拒绝 `.`/`..` 段防路径穿越；
+ * exactParts 给定时段数必须恰好相等（repo 固定 owner/repo 两段）。 */
+function encodePathSegments(value: string, error: string, exactParts?: number): string {
+  const parts = value.split("/");
+  if ((exactParts !== undefined && parts.length !== exactParts)
+    || parts.some((p) => !p || p === "." || p === ".." || /[?#\\]/.test(p))) {
+    throw new Error(error);
   }
   return parts.map(encodeURIComponent).join("/");
 }
 
-/** workflow 段编码：可含子目录斜杠，逐段编码并拒绝 `.`/`..` 段。 */
-export function encodeWorkflowId(workflowId: string): string {
-  const parts = workflowId.split("/");
-  if (parts.some((p) => !p || p === "." || p === ".." || /[?#\\]/.test(p))) {
-    throw new Error("workflow 文件名非法");
-  }
-  return parts.map(encodeURIComponent).join("/");
-}
+export const encodeRepo = (repo: string): string =>
+  encodePathSegments(repo, "仓库格式应为 owner/repo", 2);
+
+/** workflow 可含子目录斜杠，段数不限 */
+export const encodeWorkflowId = (workflowId: string): string =>
+  encodePathSegments(workflowId, "workflow 文件名非法");
 
 /** GitHub API 请求头（routes/github.ts 共用；GET 调用传 contentType=false） */
 export const githubHeaders = (token: string, contentType = true): Record<string, string> => ({
@@ -52,16 +51,21 @@ export const githubHeaders = (token: string, contentType = true): Record<string,
   "User-Agent": "cronjob-scheduler",
 });
 
+/** GitHub 错误响应 → 文案：优先 JSON message，解析失败保留原文，截断 500 字。 */
+async function githubError(res: Response): Promise<string> {
+  let msg = await res.text();
+  try {
+    msg = (JSON.parse(msg) as { message?: string }).message ?? msg;
+  } catch { /* 保留原文 */ }
+  return `GitHub API ${res.status}: ${msg}`.slice(0, 500);
+}
+
 export async function triggerGithub(
   token: string,
   cfg: TriggerConfig,
   fetchFn: typeof fetch = fetch,
   timeoutMs = 15_000,
   retryDelayMs = 1_000,
-  // 共享子请求预算（见 budget.ts）：每次 fetch 计 1（含重试）；
-  // reserved=true 表示调用方已预占首个 fetch 的名额（调度认领前预占，
-  // 保证「已推进 next_run_at 却没预算派发」不会发生）
-  opts?: { budget?: SubrequestBudget; reserved?: boolean },
 ): Promise<TriggerResult> {
   let url: string;
   let body: Record<string, unknown>;
@@ -78,14 +82,7 @@ export async function triggerGithub(
     return { ok: false, httpStatus: 0, error: (e as Error).message };
   }
 
-  let reserved = opts?.reserved ?? false;
   const once = async (): Promise<TriggerResult> => {
-    if (opts?.budget) {
-      if (reserved) reserved = false; // 消耗调用方预占的名额
-      else if (!opts.budget.tryAcquire()) {
-        return { ok: false, httpStatus: 0, error: "子请求预算耗尽，本轮跳过", budgetExhausted: true };
-      }
-    }
     try {
       const res = await fetchFn(url, {
         method: "POST",
@@ -97,11 +94,7 @@ export async function triggerGithub(
         await drainBody(res);
         return { ok: true, httpStatus: 204 };
       }
-      let msg = await res.text();
-      try {
-        msg = (JSON.parse(msg) as { message?: string }).message ?? msg;
-      } catch { /* 保留原文 */ }
-      return { ok: false, httpStatus: res.status, error: `GitHub API ${res.status}: ${msg}`.slice(0, 500) };
+      return { ok: false, httpStatus: res.status, error: await githubError(res) };
     } catch (e) {
       return { ok: false, httpStatus: 0, error: `请求失败: ${(e as Error).message}`.slice(0, 500) };
     }
@@ -112,11 +105,9 @@ export async function triggerGithub(
   // GitHub 但响应丢失」时重试会重复触发一次——对定时任务通常无害（最坏多跑
   // 一轮），换来的是一次抖动不至于丢掉整个调度周期。4xx 是明确失败不重试；
   // 403 的限速窗口远大于重试间隔，重试同样没有意义，一并排除。
-  // 重试同样计预算：名额不足时保留首次结果，不把「没重试」误报成预算失败。
-  if (!result.ok && !result.budgetExhausted && (result.httpStatus === 0 || result.httpStatus === 429 || result.httpStatus >= 500)) {
+  if (!result.ok && (result.httpStatus === 0 || result.httpStatus === 429 || result.httpStatus >= 500)) {
     await new Promise((r) => setTimeout(r, retryDelayMs));
-    const retry = await once();
-    if (retry.ok || !retry.budgetExhausted) result = retry;
+    result = await once();
   }
   return result;
 }
@@ -152,7 +143,29 @@ export type WorkflowRunSummary = {
   html_url: string;
 };
 
-export type ListRunsResult = { ok: true; runs: WorkflowRunSummary[] } | { ok: false; error: string };
+type RawWorkflowRun = {
+  id: number;
+  created_at: string;
+  updated_at: string;
+  head_branch: string | null;
+  status: string;
+  conclusion: string | null;
+  html_url: string;
+};
+
+function mapWorkflowRun(r: RawWorkflowRun): WorkflowRunSummary {
+  return {
+    run_id: r.id,
+    created_at: Date.parse(r.created_at),
+    updated_at: Date.parse(r.updated_at),
+    head_branch: r.head_branch,
+    status: r.status as WorkflowRunSummary["status"],
+    conclusion: r.conclusion,
+    html_url: r.html_url,
+  };
+}
+
+type ListRunsResult = { ok: true; runs: WorkflowRunSummary[] } | { ok: false; error: string };
 
 /** 拉取仓库最近的 workflow runs，用于把 204 的 dispatch 与真实 run 关联起来。
  *  event 可按触发方式过滤（workflow_dispatch / repository_dispatch），减少无关
@@ -162,7 +175,6 @@ export async function listWorkflowRuns(
   cfg: { repo: string; workflowId?: string | null; event?: string | null },
   fetchFn: typeof fetch = fetch,
   timeoutMs = 15_000,
-  opts?: { budget?: SubrequestBudget },
 ): Promise<ListRunsResult> {
   const params = new URLSearchParams({ per_page: "20" });
   if (cfg.event) params.set("event", cfg.event);
@@ -174,39 +186,16 @@ export async function listWorkflowRuns(
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
-  if (opts?.budget && !opts.budget.tryAcquire()) return { ok: false, error: "子请求预算耗尽" };
   try {
     const res = await fetchFn(`${base}?${params}`, {
       headers: githubHeaders(token),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
-      let msg = await res.text();
-      try {
-        msg = (JSON.parse(msg) as { message?: string }).message ?? msg;
-      } catch { /* 保留原文 */ }
-      return { ok: false, error: `GitHub API ${res.status}: ${msg}`.slice(0, 500) };
+      return { ok: false, error: await githubError(res) };
     }
-    const data = (await res.json()) as {
-      workflow_runs?: Array<{
-        id: number;
-        created_at: string;
-        updated_at: string;
-        head_branch: string | null;
-        status: string;
-        conclusion: string | null;
-        html_url: string;
-      }>;
-    };
-    const runs = (data.workflow_runs ?? []).map((r) => ({
-      run_id: r.id,
-      created_at: Date.parse(r.created_at),
-      updated_at: Date.parse(r.updated_at),
-      head_branch: r.head_branch,
-      status: r.status as WorkflowRunSummary["status"],
-      conclusion: r.conclusion,
-      html_url: r.html_url,
-    }));
+    const data = (await res.json()) as { workflow_runs?: RawWorkflowRun[] };
+    const runs = (data.workflow_runs ?? []).map(mapWorkflowRun);
     return { ok: true, runs: runs.filter((r) => Number.isFinite(r.created_at)) };
   } catch (e) {
     return { ok: false, error: `请求失败: ${(e as Error).message}` };
@@ -220,42 +209,17 @@ export async function getWorkflowRun(
   runId: number,
   fetchFn: typeof fetch = fetch,
   timeoutMs = 15_000,
-  opts?: { budget?: SubrequestBudget },
 ): Promise<{ ok: true; run: WorkflowRunSummary } | { ok: false; error: string }> {
-  if (opts?.budget && !opts.budget.tryAcquire()) return { ok: false, error: "子请求预算耗尽" };
   try {
     const res = await fetchFn(`https://api.github.com/repos/${encodeRepo(repo)}/actions/runs/${encodeURIComponent(String(runId))}`, {
       headers: githubHeaders(token),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
-      let msg = await res.text();
-      try {
-        msg = (JSON.parse(msg) as { message?: string }).message ?? msg;
-      } catch { /* 保留原文 */ }
-      return { ok: false, error: `GitHub API ${res.status}: ${msg}`.slice(0, 500) };
+      return { ok: false, error: await githubError(res) };
     }
-    const r = (await res.json()) as {
-      id: number;
-      created_at: string;
-      updated_at: string;
-      head_branch: string | null;
-      status: string;
-      conclusion: string | null;
-      html_url: string;
-    };
-    return {
-      ok: true,
-      run: {
-        run_id: r.id,
-        created_at: Date.parse(r.created_at),
-        updated_at: Date.parse(r.updated_at),
-        head_branch: r.head_branch,
-        status: r.status as WorkflowRunSummary["status"],
-        conclusion: r.conclusion,
-        html_url: r.html_url,
-      },
-    };
+    const r = (await res.json()) as RawWorkflowRun;
+    return { ok: true, run: mapWorkflowRun(r) };
   } catch (e) {
     return { ok: false, error: `请求失败: ${(e as Error).message}` };
   }

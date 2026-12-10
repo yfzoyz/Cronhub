@@ -1,5 +1,5 @@
 // AES-GCM 加密（存 PAT）+ HMAC-SHA256 无状态会话令牌 + 恒定时间密码比较。
-// 全部使用 WebCrypto（Node 20+ 全局可用，Workers 原生支持）。
+// 全部使用 WebCrypto（Node 20+ 全局可用）。
 
 const te = new TextEncoder();
 
@@ -52,7 +52,7 @@ async function hmacKey(secret: string, domain: string): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", digest, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 
-export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
+const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 
 // 令牌格式 epoch.exp.sig。epoch 来自 settings.session_epoch，改密时 +1——
 // epoch 与 exp 一起纳入 HMAC 签名原文，校验时 epoch 不匹配即拒绝，
@@ -105,10 +105,10 @@ export async function verifyPassword(input: string, actual: string): Promise<boo
   return diff === 0;
 }
 
-// ---- 管理员密码哈希（存 D1 settings 表）----
+// ---- 管理员密码哈希（存 settings 表）----
 
-// 迭代次数刻意保守：Workers 免费版单请求 CPU 预算只有 10ms，PBKDF2 是纯 CPU
-// 运算。1 万次 ≈ 3-5ms，比明文/单次 SHA-256 强一个量级，又不至于在登录时超限。
+// 迭代次数刻意保守：PBKDF2 是纯 CPU 运算，共享主机 CPU 弱。
+// 1 万次 ≈ 3-5ms，比明文/单次 SHA-256 强一个量级，登录不卡顿。
 const PBKDF2_ITERATIONS = 10_000;
 
 function b64urlEncode(buf: ArrayBuffer | Uint8Array): string {

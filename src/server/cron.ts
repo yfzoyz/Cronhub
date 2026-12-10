@@ -2,7 +2,7 @@
 // 支持 *、a、a-b、a-b/n、*/n、逗号列表；星期 0-7（0 与 7 均为周日）。
 // 标准语义：日(dom)与周(dow)同时受限时取“或”；时间按 UTC 计算。
 
-export type CronFields = {
+type CronFields = {
   minutes: Set<number>;
   hours: Set<number>;
   doms: Set<number> | null; // null = 字段为 *

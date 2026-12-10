@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { SubrequestBudget } from "./budget";
 import { linkUrlLabel, triggerLinkUrl } from "./monitor";
 
 function res(status: number, headers: Record<string, string> = {}): Response {
@@ -56,14 +55,6 @@ describe("triggerLinkUrl", () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
-  it("预算耗尽跳过且不发请求", async () => {
-    const budget = new SubrequestBudget(0);
-    const fetchFn = vi.fn(async () => res(200));
-    const r = await triggerLinkUrl("https://example.com/restart", fetchFn as never, budget);
-    expect(r.ok).toBe(false);
-    expect(r.error).toContain("预算耗尽");
-    expect(fetchFn).not.toHaveBeenCalled();
-  });
 
   it("网络错误不泄漏 URL 参数", async () => {
     const fetchFn = vi.fn(async () => { throw new Error("fetch failed https://example.com/restart?pwd=secret"); });

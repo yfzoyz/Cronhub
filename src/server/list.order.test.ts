@@ -1,7 +1,7 @@
 // 列表顺序：启用在前、停用沉底，组内 id 倒序（任务 / 监控两个列表接口）。
 // 任务/监控组内按手动拖动顺序 sort_order（PUT /reorder 保存）。
 // 直接调用路由实例（jobRoutes / monitorRoutes）的 .request()，不走鉴权中间件；
-// D1 用 node:sqlite 内存库 + 轻量适配器（与 monitor.schedule.test.ts 同款）。
+// 数据库用 node:sqlite 内存库 + 轻量适配器（与 monitor.schedule.test.ts 同款）。
 // 测试库：node:sqlite 内存库 + test-db.ts 的轻量适配器；schema.sql 用 ?raw 内联。
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";

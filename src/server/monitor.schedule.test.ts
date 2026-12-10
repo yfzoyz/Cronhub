@@ -1,5 +1,5 @@
 // 监控日历式调度：migration 回填 + runDueMonitors 按 schedule_json 推进 next_run_at。
-// D1 用 node:sqlite 内存库 + 轻量适配器（D1 prepare/bind/first/all/run 子集）。
+// 数据库用 node:sqlite 内存库 + 轻量适配器（prepare/bind/first/all/run 子集）。
 // 测试库：node:sqlite 内存库 + test-db.ts 的轻量适配器；schema.sql 用 ?raw 内联。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";

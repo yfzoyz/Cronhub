@@ -3,7 +3,12 @@
 // 只扫一次有界窗口（created_at>=?），不随表长大；详见 monitor.hotqueries.test.ts。
 import type { Env } from "./types";
 
-export const DAY = 24 * 3600 * 1000;
+const DAY = 24 * 3600 * 1000;
+
+/** 在线率百分比：无数据（总数 0/缺失）为 null，避免 0% 误读为全部离线。 */
+export function uptimePct(total: unknown, up: unknown): number | null {
+  return Number(total) > 0 ? Math.round((Number(up) / Number(total)) * 100) : null;
+}
 
 export type MonitorStatsRow = {
   monitor_id: number;
