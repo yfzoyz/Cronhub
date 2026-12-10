@@ -47,7 +47,7 @@ export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger,
           <span className="inline-flex items-center gap-1.5 tabular-nums">
             <ArrowRight className="size-3.5 shrink-0" aria-hidden />
             下次 {fmtShortTz(job.next_run_at, dTz)}
-            <span className="text-fg-subtle">{relativeTime(job.next_run_at)}</span>
+            <span className="text-success">{relativeTime(job.next_run_at)}</span>
           </span>
         )}
       </div>

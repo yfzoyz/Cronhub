@@ -43,7 +43,7 @@ export default function JobRow({ job, lastRun, triggering, onToggle, onTrigger, 
         {job.enabled === 1 ? (
           <div className="mt-0.5 tabular-nums text-fg-muted">
             下次 {fmtShortTz(job.next_run_at, dTz)}{" "}
-            <span className="text-fg-subtle">{relativeTime(job.next_run_at)}</span>
+            <span className="text-success">{relativeTime(job.next_run_at)}</span>
           </div>
         ) : (
           <div className="mt-0.5 text-fg-subtle">—</div>
