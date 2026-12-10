@@ -36,7 +36,7 @@ export default function App() {
         <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route path="/login" element={<Login />} />
-            {/* 首次访问设置：仅 Node 版有 /api/setup，CF 版打开会跳回登录 */}
+            {/* 首次访问设置 */}
             <Route path="/setup" element={<Setup />} />
             {/* 公开状态页：免登录，独立渲染（不套 Layout/RequireAuth） */}
             <Route path="/status/:slug" element={<StatusPage />} />

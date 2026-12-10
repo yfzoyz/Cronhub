@@ -1,7 +1,8 @@
 # 手动发版：只允许手动触发，创建一个 GitHub Release（供站内热升级检查）。
 # 不响应 push / pull_request / schedule。
-# 注意：Actions 网页只列出默认分支（main）上的工作流；本文件在 serv00-ct8
-# 分支上，网页上看不到它。触发用 API（见 README-serv00-ct8.md「手动发版」一节）。
+# 本文件在 main 与 serv00-ct8 分支各有一份：Actions 网页列出 main 那份、
+# 可直接点 Run workflow；无论从哪个分支触发，发行版都建在 serv00-ct8 头上。
+# 说明见 README.md「手动发版」一节。
 name: Release（手动）
 
 on:

@@ -7,13 +7,13 @@ const KEY = "theme";
 const MQ = "(prefers-color-scheme: dark)";
 
 /** 纯函数：把用户偏好和系统状态解析为「是否深色」。唯一可单测的部分。 */
-export function resolveDark(pref: ThemePref, systemDark: boolean): boolean {
+function resolveDark(pref: ThemePref, systemDark: boolean): boolean {
   if (pref === "dark") return true;
   if (pref === "light") return false;
   return systemDark;
 }
 
-export function readThemePref(): ThemePref {
+function readThemePref(): ThemePref {
   try {
     const v = localStorage.getItem(KEY);
     if (v === "light" || v === "dark" || v === "system") return v;
@@ -23,7 +23,7 @@ export function readThemePref(): ThemePref {
   return "system";
 }
 
-export function applyTheme(pref: ThemePref): void {
+function applyTheme(pref: ThemePref): void {
   document.documentElement.classList.toggle("dark", resolveDark(pref, matchMedia(MQ).matches));
 }
 

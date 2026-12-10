@@ -76,47 +76,7 @@ export default function Layout() {
   const [tokensOpen, setTokensOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
-  // 热升级入口只在 Node 版显示：CF 版没有 /api/version（404）。
-  // 这里只调本地接口探测，不连 GitHub——只有用户点开「检查更新」
-  // 弹窗时才真正去查 GitHub 发行版；不用 api.ts 的 get，404/401 时它会抛错或跳登录页。
-  const [upgradeSupported, setUpgradeSupported] = useState(false);
-  // 备份与恢复入口同样只在 Node 版显示：CF 版没有 /api/backup/status。
-  const [backupSupported, setBackupSupported] = useState(false);
   const drawerRef = useRef<HTMLDialogElement>(null);
-
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const res = await fetch("/api/version", { signal: AbortSignal.timeout(5_000) });
-        if (!res.ok) return;
-        const j = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-        if (alive && j?.ok) setUpgradeSupported(true);
-      } catch {
-        /* 无此接口或网络异常：不显示入口 */
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const res = await fetch("/api/backup/status", { signal: AbortSignal.timeout(5_000) });
-        if (!res.ok) return;
-        const j = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-        if (alive && j?.ok) setBackupSupported(true);
-      } catch {
-        /* 无此接口或网络异常：不显示入口 */
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   // 路由切换就重新拉计数。alive 标记有两个作用：快速连切路由时先发后到的旧响应
   // 不会覆盖新响应（否则删掉一个任务再切页，徽章会退回删除前的值），
@@ -187,12 +147,8 @@ export default function Layout() {
           { label: "通知设置", icon: <BellRing className="size-3.5" />, onSelect: () => setNotifyOpen(true) },
           { label: "API 令牌", icon: <Webhook className="size-3.5" />, onSelect: () => setTokensOpen(true) },
           { label: "修改密码", icon: <KeyRound className="size-3.5" />, onSelect: () => setPwOpen(true) },
-          ...(upgradeSupported
-            ? [{ label: "检查更新", icon: <RefreshCw className="size-3.5" />, onSelect: () => setUpgradeOpen(true) }]
-            : []),
-          ...(backupSupported
-            ? [{ label: "备份与恢复", icon: <Database className="size-3.5" />, onSelect: () => setBackupOpen(true) }]
-            : []),
+          { label: "检查更新", icon: <RefreshCw className="size-3.5" />, onSelect: () => setUpgradeOpen(true) },
+          { label: "备份与恢复", icon: <Database className="size-3.5" />, onSelect: () => setBackupOpen(true) },
           { label: "退出登录", icon: <LogOut className="size-3.5" />, onSelect: () => void logout(), tone: "danger", separator: true },
         ]}
       />
