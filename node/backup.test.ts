@@ -84,10 +84,10 @@ const failExec: ExecFn = async () => ({ ok: false, output: "boom" });
 describe("parseBackupRepo", () => {
   it("只接受 github.com 的 ssh/https 两种写法，归一化成 HTTPS", () => {
     expect(parseBackupRepo("git@github.com:octocat/backup-repo.git")).toEqual({
-      httpsUrl: "https://github.com/octocat/backup-repo.git",
+      httpsUrl: "https://github.com/octocat/backup-repo.git", shorthand: "octocat/backup-repo",
     });
     expect(parseBackupRepo("https://github.com/octocat/backup-repo.git")).toEqual({
-      httpsUrl: "https://github.com/octocat/backup-repo.git",
+      httpsUrl: "https://github.com/octocat/backup-repo.git", shorthand: "octocat/backup-repo",
     });
     expect(parseBackupRepo("https://github.com/octocat/backup-repo")).toBe(null);
     expect(parseBackupRepo("git@gitlab.com:octocat/x.git")).toBe(null);
@@ -98,14 +98,14 @@ describe("parseBackupRepo", () => {
 
   it("简写 账号/仓库：归一化成 HTTPS 地址", () => {
     expect(parseBackupRepo("octocat/hello-world")).toEqual({
-      httpsUrl: "https://github.com/octocat/hello-world.git",
+      httpsUrl: "https://github.com/octocat/hello-world.git", shorthand: "octocat/hello-world",
     });
     // 前后空格容忍、末尾多余的 .git 去掉
     expect(parseBackupRepo("  octocat/my-repo  ")).toEqual({
-      httpsUrl: "https://github.com/octocat/my-repo.git",
+      httpsUrl: "https://github.com/octocat/my-repo.git", shorthand: "octocat/my-repo",
     });
     expect(parseBackupRepo("octocat/my-repo.git")).toEqual({
-      httpsUrl: "https://github.com/octocat/my-repo.git",
+      httpsUrl: "https://github.com/octocat/my-repo.git", shorthand: "octocat/my-repo",
     });
   });
 

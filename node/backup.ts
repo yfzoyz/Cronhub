@@ -163,7 +163,7 @@ export function nextBackupAt(now: number, time: string, tz: string): number {
 
 // ---- 备份仓库地址与账号 Token 认证 ----
 
-type ParsedRepo = { httpsUrl: string };
+type ParsedRepo = { httpsUrl: string; shorthand: string };
 
 const SSH_RE = /^git@github\.com:([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
 const HTTPS_RE = /^https:\/\/github\.com\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\.git$/;
@@ -178,7 +178,7 @@ export function parseBackupRepo(repo: string): ParsedRepo | null {
   const m = SSH_RE.exec(trimmed) ?? HTTPS_RE.exec(trimmed);
   if (m) {
     const [, owner, name] = m as unknown as [string, string, string];
-    return { httpsUrl: `https://github.com/${owner}/${name}.git` };
+    return { httpsUrl: `https://github.com/${owner}/${name}.git`, shorthand: `${owner}/${name}` };
   }
   const sh = SHORT_RE.exec(trimmed);
   if (!sh) return null;
@@ -186,7 +186,7 @@ export function parseBackupRepo(repo: string): ParsedRepo | null {
   if (owner.includes("..") || rawName.includes("..")) return null;
   const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
   if (!name) return null;
-  return { httpsUrl: `https://github.com/${owner}/${name}.git` };
+  return { httpsUrl: `https://github.com/${owner}/${name}.git`, shorthand: `${owner}/${name}` };
 }
 
 /** 从一段脚本/文本里提取第一个 GitHub 仓库地址（SSH 或 HTTPS 完整写法），
@@ -202,14 +202,15 @@ function extractRepoFromScript(content: string): ParsedRepo | null {
 
 /** 当前备份仓库与分支：settings 优先，缺失时回退 config.json（恢复换库后
  * settings 可能没有，config 里的地址能跟着走）；分支空 = 仓库默认分支。
- * 仓库地址归一化成 HTTPS（存量 SSH 写法也一样）。 */
+ * 仓库地址回简写 账号/仓库（界面显示与表单回填用；git 远程在同步时
+ * 再归一化成 HTTPS）。 */
 async function resolveBackupRepoBranch(
   store: SettingsStore,
   configPath: string,
 ): Promise<{ repo: string | null; branch: string; accountId: number }> {
   const cfg = readLiveConfig(configPath);
   const rawRepo = (await store.get(KEY_BACKUP_REPO)) ?? cfg.BACKUP_REPO ?? null;
-  const repo = rawRepo ? (parseBackupRepo(rawRepo)?.httpsUrl ?? rawRepo) : null;
+  const repo = rawRepo ? (parseBackupRepo(rawRepo)?.shorthand ?? rawRepo) : null;
   const branch = (await store.get(KEY_BACKUP_BRANCH)) ?? cfg.BACKUP_BRANCH ?? "";
   const rawAccount = (await store.get(KEY_BACKUP_ACCOUNT_ID)) ?? cfg.BACKUP_ACCOUNT_ID ?? "";
   const accountId = Number.parseInt(rawAccount, 10);

@@ -7710,7 +7710,7 @@ function parseBackupRepo(repo) {
   const m = SSH_RE.exec(trimmed) ?? HTTPS_RE.exec(trimmed);
   if (m) {
     const [, owner2, name2] = m;
-    return { httpsUrl: `https://github.com/${owner2}/${name2}.git` };
+    return { httpsUrl: `https://github.com/${owner2}/${name2}.git`, shorthand: `${owner2}/${name2}` };
   }
   const sh = SHORT_RE.exec(trimmed);
   if (!sh) return null;
@@ -7718,7 +7718,7 @@ function parseBackupRepo(repo) {
   if (owner.includes("..") || rawName.includes("..")) return null;
   const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
   if (!name) return null;
-  return { httpsUrl: `https://github.com/${owner}/${name}.git` };
+  return { httpsUrl: `https://github.com/${owner}/${name}.git`, shorthand: `${owner}/${name}` };
 }
 function extractRepoFromScript(content) {
   const m = /(git@github\.com:[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git|https:\/\/github\.com\/[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.git)/.exec(
@@ -7730,7 +7730,7 @@ function extractRepoFromScript(content) {
 async function resolveBackupRepoBranch(store2, configPath2) {
   const cfg2 = readLiveConfig(configPath2);
   const rawRepo = await store2.get(KEY_BACKUP_REPO) ?? cfg2.BACKUP_REPO ?? null;
-  const repo = rawRepo ? parseBackupRepo(rawRepo)?.httpsUrl ?? rawRepo : null;
+  const repo = rawRepo ? parseBackupRepo(rawRepo)?.shorthand ?? rawRepo : null;
   const branch = await store2.get(KEY_BACKUP_BRANCH) ?? cfg2.BACKUP_BRANCH ?? "";
   const rawAccount = await store2.get(KEY_BACKUP_ACCOUNT_ID) ?? cfg2.BACKUP_ACCOUNT_ID ?? "";
   const accountId = Number.parseInt(rawAccount, 10);
