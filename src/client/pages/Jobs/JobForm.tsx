@@ -270,8 +270,9 @@ export default function JobForm({
                       )}
                       {repoGroups.map(group => (
                         <div key={group.label}>
-                          <p className="px-2.5 pt-2 pb-1 text-xs font-semibold tracking-wide text-fg-subtle">
-                            {group.label}（{group.items.length}）
+                          <p className="sticky top-0 z-10 -mx-1 border-b border-border bg-panel-hover px-3.5 py-1.5 text-sm font-bold text-fg">
+                            {group.label}
+                            <span className="ml-1.5 text-xs font-semibold text-fg-muted">（{group.items.length}）</span>
                           </p>
                           {group.items.map(r => (
                             <div key={r.full_name} role="option"
