@@ -40,24 +40,36 @@ workflow 里在执行步骤之后加一个回写步骤（全自动，不写死�
           CRONJOB_REPORT: ${{ secrets.CRONJOB_REPORT }}
         run: |
           if [ ! -f output.log ]; then
-            echo "未找到 output.log，跳过回写"
+            echo "::warning title=回写 Cronhub 失败::未找到 output.log，下次运行将按兜底间隔触发"
             exit 0
           fi
           NEXT_RUN_UTC=$(grep -oP 'NEXT_RUN_UTC=\K.*' output.log | tail -1)
           if [ -z "$NEXT_RUN_UTC" ]; then
-            echo "未检测到 NEXT_RUN_UTC，跳过回写"
+            echo "::warning title=回写 Cronhub 失败::脚本未打印 NEXT_RUN_UTC，下次运行将按兜底间隔触发"
             exit 0
           fi
           WF_FILE=$(basename "$(echo "${{ github.workflow_ref }}" | cut -d@ -f1)")
           echo "回写下次运行时间 (UTC): $NEXT_RUN_UTC (workflow: $WF_FILE)"
-          curl -sS -X POST "$CRONJOB_REPORT" \
+          if ! RESP=$(curl -sS -X POST "$CRONJOB_REPORT" \
             -H "Content-Type: application/json" \
             -d "{\"repo\":\"${{ github.repository }}\",\"workflow\":\"$WF_FILE\",\"next_run_utc\":\"$NEXT_RUN_UTC\"}" \
-            --max-time 15 || echo "⚠️ 回写失败（不影响本次续期）"
+            --max-time 15); then
+            echo "::warning title=回写 Cronhub 失败::请求发不出去（网络/超时），下次运行将按兜底间隔触发"
+            exit 0
+          fi
+          echo "$RESP"
+          case "$RESP" in
+            *'"ok":true'*) ;;
+            *) echo "::warning title=回写 Cronhub 失败::服务端未确认成功：$RESP（下次运行将按兜底间隔触发）" ;;
+          esac
 ```
 
 注意 `workflow_ref` 形如 `owner/repo/.github/workflows/hax_f1.yml@refs/heads/main`，
 必须先 `cut -d@` 再 `basename`，顺序反了会取到 `main`。
+
+回写失败（没日志/没打印时间/网络不通/服务端未确认 `ok:true`）只打 GitHub 黄色警告标注
+（`::warning`，运行页顶部可见），不让 workflow 标红——续期结果不被回写污染，
+下次运行按兜底间隔触发，Cronhub 徽章会标「未回写（兜底中）」。
 
 同时删掉 yml 里原有的 `schedule` 触发和自更新 cron 的步骤，避免与 Cronhub 双触发。
 
