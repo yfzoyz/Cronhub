@@ -103,7 +103,9 @@ export default function Dashboard() {
     <div>
       <PageHeader title="仪表盘" description="定时任务的运行概况与接下来的触发计划。" />
 
-      <div aria-busy={stats === null && !statsError} className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+      {/* 移动端紧凑排：6 列网格，上排 3 张小卡（账号/任务/监控）+ 下排 2 张
+          （今日运行/成功率），三排变两排；sm 以上恢复原排版，桌面端不动 */}
+      <div aria-busy={stats === null && !statsError} className="mb-3 grid grid-cols-6 gap-2 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-5">
         {statsError && stats === null ? (
           <div className="col-span-full flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">
             <span>统计数据加载失败。</span>
@@ -111,8 +113,8 @@ export default function Dashboard() {
               icon={<RefreshCw className="size-3.5" />}>重试</Button>
           </div>
         ) : stats === null
-          ? CARDS.map(c => <SkeletonCard key={c.key} />)
-          : CARDS.map(c => {
+          ? CARDS.map((c, i) => <SkeletonCard key={c.key} className={cx(i < 3 ? "col-span-2" : "col-span-3", "sm:col-span-1")} />)
+          : CARDS.map((c, i) => {
               const v = stats[c.key as keyof Stats] as number | null;
               const tinted = c.tint?.(stats) ?? false;
               const sub = c.sub?.(stats) ?? null;
@@ -126,22 +128,23 @@ export default function Dashboard() {
                   <div className="flex items-center gap-1.5 text-xs text-fg-muted">
                     {c.icon}<span>{c.label}</span>
                   </div>
-                  <p className={cx("mt-2 text-2xl font-semibold tabular-nums")}>
+                  <p className={cx("mt-1 text-xl font-semibold tabular-nums sm:mt-2 sm:text-2xl")}>
                     {v === null ? "—" : v}{c.suffix ?? ""}
                   </p>
                   {sub !== null && (subTo ? (
                     <Link to={subTo}
-                      className={cx("relative z-10 mt-1 inline-flex items-center gap-1 text-xs hover:underline", subHot && "text-danger")}>
+                      className={cx("relative z-10 mt-0.5 inline-flex items-center gap-1 text-[11px] hover:underline sm:mt-1 sm:text-xs", subHot && "text-danger")}>
                       {sub}<ArrowRight className="size-3" />
                     </Link>
                   ) : (
-                    <p className={cx("mt-1 text-xs", subHot ? "text-danger" : "text-fg-subtle")}>{sub}</p>
+                    <p className={cx("mt-0.5 text-[11px] sm:mt-1 sm:text-xs", subHot ? "text-danger" : "text-fg-subtle")}>{sub}</p>
                   ))}
                 </>
               );
               return (
                 <div key={c.key} className={cx(
-                  "relative rounded-xl border p-4",
+                  "relative rounded-xl border p-3 sm:p-4",
+                  i < 3 ? "col-span-2" : "col-span-3", "sm:col-span-1",
                   tinted ? "border-danger/40 bg-danger-soft"
                     : "border-border bg-panel",
                   !tinted && to && "has-[a[data-card]:hover]:border-border-strong has-[a[data-card]:hover]:bg-panel-hover",
