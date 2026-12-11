@@ -409,9 +409,11 @@ export default function JobForm({
                 inputsInfo!.inputs.map(i => {
                   const value = inputValues[i.name] ?? "";
                   const missing = inputTouched[i.name] && missingInputs.includes(i.name);
+                  // 直接显示 yml 里写的名字（description），不露 enable_f1 这种键名；
+                  // 没写 description 的才退回键名
+                  const displayName = i.description?.trim() || i.name;
                   return (
-                    <Field key={i.name} label={i.required ? `${i.name}（必填）` : i.name}
-                      hint={i.description || undefined}
+                    <Field key={i.name} label={i.required ? `${displayName}（必填）` : displayName}
                       error={missing ? "必填参数，请填写" : null}>
                       {({ id, describedBy }) => (
                         i.type === "choice" ? (
@@ -422,7 +424,7 @@ export default function JobForm({
                           </Select>
                         ) : i.type === "boolean" ? (
                           <div className="flex items-center gap-2.5 py-1">
-                            <Switch label={i.name} checked={value === "true"}
+                            <Switch label={displayName} checked={value === "true"}
                               onChange={v => setInputValue(i.name, v ? "true" : "false")} />
                             <span className="text-sm text-fg-muted">{value === "true" ? "开" : "关"}</span>
                           </div>
