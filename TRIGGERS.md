@@ -36,7 +36,9 @@
 
 ### inputs / payload
 
-同一个框，两种方式含义不同：`workflow_dispatch` 时作为 `inputs` 发出，`repository_dispatch` 时作为 `client_payload` 发出。共同规则：
+`workflow_dispatch` 不用手写：选完 workflow 后面板会自动读取 yml 里的参数声明，`choice` 出下拉框、`boolean` 出开关、其余出输入框（预填默认值，说明文字在控件下方），选完保存即可，JSON 由面板拼。想手写可点右上角「改为手动 JSON」；yml 读不到时也会自动退回文本框。`repository_dispatch` 的 payload 没有声明可读，始终是 JSON 文本框。
+
+下面是手动 JSON 与 payload 的共同规则（`workflow_dispatch` 时作为 `inputs` 发出，`repository_dispatch` 时作为 `client_payload` 发出）：
 
 - 必须是 **JSON 对象**：双引号、键名带引号、无尾逗号、不能写注释。`{'a':1}`、`{"a":1,}` 都是错的。
 - 不需要参数就**留空**，等同于发 `{}`。
