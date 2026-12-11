@@ -1,8 +1,9 @@
 import { Hono, type Context } from "hono";
 import { decryptText } from "../crypto";
-import { encodeRepo, githubHeaders } from "../github";
+import { encodeRepo, encodeWorkflowId, githubHeaders } from "../github";
 import { drainBody } from "../http";
 import { isValidRepo } from "../repo";
+import { parseWorkflowInputs } from "../workflow-inputs";
 import type { AccountRow, Env } from "../types";
 
 const githubRoutes = new Hono<{ Bindings: Env }>();
@@ -109,6 +110,81 @@ githubRoutes.get("/workflows", async (c) => {
     state: w.state,
   }));
   return c.json({ ok: true, data: { workflows } });
+});
+
+/**
+ * 读某个 workflow 的参数声明（供任务表单把 inputs 做成下拉/开关/输入框）。
+ * GitHub 的 workflow 列表接口不带参数信息，只能拉 yml 原文自己解析：
+ * 先按数字 ID / 文件名查到文件 path，再按所选分支取 contents。
+ * 参数以运行分支上的 yml 为准——换分支表单会重新拉。
+ */
+githubRoutes.get("/workflow-inputs", async (c) => {
+  const repo = (c.req.query("repo") ?? "").trim();
+  const workflowId = (c.req.query("workflow_id") ?? "").trim();
+  const ref = (c.req.query("ref") ?? "").trim() || "main";
+  if (!isValidRepo(repo) || !workflowId) {
+    return c.json({ ok: false, error: "请先选择账号、填写 owner/repo 并选择 workflow" }, 400);
+  }
+  let encodedId: string;
+  try {
+    encodedId = encodeWorkflowId(workflowId);
+  } catch {
+    return c.json({ ok: false, error: "workflow 文件名非法" }, 400);
+  }
+  const auth = await accountToken(c);
+  if (!auth.ok) {
+    if (auth.status === 400) return c.json({ ok: false, error: "请先选择账号、填写 owner/repo 并选择 workflow" }, 400);
+    return c.json({ ok: false, error: auth.error }, auth.status);
+  }
+  const get = (url: string) => fetch(url, {
+    headers: githubHeaders(auth.token, false), signal: AbortSignal.timeout(15_000),
+  }).catch(() => null);
+
+  const meta = await get(`https://api.github.com/repos/${encodeRepo(repo)}/actions/workflows/${encodedId}`);
+  if (!meta) return c.json({ ok: false, error: "请求 GitHub 失败，请稍后重试" }, 502);
+  if (!meta.ok) {
+    await drainBody(meta);
+    if (meta.status === 401) return c.json({ ok: false, error: "PAT 无效或已过期" }, 401);
+    if (meta.status === 404) return c.json({ ok: false, error: "workflow 不存在，或 PAT 无权访问该仓库" }, 404);
+    if (meta.status === 403) return c.json({ ok: false, error: "PAT 缺少 Actions 读取权限（fine-grained 需勾选 Actions: Read）" }, 403);
+    return c.json({ ok: false, error: `GitHub API ${meta.status}` }, 502);
+  }
+  const path = ((await meta.json()) as { path?: unknown }).path;
+  if (typeof path !== "string" || !path) {
+    return c.json({ ok: false, error: "GitHub 返回格式异常" }, 502);
+  }
+
+  // path 形如 .github/workflows/run.yml，分段编码同 workflow 文件名；
+  // ref 只作 query 参数整体编码，分支名里带 / 或特殊字符也注入不了别的参数
+  let encodedPath: string;
+  try {
+    encodedPath = encodeWorkflowId(path);
+  } catch {
+    return c.json({ ok: false, error: "GitHub 返回的 workflow 路径异常" }, 502);
+  }
+  const file = await get(
+    `https://api.github.com/repos/${encodeRepo(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
+  );
+  if (!file) return c.json({ ok: false, error: "请求 GitHub 失败，请稍后重试" }, 502);
+  if (!file.ok) {
+    await drainBody(file);
+    if (file.status === 401) return c.json({ ok: false, error: "PAT 无效或已过期" }, 401);
+    if (file.status === 404) return c.json({ ok: false, error: `分支 ${ref} 上找不到这个 workflow 文件，或 PAT 无权访问` }, 404);
+    if (file.status === 403) return c.json({ ok: false, error: "PAT 缺少 Contents 读取权限（fine-grained 需勾选 Contents: Read）" }, 403);
+    return c.json({ ok: false, error: `GitHub API ${file.status}` }, 502);
+  }
+  const data = (await file.json()) as { content?: unknown; encoding?: unknown };
+  if (typeof data.content !== "string" || data.encoding !== "base64") {
+    return c.json({ ok: false, error: "GitHub 返回格式异常" }, 502);
+  }
+  // base64 里带换行；atob 出来的是字节串，中文说明要再按 UTF-8 解
+  const bin = atob(data.content.replace(/\s/g, ""));
+  const yml = new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0)));
+  try {
+    return c.json({ ok: true, data: parseWorkflowInputs(yml) });
+  } catch {
+    return c.json({ ok: false, error: "workflow yml 解析失败，文件本身可能有语法错误" }, 422);
+  }
 });
 
 /**

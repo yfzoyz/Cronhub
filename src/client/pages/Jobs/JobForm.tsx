@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errText, get } from "../../api";
 import type { Account, Channel, Schedule } from "../../types";
-import { Button, CancelButton, Drawer, Field, Group, Input, NotifyChannelPicker, notifyChannelError, Segmented, Select, Textarea } from "../../ui";
+import { Button, CancelButton, Drawer, Field, Group, Input, NotifyChannelPicker, notifyChannelError, Segmented, Select, Switch, Textarea } from "../../ui";
 import { RepoPicker } from "../../components/RepoPicker";
 import { validateInputsJson, validateName, validateRepo } from "../../utils/validate";
 import { EMPTY_SCHEDULE, LOCAL_TZ } from "./schedule";
 import ScheduleEditor from "./ScheduleEditor";
+import { defaultValues, matchExisting, missingRequired, valuesToJson, type WorkflowInputsInfo } from "./workflowInputs";
 
 type WorkflowItem = { id: string; name: string; path: string; state: string };
 
@@ -73,7 +74,6 @@ export default function JobForm({
   const [schedErr, setSchedErr] = useState<string | null>(null);
 
   const errors = validate(form);
-  const blocked = Object.values(errors).some(Boolean) || !!schedErr;
   const set = (patch: Partial<JobFormData>) => onChange({ ...form, ...patch });
   const touch = (k: Key) => () => setTouched(t => ({ ...t, [k]: true }));
   const err = (k: Key) => (touched[k] ? errors[k] : null);
@@ -131,15 +131,124 @@ export default function JobForm({
     wfStatus = "选择账号并填写仓库后，可从列表选择 workflow";
   }
 
+  // ---- workflow 参数：选定 workflow 后读 yml 声明，下拉/开关/输入框填，
+  // 存的仍是 inputs_json。读不到、或存量参数对不上声明时退回手写 JSON ----
+  const [inputsInfo, setInputsInfo] = useState<WorkflowInputsInfo | null>(null);
+  const [inputValues, setInputValues] = useState<Record<string, string>>({});
+  const [inputsErr, setInputsErr] = useState("");
+  const [inputsManual, setInputsManual] = useState(false);
+  const [inputsMismatch, setInputsMismatch] = useState(false);
+  const [inputsRetry, setInputsRetry] = useState(0);
+  const [inputTouched, setInputTouched] = useState<Record<string, boolean>>({});
+  // 参数声明由这四样共同决定；任何一样变了就重新读
+  const inputsKey = repoReady && form.workflow_id.trim()
+    ? [form.account_id, form.repo.trim(), form.workflow_id.trim(), form.ref.trim() || "main"].join("\n")
+    : null;
+  // 表单每次打开都是新挂载：打开那一刻的目标就是老任务的存量目标，
+  // 它第一次读回来时要回填存量参数，绝不能按默认值清掉。之后用户主动
+  // 换到别的 workflow/分支才清旧值按新声明的默认值来。settledKey 记
+  // 「已经读回来并定过值的目标」：切触发方式来回、失败重试读到同一个
+  // 目标时同样保留当前值，不重复清。
+  const openingKey = useRef(inputsKey);
+  const settledKey = useRef<string | null>(null);
+  // 请求回来时表单可能已被继续编辑（比如在打任务名），写回 inputs_json
+  // 必须基于最新 form，不能用发请求时闭包里的旧快照
+  const formRef = useRef(form);
+  formRef.current = form;
+
+  useEffect(() => {
+    if (!inputsKey) { setInputsInfo(null); setInputsErr(""); return; }
+    setInputsErr("");
+    setInputsInfo(null); // 旧 workflow 的参数控件不能再填
+    const [accountId, repo, workflowId, ref] = inputsKey.split("\n");
+    let alive = true;
+    const t = setTimeout(async () => {
+      try {
+        const d = await get<WorkflowInputsInfo>(
+          `/api/github/workflow-inputs?account_id=${accountId}&repo=${encodeURIComponent(repo)}`
+          + `&workflow_id=${encodeURIComponent(workflowId)}&ref=${encodeURIComponent(ref)}`,
+        );
+        if (!alive) return;
+        const preserve = inputsKey === settledKey.current
+          || (inputsKey === openingKey.current && settledKey.current === null);
+        settledKey.current = inputsKey;
+        setInputsInfo(d);
+        setInputTouched({});
+        if (preserve) {
+          const matched = matchExisting(formRef.current.inputs_json, d.inputs);
+          if (matched) {
+            // 只回填控件、不重写 inputs_json：没存的键显示默认值，
+            // 语义和存量一致，编辑任务一打开不会被判成改动过
+            setInputValues(matched); setInputsManual(false); setInputsMismatch(false);
+          } else {
+            setInputValues(defaultValues(d.inputs)); setInputsManual(true); setInputsMismatch(true);
+          }
+        } else {
+          const values = defaultValues(d.inputs);
+          setInputValues(values); setInputsManual(false); setInputsMismatch(false);
+          onChange({ ...formRef.current, inputs_json: valuesToJson(d.inputs, values) });
+        }
+      } catch (e) {
+        if (alive) { setInputsInfo(null); setInputsErr(errText(e)); }
+      }
+    }, 400); // 分支是手打的，防抖比列表稍长，少打几次注定 404 的请求
+    return () => { alive = false; clearTimeout(t); };
+    // onChange 是父组件的 setForm，身份稳定；目标变化全由 inputsKey 表达
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inputsKey, inputsRetry]);
+
+  const inputsLoading = !!inputsKey && inputsInfo === null && !inputsErr;
+  const useInputControls = !!inputsInfo?.has_dispatch && !inputsManual;
+  const missingInputs = useInputControls ? missingRequired(inputsInfo!.inputs, inputValues) : [];
+  const blocked = Object.values(errors).some(Boolean) || !!schedErr || missingInputs.length > 0;
+
+  function setInputValue(name: string, value: string) {
+    const values = { ...inputValues, [name]: value };
+    setInputValues(values);
+    set({ inputs_json: valuesToJson(inputsInfo!.inputs, values) });
+  }
+
+  /** 手写 JSON 切回控件：先验存量对不对得上声明，对不上就留在手写并说明。 */
+  function backToControls() {
+    const matched = matchExisting(form.inputs_json, inputsInfo!.inputs);
+    if (matched) {
+      setInputValues(matched); setInputsManual(false); setInputsMismatch(false);
+    } else {
+      setInputsMismatch(true);
+    }
+  }
+
   const notifyError = notifyChannelError(form.notify, channels, form.channelIds);
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
     // 点保存时把所有字段标记为已触碰，漏填的字段一次性全部亮红，而不是逐个试。
     setTouched(ALL_TOUCHED);
+    if (inputsInfo) setInputTouched(Object.fromEntries(inputsInfo.inputs.map(i => [i.name, true])));
     if (blocked || notifyError) return;
     onSubmit();
   }
+
+  /** 手写 JSON 文本框（手动模式 / 读取失败 / repository_dispatch 共用）。 */
+  const jsonBox = (hint: string) => (
+    <>
+      <Textarea rows={3} className="font-mono text-xs" value={form.inputs_json}
+        aria-label="inputs / payload" invalid={!!err("inputs_json")}
+        placeholder='{"key":"value"}' onBlur={touch("inputs_json")}
+        onChange={e => set({ inputs_json: e.target.value })} />
+      <p className="mt-1.5 text-xs text-fg-muted">{hint}</p>
+      {err("inputs_json") && <p role="alert" className="mt-1.5 text-xs text-danger">{err("inputs_json")}</p>}
+    </>
+  );
+
+  // 参数区右上角唯一的动作，样式同 Workflow 字段下方的切换行
+  const inputsAction = inputsErr
+    ? { label: "重试读取", run: () => setInputsRetry(n => n + 1) }
+    : inputsInfo?.has_dispatch
+      ? (inputsManual
+        ? { label: "从参数选择", run: backToControls }
+        : { label: "改为手动 JSON", run: () => { setInputsManual(true); setInputsMismatch(false); } })
+      : null;
 
   return (
     <Drawer open={open} onClose={onClose} dirty={dirty}
@@ -252,14 +361,87 @@ export default function JobForm({
             </Field>
           )}
 
-          <Field label="inputs / payload" hint="JSON 对象，可留空" error={err("inputs_json")}>
-            {({ id, describedBy }) => (
-              <Textarea id={id} aria-describedby={describedBy} invalid={!!err("inputs_json")}
-                rows={3} className="font-mono text-xs" value={form.inputs_json}
-                placeholder='{"key":"value"}' onBlur={touch("inputs_json")}
-                onChange={e => set({ inputs_json: e.target.value })} />
-            )}
-          </Field>
+          {form.trigger_type === "repository_dispatch" ? (
+            <div className="mb-4">
+              <span className="mb-1.5 block text-sm font-medium text-fg">inputs / payload</span>
+              {jsonBox("自由 JSON 对象，workflow 里用 github.event.client_payload 读取；不需要参数可留空")}
+            </div>
+          ) : (
+            <div className="mb-4">
+              <div className="mb-1.5 flex items-center justify-between gap-3">
+                <span className="text-sm font-medium text-fg">参数（inputs）</span>
+                {inputsAction && (
+                  <button type="button" onClick={inputsAction.run}
+                    className="shrink-0 text-xs text-fg-muted underline-offset-2 hover:text-fg hover:underline">
+                    {inputsAction.label}
+                  </button>
+                )}
+              </div>
+              {!inputsKey ? (
+                <p className="text-xs text-fg-subtle">选择账号、仓库和 workflow 后，这里会按它的参数声明显示下拉和开关</p>
+              ) : inputsLoading ? (
+                <p className="text-xs text-fg-subtle">正在读取 workflow 的参数声明…</p>
+              ) : inputsErr ? (
+                <>
+                  <p className="mb-1.5 text-xs text-danger">读取参数声明失败：{inputsErr}。可以先按手写 JSON 填。</p>
+                  {jsonBox("JSON 对象，键名要和 workflow 声明的 inputs 一一对应；不需要参数可留空")}
+                </>
+              ) : !inputsInfo!.has_dispatch ? (
+                <>
+                  {/* 只提示不挡保存：用户可能正要去给 yml 加触发器，或分支还没切对 */}
+                  <p className="mb-1.5 text-xs text-danger">
+                    这个 workflow 没有声明 workflow_dispatch，按现在这样触发会被 GitHub 拒绝。换一个 workflow，或先在它的 yml 里加上触发器声明。
+                  </p>
+                  {jsonBox("JSON 对象，可留空")}
+                </>
+              ) : inputsManual ? (
+                <>
+                  {inputsMismatch && (
+                    <p className="mb-1.5 text-xs text-danger">
+                      当前参数和这个 workflow 的声明对不上（有声明外的键、或选项值已不在列表里），先按手写 JSON 显示，不会替你丢掉任何键。改对之后可切回「从参数选择」。
+                    </p>
+                  )}
+                  {jsonBox("JSON 对象，键名要和 workflow 声明的 inputs 一一对应；不需要参数可留空")}
+                </>
+              ) : inputsInfo!.inputs.length === 0 ? (
+                <p className="text-xs text-fg-subtle">这个 workflow 没有参数</p>
+              ) : (
+                inputsInfo!.inputs.map(i => {
+                  const value = inputValues[i.name] ?? "";
+                  const missing = inputTouched[i.name] && missingInputs.includes(i.name);
+                  return (
+                    <Field key={i.name} label={i.required ? `${i.name}（必填）` : i.name}
+                      hint={i.description || undefined}
+                      error={missing ? "必填参数，请填写" : null}>
+                      {({ id, describedBy }) => (
+                        i.type === "choice" ? (
+                          <Select id={id} aria-describedby={describedBy} value={value}
+                            onBlur={() => setInputTouched(t => ({ ...t, [i.name]: true }))}
+                            onChange={e => setInputValue(i.name, e.target.value)}>
+                            {i.options.map(o => <option key={o} value={o}>{o}</option>)}
+                          </Select>
+                        ) : i.type === "boolean" ? (
+                          <div className="flex items-center gap-2.5 py-1">
+                            <Switch label={i.name} checked={value === "true"}
+                              onChange={v => setInputValue(i.name, v ? "true" : "false")} />
+                            <span className="text-sm text-fg-muted">{value === "true" ? "开" : "关"}</span>
+                          </div>
+                        ) : (
+                          <Input id={id} aria-describedby={describedBy} invalid={!!missing}
+                            type={i.type === "number" ? "number" : "text"}
+                            step={i.type === "number" ? "any" : undefined}
+                            value={value}
+                            placeholder={i.default ? `留空则用默认 ${i.default}` : undefined}
+                            onBlur={() => setInputTouched(t => ({ ...t, [i.name]: true }))}
+                            onChange={e => setInputValue(i.name, e.target.value)} />
+                        )
+                      )}
+                    </Field>
+                  );
+                })
+              )}
+            </div>
+          )}
         </Group>
 
         <Group title="调度规则">
