@@ -110,9 +110,20 @@ reportRoutes.post("/", async (c) => {
   if (ruleType !== "script")
     return c.json({ ok: false, error: `任务「${job.name}」的调度类型不是脚本回写（当前 ${ruleType || "未知"}），拒绝回写` }, 400);
 
-  await c.env.DB.prepare("UPDATE jobs SET next_run_at=?, updated_at=? WHERE id=?")
-    .bind(ts, now, job.id)
+  await c.env.DB.prepare("UPDATE jobs SET next_run_at=?, last_report_at=?, updated_at=? WHERE id=?")
+    .bind(ts, now, now, job.id)
     .run();
+  // 落账到运行记录：挂该任务触发时刻不晚于回写时刻的最近一行（就是刚跑完
+  // 这轮；同一轮重复回写以最后一次为准，与 jobs.next_run_at 一致）。手动/外部
+  // 触发没有派发记录时查不到行，只更新上面的 jobs 字段，状态判定照样认。
+  const latest = await c.env.DB.prepare(
+    "SELECT id FROM runs WHERE job_id=? AND triggered_at<=? ORDER BY triggered_at DESC, id DESC LIMIT 1",
+  ).bind(job.id, now).first<{ id: number }>();
+  if (latest) {
+    await c.env.DB.prepare("UPDATE runs SET reported_at=?, reported_next_run_at=? WHERE id=?")
+      .bind(now, ts, latest.id)
+      .run();
+  }
   return c.json({ ok: true, data: { job_id: job.id, next_run_at: ts } });
 });
 

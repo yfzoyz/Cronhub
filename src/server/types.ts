@@ -66,6 +66,8 @@ export type JobRow = {
   timezone: string | null;
   /** 手动拖动排序（越小越靠前，启用/停用分组内生效） */
   sort_order: number;
+  /** 脚本回写任务最近一次回写成功时刻；NULL = 还没回写过 */
+  last_report_at: number | null;
   created_at: number;
   updated_at: number;
 };

@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { DEFAULT_RUN_RETENTION_DAYS, KEY_RUNS_RETENTION, registerRetentionRoutes } from "../settings";
+import { writebackTrackedSince } from "../report-status";
 import type { Env } from "../types";
 
 const runRoutes = new Hono<{ Bindings: Env }>();
@@ -56,11 +57,12 @@ runRoutes.get("/", async (c) => {
     .bind(...binds)
     .first<{ cnt: number }>();
   const rows = await c.env.DB.prepare(
-    `SELECT r.*, j.name AS job_name FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC, r.id DESC LIMIT ? OFFSET ?`,
+    `SELECT r.*, j.name AS job_name, json_extract(j.schedule_json, '$.type') AS job_schedule_type FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC, r.id DESC LIMIT ? OFFSET ?`,
   )
     .bind(...binds, PAGE_SIZE, offset)
     .all();
-  return c.json({ ok: true, data: { total: cnt?.cnt ?? 0, page, rows: rows.results ?? [] } });
+  // writeback_since：回写落账上线时刻，此前的脚本运行无落账数据，前端不标未回写
+  return c.json({ ok: true, data: { total: cnt?.cnt ?? 0, page, rows: rows.results ?? [], writeback_since: await writebackTrackedSince(c.env) } });
 });
 
 registerRetentionRoutes(runRoutes, {

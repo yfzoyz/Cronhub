@@ -3,6 +3,7 @@ import { computeNextRun, isValidTimezone, validateSchedule, type ScheduleRule } 
 import { triggerJobOnce } from "../scheduler";
 import { parseIdParam, parseJsonObject } from "../body";
 import { isValidRef, isValidRepo, isValidWorkflow } from "../repo";
+import { writebackStatus, writebackTrackedSince, type LatestRunForReport } from "../report-status";
 import type { Env, JobRow } from "../types";
 
 const jobRoutes = new Hono<{ Bindings: Env }>();
@@ -138,8 +139,24 @@ function validateJobBody(body: Record<string, unknown>): { ok: true; data: JobIn
 jobRoutes.get("/", async (c) => {
   const rows = await c.env.DB.prepare(
     "SELECT j.*, a.name AS account_name FROM jobs j LEFT JOIN accounts a ON j.account_id=a.id ORDER BY j.enabled DESC, j.sort_order ASC, j.id DESC",
-  ).all();
-  return c.json({ ok: true, data: rows.results ?? [] });
+  ).all<JobRow & { account_name: string | null }>();
+  const jobs = rows.results ?? [];
+  // 脚本回写状态现算（report-status.ts）：只有 script 任务逐个走 idx_runs_job
+  // 取最近一次运行，其余任务 writeback=null，列表成本只随脚本任务数增长。
+  const now = Date.now();
+  const trackedSince = jobs.length ? await writebackTrackedSince(c.env) : 0;
+  const data = [];
+  for (const job of jobs) {
+    let writeback = writebackStatus(job, null, now, trackedSince);
+    if (writeback) {
+      const latest = await c.env.DB.prepare(
+        "SELECT triggered_at, gh_state, gh_completed_at, reported_at FROM runs WHERE job_id=? ORDER BY triggered_at DESC, id DESC LIMIT 1",
+      ).bind(job.id).first<LatestRunForReport>();
+      writeback = writebackStatus(job, latest, now, trackedSince);
+    }
+    data.push({ ...job, writeback });
+  }
+  return c.json({ ok: true, data });
 });
 
 jobRoutes.post("/", async (c) => {
