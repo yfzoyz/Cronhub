@@ -184,6 +184,19 @@ const MIGRATIONS: Migration[] = [
       "UPDATE jobs SET sort_order = -id",
     ],
   },
+  {
+    // 脚本回写落账：/api/report 成功时记回写时刻（jobs 最近一次 + runs 该轮
+    // 回写时刻与回写的下次运行时间），任务列表据此现算已回写/等待/未回写
+    // （见 report-status.ts）。列均可空，旧备份恢复后迁移补列即可；本迁移的
+    // applied_at 同时作「落账功能上线时刻」，此前的运行不判未回写。
+    id: 11,
+    name: "script-writeback-ledger",
+    statements: [
+      "ALTER TABLE jobs ADD COLUMN last_report_at INTEGER",
+      "ALTER TABLE runs ADD COLUMN reported_at INTEGER",
+      "ALTER TABLE runs ADD COLUMN reported_next_run_at INTEGER",
+    ],
+  },
 ];
 
 let migrated = false;

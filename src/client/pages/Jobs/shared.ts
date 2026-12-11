@@ -33,3 +33,19 @@ export function targetOf(job: Job): string {
     ? `${job.workflow_id} @ ${job.ref}`
     : `event: ${job.event_type}`;
 }
+
+/** 脚本回写状态徽章（服务端现算的 job.writeback；非脚本任务为 null 不显示） */
+export function writebackBadge(job: Job): { tone: "success" | "warn" | "neutral"; text: string } | null {
+  const w = job.writeback;
+  if (!w) return null;
+  switch (w.state) {
+    case "reported":
+      return { tone: "success", text: `已回写 · ${fmtShort(w.reported_at)}` };
+    case "waiting":
+      return { tone: "neutral", text: "等待回写" };
+    case "missing":
+      return { tone: "warn", text: "未回写（兜底中）" };
+    case "never":
+      return { tone: "neutral", text: "还没回写过" };
+  }
+}

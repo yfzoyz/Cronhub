@@ -89,6 +89,10 @@ export type Job = {
   timezone: string | null;
   /** 手动拖动排序（越小越靠前，启用/停用分组内生效） */
   sort_order: number;
+  /** 脚本回写任务最近一次回写成功时刻；null = 还没回写过 */
+  last_report_at: number | null;
+  /** 回写状态（服务端现算，仅脚本回写任务有；其余为 null） */
+  writeback: { state: "reported" | "waiting" | "missing" | "never"; reported_at: number | null } | null;
 };
 
 export type Run = {
@@ -104,6 +108,11 @@ export type Run = {
   gh_state: "waiting" | "running" | "done" | "unknown" | null;
   gh_conclusion: string | null;
   gh_run_url: string | null;
+  /** 脚本回写落账：该轮回写时刻与回写的下次运行时间；null = 这轮没回写 */
+  reported_at: number | null;
+  reported_next_run_at: number | null;
+  /** 所属任务的调度类型（运行记录页判断是否标回写状态） */
+  job_schedule_type?: string | null;
 };
 
 /** 运行记录来源标签（定时 / 手动 / 监控联动触发） */

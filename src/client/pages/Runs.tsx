@@ -7,7 +7,7 @@ import type { Job, Run } from "../types";
 import { SOURCE_LABEL } from "../types";
 import { Badge, Button, EmptyState, Segmented, Select, Skeleton, cx, focusRing } from "../ui";
 import { ChevronDown, ChevronLeft, ChevronRight, Inbox, LoaderCircle, Trash2 } from "../ui/icons";
-import { fmtTime } from "../utils/time";
+import { fmtShort, fmtTime } from "../utils/time";
 import { safeGithubUrl } from "../utils/url";
 import { useAlive } from "../utils/useAlive";
 import { useAutoRefresh } from "../utils/useAutoRefresh";
@@ -67,6 +67,8 @@ export default function Runs() {
   const [nonce, setNonce] = useState(0);
   const [retention, setRetention] = useState(90);
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  // 回写落账上线时刻：此前的脚本运行无落账数据，不标「未回写」
+  const [writebackSince, setWritebackSince] = useState(0);
 
   useEffect(() => {
     get<{ days: number }>("/api/runs/retention").then(d => setRetention(d.days)).catch(() => {});
@@ -105,8 +107,8 @@ export default function Runs() {
   useEffect(() => {
     let alive = true;
     setRows(null);
-    get<{ total: number; rows: Run[] }>(`/api/runs?${runsQuery()}`)
-      .then(d => { if (!alive) return; setTotal(d.total); setRows(d.rows); })
+    get<{ total: number; rows: Run[]; writeback_since?: number }>(`/api/runs?${runsQuery()}`)
+      .then(d => { if (!alive) return; setTotal(d.total); setRows(d.rows); setWritebackSince(d.writeback_since ?? 0); })
       .catch(e => { if (!alive) return; setRows([]); toast(errText(e), "err"); });
     return () => { alive = false; };
   }, [jobId, status, page, nonce]);
@@ -118,8 +120,8 @@ export default function Runs() {
   const currentQuery = useRef(queryKey);
   currentQuery.current = queryKey;
   useAutoRefresh(() => {
-    get<{ total: number; rows: Run[] }>(`/api/runs?${runsQuery()}`)
-      .then(d => { if (alive.current && currentQuery.current === queryKey) { setTotal(d.total); setRows(d.rows); } })
+    get<{ total: number; rows: Run[]; writeback_since?: number }>(`/api/runs?${runsQuery()}`)
+      .then(d => { if (alive.current && currentQuery.current === queryKey) { setTotal(d.total); setRows(d.rows); setWritebackSince(d.writeback_since ?? 0); } })
       .catch(() => {});
   }, 30_000, !cleanupOpen);
 
@@ -248,6 +250,16 @@ export default function Runs() {
                         : r.gh_state === "running" ? "等待执行完成"
                         : r.gh_state === "unknown" ? "追踪超时，结果未知"
                         : GH_CONCLUSION_LABEL[r.gh_conclusion ?? ""] ?? r.gh_conclusion ?? "无执行结论"}
+                      {/* 脚本回写任务标这轮回写没回写；落账上线前的旧运行无数据不标 */}
+                      {r.job_schedule_type === "script" && (r.reported_at != null || r.triggered_at >= writebackSince) && (
+                        <div className="mt-0.5">
+                          {r.reported_at != null
+                            ? <span className="text-success">已回写 · 下次 {fmtShort(r.reported_next_run_at)}</span>
+                            : r.gh_state === "waiting" || r.gh_state === "running"
+                              ? <span className="text-fg-subtle">等待回写</span>
+                              : <span className="text-warn">未回写</span>}
+                        </div>
+                      )}
                     </td>
                   </tr>
                   {(isOpen && (r.error_message || (ghFailed && ghUrl))) && (

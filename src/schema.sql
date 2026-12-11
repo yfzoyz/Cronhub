@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   notify_channel_ids TEXT,
   -- 手动拖动排序（越小越靠前；启用/停用分组内生效，新建取当前最小值-1 置顶）
   sort_order INTEGER NOT NULL DEFAULT 0,
+  -- 脚本回写任务最近一次回写成功的时刻（/api/report 落账；NULL = 还没回写过）
+  last_report_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -49,7 +51,10 @@ CREATE TABLE IF NOT EXISTS runs (
   gh_state TEXT CHECK (gh_state IN ('waiting','running','done','unknown')),
   gh_conclusion TEXT,
   gh_run_url TEXT,
-  gh_completed_at INTEGER
+  gh_completed_at INTEGER,
+  -- 脚本回写落账：该轮回写时刻与回写的下次运行时间（NULL = 这轮没回写/非脚本任务）
+  reported_at INTEGER,
+  reported_next_run_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id, triggered_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_gh_pending ON runs(gh_state, triggered_at);
@@ -154,6 +159,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 --   notify_channel_ids  通知渠道 id 的 JSON 数组；NULL = 全部渠道（仅 notify=1 时有意义）。
 --   fail_streak      定时调度连续失败计数，成功清零；enabled=0 且 >0 即「已自动暂停」。
 --   timezone         cron 计算时区（IANA 名称，NULL = UTC）。
+--   last_report_at   脚本回写任务最近一次回写成功时刻；回写状态判定见 src/server/report-status.ts。
 
 -- runs：每次任务触发一条；workflow 真实执行结果由 runtrack 轮询器回填到 gh_* 列。
 --   status / http_status / error_message  只描述 dispatch 请求本身（HTTP 204 即 success）。
@@ -162,6 +168,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 --   gh_state         waiting（未匹配到 run）→ running → done（有结论）/ unknown（超追踪窗口放弃）。
 --   gh_conclusion    GitHub conclusion：success / failure / cancelled / startup_failure / timed_out…
 --   gh_run_url       run 页面链接（前端跳转用）；gh_completed_at  workflow 结束时间。
+--   reported_at / reported_next_run_at  该轮脚本回写的时刻与回写的下次运行时间（/api/report 落账）。
 
 -- settings：键值配置。
 --   admin_password_hash             管理员密码的 PBKDF2 哈希；环境变量 ADMIN_PASSWORD 仅在无哈希时兜底。

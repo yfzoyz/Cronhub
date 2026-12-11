@@ -3,7 +3,7 @@ import { cx } from "../../ui/styles";
 import type { DragProps, Job, Run } from "../../types";
 import { fmtShortTz, relativeTime } from "../../utils/time";
 import { describeLocal, displayTzOf, parseSchedule } from "./schedule";
-import { lastLine, LINE_CLS, LINE_ICON, targetOf } from "./shared";
+import { lastLine, LINE_CLS, LINE_ICON, targetOf, writebackBadge } from "./shared";
 
 type Props = {
   job: Job;
@@ -24,6 +24,7 @@ export default function JobRow({ job, lastRun, triggering, onToggle, onTrigger, 
   const dTz = displayTzOf(scheduleJson, job.timezone); // 「下次运行」与调度列同时区
   const line = lastLine(job, lastRun);
   const LineIcon = line && LINE_ICON[line.tone];
+  const wb = writebackBadge(job);
 
   return (
     <tr data-drag-id={job.id}
@@ -66,6 +67,7 @@ export default function JobRow({ job, lastRun, triggering, onToggle, onTrigger, 
         ) : (
           <span className="text-fg-subtle">—</span>
         )}
+        {wb && <div className="mt-1"><Badge tone={wb.tone}>{wb.text}</Badge></div>}
       </td>
       <td className="p-3 text-center">
         {/* fail_streak>0 且停用 = 调度器自动停的（手动启停会清零计数） */}

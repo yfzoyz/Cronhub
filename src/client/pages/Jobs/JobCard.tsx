@@ -4,7 +4,7 @@ import { cx } from "../../ui/styles";
 import type { DragProps, Job, Run } from "../../types";
 import { fmtShortTz, relativeTime } from "../../utils/time";
 import { describeLocal, displayTzOf, parseSchedule } from "./schedule";
-import { lastLine, LINE_CLS, LINE_ICON, targetOf } from "./shared";
+import { lastLine, LINE_CLS, LINE_ICON, targetOf, writebackBadge } from "./shared";
 
 type Props = {
   job: Job;
@@ -25,6 +25,7 @@ export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger,
   const dTz = displayTzOf(scheduleJson, job.timezone); // 「下次运行」与调度列同时区
   const line = lastLine(job, lastRun);
   const LineIcon = line && LINE_ICON[line.tone];
+  const wb = writebackBadge(job);
 
   return (
     // 卡片内有按钮，整卡 hover 只提边框不做底色变化，避免噪音
@@ -63,6 +64,8 @@ export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger,
           <span className="min-w-0 truncate tabular-nums">{line.text}</span>
         </div>
       )}
+
+      {wb && <div><Badge tone={wb.tone}>{wb.text}</Badge></div>}
 
       <div className="mt-auto flex items-center justify-between gap-2 border-t border-border pt-3">
         <div className="flex items-center gap-2">
