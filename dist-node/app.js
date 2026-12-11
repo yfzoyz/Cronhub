@@ -5075,6 +5075,32 @@ function isValidRef(ref) {
   return SLUG_RE.test(ref) && !ref.startsWith(".") && !ref.includes("..") && !ref.endsWith(".lock");
 }
 
+// src/server/report-status.ts
+var REPORT_GRACE_MS = 5 * 6e4;
+var REPORT_UNTRACKED_GRACE_MS = 2 * 36e5;
+async function writebackTrackedSince(env2) {
+  const row = await env2.DB.prepare("SELECT applied_at FROM schema_migrations WHERE id=11").first();
+  return row?.applied_at ?? 0;
+}
+function writebackStatus(job, latestRun, now, trackedSince = 0) {
+  let type = "";
+  try {
+    type = JSON.parse(job.schedule_json).type ?? "";
+  } catch {
+  }
+  if (type !== "script") return null;
+  if (!latestRun) {
+    return job.last_report_at ? { state: "reported", reported_at: job.last_report_at } : { state: "never", reported_at: null };
+  }
+  const reportedAt = latestRun.reported_at ?? (job.last_report_at != null && job.last_report_at >= latestRun.triggered_at ? job.last_report_at : null);
+  if (reportedAt != null) return { state: "reported", reported_at: reportedAt };
+  if (latestRun.triggered_at < trackedSince) return { state: "never", reported_at: null };
+  if (latestRun.gh_state === "waiting" || latestRun.gh_state === "running")
+    return { state: "waiting", reported_at: null };
+  const deadline = latestRun.gh_completed_at != null ? latestRun.gh_completed_at + REPORT_GRACE_MS : latestRun.triggered_at + REPORT_UNTRACKED_GRACE_MS;
+  return { state: now <= deadline ? "waiting" : "missing", reported_at: null };
+}
+
 // src/server/routes/jobs.ts
 var jobRoutes = new Hono2();
 async function findMissingIds(env2, table, ids) {
@@ -5167,7 +5193,21 @@ jobRoutes.get("/", async (c) => {
   const rows = await c.env.DB.prepare(
     "SELECT j.*, a.name AS account_name FROM jobs j LEFT JOIN accounts a ON j.account_id=a.id ORDER BY j.enabled DESC, j.sort_order ASC, j.id DESC"
   ).all();
-  return c.json({ ok: true, data: rows.results ?? [] });
+  const jobs = rows.results ?? [];
+  const now = Date.now();
+  const trackedSince = jobs.length ? await writebackTrackedSince(c.env) : 0;
+  const data = [];
+  for (const job of jobs) {
+    let writeback = writebackStatus(job, null, now, trackedSince);
+    if (writeback) {
+      const latest = await c.env.DB.prepare(
+        "SELECT triggered_at, gh_state, gh_completed_at, reported_at FROM runs WHERE job_id=? ORDER BY triggered_at DESC, id DESC LIMIT 1"
+      ).bind(job.id).first();
+      writeback = writebackStatus(job, latest, now, trackedSince);
+    }
+    data.push({ ...job, writeback });
+  }
+  return c.json({ ok: true, data });
 });
 jobRoutes.post("/", async (c) => {
   const body = await parseJsonObject(c);
@@ -6138,9 +6178,9 @@ runRoutes.get("/", async (c) => {
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
   const cnt = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM runs r ${where}`).bind(...binds).first();
   const rows = await c.env.DB.prepare(
-    `SELECT r.*, j.name AS job_name FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC, r.id DESC LIMIT ? OFFSET ?`
+    `SELECT r.*, j.name AS job_name, json_extract(j.schedule_json, '$.type') AS job_schedule_type FROM runs r LEFT JOIN jobs j ON r.job_id=j.id ${where} ORDER BY r.triggered_at DESC, r.id DESC LIMIT ? OFFSET ?`
   ).bind(...binds, PAGE_SIZE, offset).all();
-  return c.json({ ok: true, data: { total: cnt?.cnt ?? 0, page, rows: rows.results ?? [] } });
+  return c.json({ ok: true, data: { total: cnt?.cnt ?? 0, page, rows: rows.results ?? [], writeback_since: await writebackTrackedSince(c.env) } });
 });
 registerRetentionRoutes(runRoutes, {
   key: KEY_RUNS_RETENTION,
@@ -6563,7 +6603,13 @@ reportRoutes.post("/", async (c) => {
   }
   if (ruleType !== "script")
     return c.json({ ok: false, error: `\u4EFB\u52A1\u300C${job.name}\u300D\u7684\u8C03\u5EA6\u7C7B\u578B\u4E0D\u662F\u811A\u672C\u56DE\u5199\uFF08\u5F53\u524D ${ruleType || "\u672A\u77E5"}\uFF09\uFF0C\u62D2\u7EDD\u56DE\u5199` }, 400);
-  await c.env.DB.prepare("UPDATE jobs SET next_run_at=?, updated_at=? WHERE id=?").bind(ts, now, job.id).run();
+  await c.env.DB.prepare("UPDATE jobs SET next_run_at=?, last_report_at=?, updated_at=? WHERE id=?").bind(ts, now, now, job.id).run();
+  const latest = await c.env.DB.prepare(
+    "SELECT id FROM runs WHERE job_id=? AND triggered_at<=? ORDER BY triggered_at DESC, id DESC LIMIT 1"
+  ).bind(job.id, now).first();
+  if (latest) {
+    await c.env.DB.prepare("UPDATE runs SET reported_at=?, reported_next_run_at=? WHERE id=?").bind(now, ts, latest.id).run();
+  }
   return c.json({ ok: true, data: { job_id: job.id, next_run_at: ts } });
 });
 var report_default = reportRoutes;
@@ -6855,6 +6901,19 @@ var MIGRATIONS = [
     statements: [
       "ALTER TABLE jobs ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
       "UPDATE jobs SET sort_order = -id"
+    ]
+  },
+  {
+    // 脚本回写落账：/api/report 成功时记回写时刻（jobs 最近一次 + runs 该轮
+    // 回写时刻与回写的下次运行时间），任务列表据此现算已回写/等待/未回写
+    // （见 report-status.ts）。列均可空，旧备份恢复后迁移补列即可；本迁移的
+    // applied_at 同时作「落账功能上线时刻」，此前的运行不判未回写。
+    id: 11,
+    name: "script-writeback-ledger",
+    statements: [
+      "ALTER TABLE jobs ADD COLUMN last_report_at INTEGER",
+      "ALTER TABLE runs ADD COLUMN reported_at INTEGER",
+      "ALTER TABLE runs ADD COLUMN reported_next_run_at INTEGER"
     ]
   }
 ];
