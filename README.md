@@ -187,6 +187,8 @@ on:
 
 被触发的 workflow 文件必须存在于目标仓库默认分支。故障排查：404 = 仓库 / workflow 不存在或 PAT 无权限；422 = ref 不存在或缺少触发器声明；403 = PAT 权限不足。
 
+表单字段逐项说明与可照抄的参考示例（无参数 / 带 inputs / repository_dispatch 事件 + payload）见 [TRIGGERS.md](TRIGGERS.md)。
+
 ### 通知渠道与自动停用
 
 账户菜单 →「通知设置」：添加渠道（企业微信 / 飞书 / Telegram / Bark / 钉钉 / PushPlus / Server酱 / PushMe / Gotify / ntfy / 通用 Webhook 共 11 种，两步式选择后按类型填字段，保存时拼成后端单 URL，可单独「测试」）；设置连续失败自动停用阈值（0 = 不停用）。
@@ -271,6 +273,8 @@ npm run build:node  # serv00/ct8 预构建：dist-node/app.js + dist-node/public
 ## 更新记录
 
 最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
+
+- 2026-12-11 23:25 — 新增触发方式使用文档 [TRIGGERS.md](TRIGGERS.md)：workflow_dispatch / repository_dispatch 怎么选、表单字段逐项（Workflow 列表与手填、分支 / Ref、event_type、inputs / payload）、三个可照抄的参考示例（无参数、带 inputs、事件 + 自由 payload）与常见报错对照。README「触发方式」一节加链接。纯文档，不发版。
 
 - 2026-12-11 21:02 — WRITEBACK.md 回写步示例同步黄色警告标注：回写失败打 `::warning`（运行页顶部可见）但不标红，校验服务端返回 `ok:true`。
 
