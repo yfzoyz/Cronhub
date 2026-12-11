@@ -274,7 +274,7 @@ npm run build:node  # serv00/ct8 预构建：dist-node/app.js + dist-node/public
 
 最新在前，时间均为北京时间。约定：每次更新分支，先在这里加一条记录再推送。
 
-- 2026-12-11 23:57 — 参数控件直接显示 yml 里写的名字（description 作标题，不再露键名、也不再在控件下重复一行说明）；没写 description 的参数才退回显示键名。
+- 2026-12-11 23:57 — 参数控件直接显示 yml 里写的名字（description 作标题，不再露键名、也不再在控件下重复一行说明）；没写 description 的参数才退回显示键名。随后发 v1.0.8.26 并站内升级部署。
 
 - 2026-12-11 23:41 — workflow_dispatch 参数改下拉式填写：新增 `GET /api/github/workflow-inputs`（按账号/仓库/workflow/分支拉 yml 解析 `on.workflow_dispatch.inputs`，服务端加 `yaml` 库），任务表单选完 workflow 自动出控件（choice 下拉 / boolean 开关 / string·number 输入框，预填默认、description 作说明、必填未填挡保存），JSON 由面板拼、数据库不改。兜底：无参数一行提示；yml 读不到/解析失败退回手写 JSON + 原因 + 重试；「改为手动 JSON / 从参数选择」可切换；老任务存量 JSON 对得上声明才回填控件，对不上停手写模式不丢键；主动换 workflow/分支才清旧值，编辑初次加载不清。repository_dispatch 无声明可读，保留 JSON 框并加格式提示。TRIGGERS.md 同步。测试 266/266、typecheck、build:node、产物启动冒烟通过（GitHub 实机拉 yml 待部署后点验）；dist-node/app.js +268KB（yaml 库）。随后发 v1.0.8.25 并站内升级部署。
 
