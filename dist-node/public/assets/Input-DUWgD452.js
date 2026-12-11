@@ -1,1 +1,0 @@
-import{j as t,b as n,v as e,F as i,w as c}from"./index-BpQpDgjc.js";function u({invalid:a,bare:r,className:s,...o}){return t.jsx("input",{"aria-invalid":a||void 0,className:n(r?i:c,a&&e,s),...o})}export{u as I};

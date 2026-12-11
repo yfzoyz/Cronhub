@@ -104,7 +104,7 @@ export default function Dashboard() {
       <PageHeader title="仪表盘" description="定时任务的运行概况与接下来的触发计划。" />
 
       {/* 移动端紧凑排：6 列网格，上排 3 张小卡（账号/任务/监控）+ 下排 2 张
-          （今日运行/成功率），三排变两排；sm 以上恢复原排版，桌面端不动 */}
+          （今日运行/成功率）；sm 以上恢复原排版，桌面端不动 */}
       <div aria-busy={stats === null && !statsError} className="mb-3 grid grid-cols-6 gap-2 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-5">
         {statsError && stats === null ? (
           <div className="col-span-full flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">
@@ -118,6 +118,18 @@ export default function Dashboard() {
               const v = stats[c.key as keyof Stats] as number | null;
               const tinted = c.tint?.(stats) ?? false;
               const sub = c.sub?.(stats) ?? null;
+              // 小屏副行跟数字同行，文案缩短才放得下；桌面端仍是完整副行
+              const shortSub = c.key === "total_jobs"
+                ? (stats.enabled_jobs === stats.total_jobs ? "全启用" : `启用 ${stats.enabled_jobs}`)
+                : c.key === "total_monitors"
+                  ? (stats.down_monitors > 0 ? `故障 ${stats.down_monitors}` : "正常")
+                  : c.key === "success_rate_7d"
+                    ? (stats.gh_done_7d > 0 ? `${stats.gh_done_7d} 次` : "暂无执行")
+                    : sub;
+              const subText = (<>
+                <span className="sm:hidden">{shortSub}</span>
+                <span className="hidden sm:inline">{sub}</span>
+              </>);
               const subHot = c.subDanger?.(stats) ?? false;
               const subTo = c.subTo?.(stats) ?? null;
               const to = c.to?.(stats) ?? null;
@@ -128,22 +140,24 @@ export default function Dashboard() {
                   <div className="flex items-center gap-1.5 text-xs text-fg-muted">
                     {c.icon}<span>{c.label}</span>
                   </div>
-                  <p className={cx("mt-1 text-xl font-semibold tabular-nums sm:mt-2 sm:text-2xl")}>
-                    {v === null ? "—" : v}{c.suffix ?? ""}
-                  </p>
-                  {sub !== null && (subTo ? (
-                    <Link to={subTo}
-                      className={cx("relative z-10 mt-0.5 inline-flex items-center gap-1 text-[11px] hover:underline sm:mt-1 sm:text-xs", subHot && "text-danger")}>
-                      {sub}<ArrowRight className="size-3" />
-                    </Link>
-                  ) : (
-                    <p className={cx("mt-0.5 text-[11px] sm:mt-1 sm:text-xs", subHot ? "text-danger" : "text-fg-subtle")}>{sub}</p>
-                  ))}
+                  <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 sm:mt-2 sm:block">
+                    <p className="text-xl font-semibold tabular-nums max-sm:leading-7 sm:text-2xl">
+                      {v === null ? "—" : v}{c.suffix ?? ""}
+                    </p>
+                    {sub !== null && (subTo ? (
+                      <Link to={subTo}
+                        className={cx("relative z-10 inline-flex items-center gap-1 text-[11px] hover:underline sm:mt-1 sm:text-xs", subHot && "text-danger")}>
+                        {subText}<ArrowRight className="size-3" />
+                      </Link>
+                    ) : (
+                      <p className={cx("text-[11px] sm:mt-1 sm:text-xs", subHot ? "text-danger" : "text-fg-subtle")}>{subText}</p>
+                    ))}
+                  </div>
                 </>
               );
               return (
                 <div key={c.key} className={cx(
-                  "relative rounded-xl border p-3 sm:p-4",
+                  "relative rounded-xl border px-3 py-2.5 sm:p-4",
                   i < 3 ? "col-span-2" : "col-span-3", "sm:col-span-1",
                   tinted ? "border-danger/40 bg-danger-soft"
                     : "border-border bg-panel",
@@ -165,13 +179,14 @@ export default function Dashboard() {
         const hb = stats.scheduler_last_run_at;
         const stale = hb === null || Date.now() - hb > HEARTBEAT_STALE_MS;
         return (
-          <p className={cx("mb-8 flex items-center gap-1.5 text-xs", stale ? "text-danger" : "text-fg-subtle")}>
+          <p className={cx("mb-5 flex items-center max-sm:flex-wrap gap-1.5 text-xs sm:mb-8", stale ? "text-danger" : "text-fg-subtle")}>
             {stale ? <CircleAlert className="size-3.5 shrink-0" /> : <Activity className="size-3.5 shrink-0" />}
             {hb === null
               ? "调度器尚未运行过"
               : `调度器 ${relativeTime(Math.min(hb, Date.now()))}活动${stale ? "，定时触发可能已停止" : ""}`}
-            <span className="text-fg-subtle">
-              · 保活：外部监控每分钟访问 <code className="font-mono">{window.location.origin}/api/auth/me</code>（期望 401）
+            {/* 保活长链接手机上太占位：正常时小屏不显示，调度停了才露出来方便排查 */}
+            <span className={cx("text-fg-subtle", !stale && "hidden sm:inline")}>
+              · 保活：外部监控每分钟访问 <code className="font-mono max-sm:break-all">{window.location.origin}/api/auth/me</code>（期望 401）
             </span>
           </p>
         );
