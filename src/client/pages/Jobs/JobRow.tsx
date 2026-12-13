@@ -49,7 +49,10 @@ export default function JobRow({ job, lastRun, triggering, onToggle, onTrigger, 
       </td>
       <td className="p-3 text-xs whitespace-nowrap">
         <div className="text-fg-muted">{schedule}</div>
-        {job.enabled === 1 ? (
+        {job.enabled === 1 && scheduleJson.type === "manual" ? (
+          // 不定时没有下次时间（next_run_at 是远期哨兵，不露）
+          <div className="mt-0.5 text-fg-muted">手动 / 联动触发</div>
+        ) : job.enabled === 1 ? (
           <div className="mt-0.5 tabular-nums text-fg-muted">
             下次 {fmtShortTz(job.next_run_at, dTz)}{" "}
             <span className="text-fg-subtle">{relativeTime(job.next_run_at)}</span>

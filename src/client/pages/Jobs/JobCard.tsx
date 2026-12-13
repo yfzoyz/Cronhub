@@ -49,13 +49,19 @@ export default function JobCard({ job, lastRun, triggering, onToggle, onTrigger,
         <span className="inline-flex items-center gap-1.5">
           <Timer className="size-3.5 shrink-0" aria-hidden />{schedule}
         </span>
-        {job.enabled === 1 && (
+        {job.enabled === 1 && (scheduleJson.type === "manual" ? (
+          // 不定时没有下次时间（next_run_at 是远期哨兵，不露）；调度描述已是「不定时」
+          <span className="inline-flex items-center gap-1.5">
+            <ArrowRight className="size-3.5 shrink-0" aria-hidden />
+            手动 / 联动触发
+          </span>
+        ) : (
           <span className="inline-flex items-center gap-1.5 tabular-nums">
             <ArrowRight className="size-3.5 shrink-0" aria-hidden />
             下次 {fmtShortTz(job.next_run_at, dTz)}
             <span className="text-fg-subtle">{relativeTime(job.next_run_at)}</span>
           </span>
-        )}
+        ))}
       </div>
 
       {line && LineIcon && (

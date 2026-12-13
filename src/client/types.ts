@@ -51,7 +51,7 @@ export const CHANNEL_TYPE_LABEL: Record<Channel["type"], string> = {
 };
 
 export type Schedule = {
-  type: "cron" | "interval" | "script";
+  type: "cron" | "interval" | "script" | "manual";
   expr?: string;
   /** cron 随机间隔（分钟）：基准时刻前后 N 分钟内随机触发，0/缺省 = 不随机 */
   jitter_minutes?: number;

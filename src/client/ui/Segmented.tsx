@@ -20,7 +20,8 @@ export function Segmented<T extends string>({ value, onChange, options, label }:
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
           className={cx(
-            "rounded-md px-3 py-1.5 text-sm whitespace-nowrap",
+            // 窄屏收内边距/字号：调度类型四个 tab（间隔/cron 表达式/脚本回写/不定时）一行放得下
+            "rounded-md px-2.5 py-1.5 text-[13px] whitespace-nowrap sm:px-3 sm:text-sm",
             "transition-colors duration-fast ease-smooth",
             focusRing,
             // 选中态用 fg 的浅底而不是 bg-panel：surface 容器上白底加淡阴影

@@ -15,7 +15,7 @@ type Props = {
   onTimezoneChange: (tz: string) => void;
   /** 把 /api/cron/preview 的报错上报给表单，用于禁用保存按钮 */
   onError: (msg: string | null) => void;
-  /** 允许的调度类型；缺省全部三种（任务表单用）。监控只开放 interval + cron。 */
+  /** 允许的调度类型；缺省全部四种（任务表单用）。监控只开放 interval + cron。 */
   types?: Array<Schedule["type"]>;
   /** cron 随机间隔输入（任务与监控表单都开） */
   cronJitter?: boolean;
@@ -25,6 +25,7 @@ const TABS: { type: Schedule["type"]; label: string }[] = [
   { type: "interval", label: "间隔" },
   { type: "cron", label: "cron 表达式" },
   { type: "script", label: "脚本回写" },
+  { type: "manual", label: "不定时" },
 ];
 
 // number 输入的原生步进箭头既占宽度又与整体风格不符，隐藏之（键盘上下键仍可步进）
@@ -50,8 +51,9 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
 
   const key = JSON.stringify(value);
   useEffect(() => {
-    // 脚本回写类型没有可预览的规则时间：下次运行由脚本回写决定，跳过预览请求
-    if (value.type === "script") {
+    // 脚本回写 / 不定时没有可预览的规则时间：前者由脚本回写决定，后者
+    // 根本不自动触发，都跳过预览请求（也不报错、不挡保存）
+    if (value.type === "script" || value.type === "manual") {
       setPreview([]);
       setErr("");
       onError(null);
@@ -91,12 +93,13 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
           onChange={type => onChange(
             type === "cron" ? { type: "cron", expr: "30 3 * * *" }
               : type === "script" ? { type: "script", fallback_hours: 24 }
+              : type === "manual" ? { type: "manual" }
               : EMPTY_SCHEDULE,
           )}
         />
       </div>
 
-      {value.type === "script" ? (
+      {value.type === "manual" ? null : value.type === "script" ? (
         // 脚本回写：下次运行时间由被触发的脚本经 POST /api/report 回写，
         // 这里只配回写缺失时的兜底间隔（派发时先占位，脚本回写后覆盖）。
         <div className={cx(
@@ -225,7 +228,12 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
       {/* 预览做成内嵌的「读数」面板：比控件低一级的面貌，把排布收拢成
           「选择 → 输入 → 读数」三段 */}
       <div className="mt-3 rounded-lg bg-surface px-3 py-2.5 text-xs">
-        {value.type === "script" ? (
+        {value.type === "manual" ? (
+          <p className="text-fg-muted">
+            不定时触发：调度器不会自动运行这个任务，只靠任务列表的「立即触发」按钮，
+            或在监控里把它设为离线 / 恢复联动任务时触发。
+          </p>
+        ) : value.type === "script" ? (
           <p className="text-fg-muted">
             下次运行时间由脚本回写决定：脚本运行结束后调用
             <span className="font-mono"> POST /api/report </span>

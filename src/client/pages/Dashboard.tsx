@@ -92,10 +92,11 @@ export default function Dashboard() {
   // 自动刷新：统计/最近运行/即将运行每 30 秒重拉，页面不可见时暂停
   useAutoRefresh(load, 30_000);
 
-  // 只看已启用的任务，按下次触发时间升序；filter 已产生新数组，sort 不会动 state
+  // 只看已启用的定时任务（不定时没有下次时间，next_run_at 是哨兵，排除），
+  // 按下次触发时间升序；filter 已产生新数组，sort 不会动 state
   const upcoming = jobs === null
     ? null
-    : jobs.filter(j => j.enabled === 1)
+    : jobs.filter(j => j.enabled === 1 && parseSchedule(j.schedule_json).type !== "manual")
         .sort((a, b) => a.next_run_at - b.next_run_at)
         .slice(0, UPCOMING_LIMIT);
 
