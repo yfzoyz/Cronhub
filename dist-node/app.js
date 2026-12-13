@@ -11767,7 +11767,7 @@ function computeNextRun(rule, plannedAt, rand = Math.random, tz, opts) {
 }
 var UNIT_NAME = { m: "\u5206\u949F", h: "\u5C0F\u65F6", d: "\u5929", s: "\u79D2" };
 function describeSchedule(rule) {
-  if (rule.type === "manual") return "\u4E0D\u5B9A\u65F6";
+  if (rule.type === "manual") return "\u5B9A\u65F6\u5DF2\u5173\u95ED";
   if (rule.type === "script") return "\u811A\u672C\u56DE\u5199";
   if (rule.type === "cron")
     return rule.jitter_minutes ? `cron ${rule.expr} \xB1${rule.jitter_minutes} \u5206\u949F\u968F\u673A` : `cron ${rule.expr}`;
