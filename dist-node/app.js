@@ -11678,6 +11678,7 @@ function nextInZone(f, expr, fromMs, tz) {
 }
 
 // src/server/schedule.ts
+var MANUAL_NEXT_RUN_AT = Date.UTC(9999, 0, 1);
 var UNIT_MS = { m: 6e4, h: 36e5, d: 864e5, s: 1e3 };
 function isValidTimezone(tz) {
   try {
@@ -11731,15 +11732,19 @@ function validateSchedule(input) {
     }
     return { ok: false, error: "\u95F4\u9694\u6A21\u5F0F\u5FC5\u987B\u662F fixed / random" };
   }
+  if (r.type === "manual") {
+    return { ok: true, rule: { type: "manual" } };
+  }
   if (r.type === "script") {
     const fallback = r.fallback_hours === void 0 ? 24 : Number(r.fallback_hours);
     if (!Number.isInteger(fallback) || fallback < 1 || fallback > 720)
       return { ok: false, error: "\u811A\u672C\u56DE\u5199\u515C\u5E95\u95F4\u9694\u5FC5\u987B\u662F 1-720 \u7684\u6574\u6570\uFF08\u5C0F\u65F6\uFF09" };
     return { ok: true, rule: { type: "script", fallback_hours: fallback } };
   }
-  return { ok: false, error: "\u8C03\u5EA6\u7C7B\u578B\u5FC5\u987B\u662F cron / interval / script" };
+  return { ok: false, error: "\u8C03\u5EA6\u7C7B\u578B\u5FC5\u987B\u662F cron / interval / script / manual" };
 }
 function computeNextRun(rule, plannedAt, rand = Math.random, tz, opts) {
+  if (rule.type === "manual") return MANUAL_NEXT_RUN_AT;
   if (rule.type === "script") return plannedAt + rule.fallback_hours * 36e5;
   if (rule.type === "cron") {
     const jitterMs = (rule.jitter_minutes ?? 0) * 6e4;
@@ -11762,6 +11767,7 @@ function computeNextRun(rule, plannedAt, rand = Math.random, tz, opts) {
 }
 var UNIT_NAME = { m: "\u5206\u949F", h: "\u5C0F\u65F6", d: "\u5929", s: "\u79D2" };
 function describeSchedule(rule) {
+  if (rule.type === "manual") return "\u4E0D\u5B9A\u65F6";
   if (rule.type === "script") return "\u811A\u672C\u56DE\u5199";
   if (rule.type === "cron")
     return rule.jitter_minutes ? `cron ${rule.expr} \xB1${rule.jitter_minutes} \u5206\u949F\u968F\u673A` : `cron ${rule.expr}`;
@@ -11769,6 +11775,7 @@ function describeSchedule(rule) {
   return `\u6BCF ${rule.min}~${rule.max} ${UNIT_NAME[rule.unit]}\uFF08\u968F\u673A\uFF09`;
 }
 function previewRuns(rule, count = 5, tz) {
+  if (rule.type === "manual") return [];
   const out = [];
   let t = Date.now();
   for (let i = 0; i < count; i++) {
@@ -12314,6 +12321,12 @@ async function runDueJobs(env2, now = Date.now(), ctx2) {
         await env2.DB.prepare(
           "UPDATE jobs SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1"
         ).bind(now + 30 * 6e4, now, job.id, job.next_run_at).run();
+        return;
+      }
+      if (v.rule.type === "manual") {
+        await env2.DB.prepare(
+          "UPDATE jobs SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1"
+        ).bind(MANUAL_NEXT_RUN_AT, now, job.id, job.next_run_at).run();
         return;
       }
       let newNext = computeNextRun(v.rule, job.next_run_at, Math.random, job.timezone ?? void 0, { fromActual: true });
@@ -12966,7 +12979,7 @@ function nextProbeAt(monitor, now) {
     return { kind: "invalid" };
   }
   const v = validateSchedule(parsed);
-  if (!v.ok || v.rule.type === "script") return { kind: "invalid" };
+  if (!v.ok || v.rule.type === "script" || v.rule.type === "manual") return { kind: "invalid" };
   let next = computeNextRun(v.rule, monitor.next_run_at, Math.random, monitor.timezone ?? void 0, { fromActual: true });
   if (next <= now) next = computeNextRun(v.rule, now, Math.random, monitor.timezone ?? void 0);
   return { kind: "ok", nextRunAt: next };
@@ -13210,6 +13223,7 @@ function validateMonitorBody(body, existingScheduleJson) {
     const v = validateSchedule(parsed);
     if (!v.ok) return { ok: false, error: v.error };
     if (v.rule.type === "script") return { ok: false, error: "\u76D1\u63A7\u4E0D\u652F\u6301\u811A\u672C\u56DE\u5199\u8C03\u5EA6" };
+    if (v.rule.type === "manual") return { ok: false, error: "\u76D1\u63A7\u4E0D\u652F\u6301\u4E0D\u5B9A\u65F6\u8C03\u5EA6" };
     schedule_json = JSON.stringify(v.rule);
   }
   const fail_threshold = body.fail_threshold === void 0 || body.fail_threshold === null || body.fail_threshold === "" ? 1 : Number(body.fail_threshold);
