@@ -236,7 +236,10 @@ jobRoutes.post("/:id/trigger", async (c) => {
   if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   const result = await triggerJobOnce(c.env, id, "manual");
   if ("notFound" in result) return c.json({ ok: false, error: "任务不存在" }, 404);
-  if (!result.ok) return c.json({ ok: false, error: result.error ?? "触发失败" }, 502);
+  // 不用 502：站点前面套 Cloudflare 时，源站 502 可能被换成 CF 的 HTML
+  // 错误页，前端只剩「响应解析失败」，GitHub 的真实原因（如 workflow
+  // 已禁用）就看不到了。400 能原样透传 JSON 报错。
+  if (!result.ok) return c.json({ ok: false, error: result.error ?? "触发失败" }, 400);
   return c.json({ ok: true, data: null });
 });
 

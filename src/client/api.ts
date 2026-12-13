@@ -19,7 +19,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     location.href = "/login";
     throw new Error("未登录");
   }
-  const json = (await res.json().catch(() => ({ ok: false, error: "响应解析失败" }))) as ApiResp<T>;
+  const json = (await res.json().catch(
+    () => ({ ok: false, error: `响应解析失败（HTTP ${res.status}）` }),
+  )) as ApiResp<T>;
   if (!json.ok) throw new Error(json.error);
   return json.data;
 }
