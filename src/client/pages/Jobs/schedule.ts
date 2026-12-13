@@ -94,7 +94,7 @@ export function parseSchedule(json: string): Schedule {
 
 /** 调度规则的紧凑描述（不含时区标注，仪表盘窄列用）：类型词统一前置 */
 export function describeRule(s: Schedule): string {
-  if (s.type === "manual") return "不定时";
+  if (s.type === "manual") return "定时已关闭";
   if (s.type === "script") return "脚本回写";
   if (s.type === "cron") {
     const base = s.expr ? `cron ${s.expr}` : "cron";

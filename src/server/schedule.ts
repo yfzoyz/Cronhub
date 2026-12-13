@@ -141,7 +141,7 @@ export function computeNextRun(
 const UNIT_NAME: Record<Unit, string> = { m: "分钟", h: "小时", d: "天", s: "秒" };
 
 export function describeSchedule(rule: ScheduleRule): string {
-  if (rule.type === "manual") return "不定时";
+  if (rule.type === "manual") return "定时已关闭";
   if (rule.type === "script") return "脚本回写";
   if (rule.type === "cron")
     return rule.jitter_minutes ? `cron ${rule.expr} ±${rule.jitter_minutes} 分钟随机` : `cron ${rule.expr}`;

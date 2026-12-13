@@ -20,8 +20,8 @@ describe("manual schedule rule", () => {
     expect(computeNextRun({ type: "manual" }, 0)).toBe(MANUAL_NEXT_RUN_AT);
   });
 
-  it("describe 显示「不定时」，preview 为空", () => {
-    expect(describeSchedule({ type: "manual" })).toBe("不定时");
+  it("describe 显示「定时已关闭」，preview 为空", () => {
+    expect(describeSchedule({ type: "manual" })).toBe("定时已关闭");
     expect(previewRuns({ type: "manual" })).toEqual([]);
   });
 
