@@ -12653,7 +12653,7 @@ jobRoutes.post("/:id/trigger", async (c) => {
   if (id === null) return c.json({ ok: false, error: "id \u5FC5\u987B\u662F\u6B63\u6574\u6570" }, 400);
   const result = await triggerJobOnce(c.env, id, "manual");
   if ("notFound" in result) return c.json({ ok: false, error: "\u4EFB\u52A1\u4E0D\u5B58\u5728" }, 404);
-  if (!result.ok) return c.json({ ok: false, error: result.error ?? "\u89E6\u53D1\u5931\u8D25" }, 502);
+  if (!result.ok) return c.json({ ok: false, error: result.error ?? "\u89E6\u53D1\u5931\u8D25" }, 400);
   return c.json({ ok: true, data: null });
 });
 jobRoutes.delete("/:id", async (c) => {
