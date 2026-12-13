@@ -419,7 +419,7 @@ type NextProbe =
 
 /**
  * 按 schedule_json 算下次探测时间（与任务调度同规则，cron 按 monitor.timezone
- * 算墙上时间；script 不支持，视为损坏）。算出的时间仍在过去（停机/漏跑积压）
+ * 算墙上时间；script / manual 不支持，视为损坏）。算出的时间仍在过去（停机/漏跑积压）
  * 时从 now 重算快进，本轮立即补探一次，之后恢复正常节奏。
  */
 export function nextProbeAt(
@@ -434,7 +434,7 @@ export function nextProbeAt(
     return { kind: "invalid" };
   }
   const v = validateSchedule(parsed);
-  if (!v.ok || v.rule.type === "script") return { kind: "invalid" };
+  if (!v.ok || v.rule.type === "script" || v.rule.type === "manual") return { kind: "invalid" };
   let next = computeNextRun(v.rule, monitor.next_run_at, Math.random, monitor.timezone ?? undefined, { fromActual: true });
   if (next <= now) next = computeNextRun(v.rule, now, Math.random, monitor.timezone ?? undefined);
   return { kind: "ok", nextRunAt: next };

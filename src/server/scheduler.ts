@@ -1,4 +1,4 @@
-import { computeNextRun, validateSchedule } from "./schedule";
+import { computeNextRun, MANUAL_NEXT_RUN_AT, validateSchedule } from "./schedule";
 import { decryptText } from "./crypto";
 import { triggerGithub } from "./github";
 import { notifyAccountInvalid, notifyJobAutoPaused, notifyJobFailed, notifyTargets, sendNotifications, getChannels, type ChannelRow, type QueuedNotification } from "./notify";
@@ -121,6 +121,15 @@ export async function runDueJobs(
         await env.DB.prepare(
           "UPDATE jobs SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1",
         ).bind(now + 30 * 60_000, now, job.id, job.next_run_at).run();
+        return;
+      }
+      if (v.rule.type === "manual") {
+        // 不定时任务永不由调度器派发。正常 next_run_at 是远期哨兵、根本
+        // 不会到期；走到这里说明哨兵被改坏/旧数据异常，把它推回哨兵后
+        // 跳过，绝不误触发（手动/联动走 triggerJobOnce，不经这里）。
+        await env.DB.prepare(
+          "UPDATE jobs SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=? AND enabled=1",
+        ).bind(MANUAL_NEXT_RUN_AT, now, job.id, job.next_run_at).run();
         return;
       }
       // 基于原计划时间累加，避免累积漂移；若算出的时间仍在过去（停机/漏跑积压），

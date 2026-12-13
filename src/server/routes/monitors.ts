@@ -110,7 +110,8 @@ export function validateMonitorBody(body: Record<string, unknown>, existingSched
     return { ok: false, error: "超时时间应为 1-30 秒" };
   }
 
-  // 探测调度：与任务共用 schedule.ts 规则（cron / interval；script 不支持）。
+  // 探测调度：与任务共用 schedule.ts 规则（cron / interval；script 与
+  // manual 不支持——监控必须自己定时探测，没有「不定时」的监控）。
   // 未传时：新建默认固定 5 分钟，更新沿用已有规则。
   let schedule_json: string;
   if (body.schedule_json === undefined || body.schedule_json === null || body.schedule_json === "") {
@@ -127,6 +128,7 @@ export function validateMonitorBody(body: Record<string, unknown>, existingSched
     const v = validateSchedule(parsed);
     if (!v.ok) return { ok: false, error: v.error };
     if (v.rule.type === "script") return { ok: false, error: "监控不支持脚本回写调度" };
+    if (v.rule.type === "manual") return { ok: false, error: "监控不支持不定时调度" };
     schedule_json = JSON.stringify(v.rule);
   }
 

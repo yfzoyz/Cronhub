@@ -12,7 +12,17 @@ export type ScheduleRule =
   // （如续期脚本按 VPS 到期日算出的精确时间）。调度器派发时先按
   // fallback_hours 写一个临时时间占位，脚本回写后覆盖；回写缺失（脚本
   // 崩溃/未配置）时按兜底间隔再次触发，永不断链。
-  | { type: "script"; fallback_hours: number };
+  | { type: "script"; fallback_hours: number }
+  // 不定时：任务只建不自动触发，靠手动触发按钮或监控联动触发，
+  // 调度器永不派发（next_run_at 用远期哨兵占位，见 MANUAL_NEXT_RUN_AT）。
+  | { type: "manual" };
+
+/**
+ * 不定时任务的 next_run_at 哨兵：jobs.next_run_at 是 NOT NULL，不改库，
+ * 用远期时间占位让调度器永不到期；显示层按 schedule 类型判断，
+ * 显示「不定时」而不是这个时间，哨兵值不露给用户。
+ */
+export const MANUAL_NEXT_RUN_AT = Date.UTC(9999, 0, 1);
 
 const UNIT_MS: Record<Unit, number> = { m: 60_000, h: 3_600_000, d: 86_400_000, s: 1_000 };
 
@@ -77,13 +87,17 @@ export function validateSchedule(input: unknown): { ok: true; rule: ScheduleRule
     }
     return { ok: false, error: "间隔模式必须是 fixed / random" };
   }
+  if (r.type === "manual") {
+    // 只认 type，多余字段直接丢弃（归一化入库，与其他类型同口径）
+    return { ok: true, rule: { type: "manual" } };
+  }
   if (r.type === "script") {
     const fallback = r.fallback_hours === undefined ? 24 : Number(r.fallback_hours);
     if (!Number.isInteger(fallback) || fallback < 1 || fallback > 720)
       return { ok: false, error: "脚本回写兜底间隔必须是 1-720 的整数（小时）" };
     return { ok: true, rule: { type: "script", fallback_hours: fallback } };
   }
-  return { ok: false, error: "调度类型必须是 cron / interval / script" };
+  return { ok: false, error: "调度类型必须是 cron / interval / script / manual" };
 }
 
 /**
@@ -100,6 +114,7 @@ export function computeNextRun(
   rule: ScheduleRule, plannedAt: number, rand: () => number = Math.random, tz?: string,
   opts?: { fromActual?: boolean },
 ): number {
+  if (rule.type === "manual") return MANUAL_NEXT_RUN_AT;
   if (rule.type === "script") return plannedAt + rule.fallback_hours * 3_600_000;
   if (rule.type === "cron") {
     const jitterMs = (rule.jitter_minutes ?? 0) * 60_000;
@@ -126,6 +141,7 @@ export function computeNextRun(
 const UNIT_NAME: Record<Unit, string> = { m: "分钟", h: "小时", d: "天", s: "秒" };
 
 export function describeSchedule(rule: ScheduleRule): string {
+  if (rule.type === "manual") return "不定时";
   if (rule.type === "script") return "脚本回写";
   if (rule.type === "cron")
     return rule.jitter_minutes ? `cron ${rule.expr} ±${rule.jitter_minutes} 分钟随机` : `cron ${rule.expr}`;
@@ -134,6 +150,7 @@ export function describeSchedule(rule: ScheduleRule): string {
 }
 
 export function previewRuns(rule: ScheduleRule, count = 5, tz?: string): number[] {
+  if (rule.type === "manual") return []; // 不定时没有未来触发时间可预览
   const out: number[] = [];
   let t = Date.now();
   for (let i = 0; i < count; i++) {
