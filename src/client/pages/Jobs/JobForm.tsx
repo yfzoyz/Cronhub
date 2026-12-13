@@ -155,6 +155,11 @@ export default function JobForm({
   // 必须基于最新 form，不能用发请求时闭包里的旧快照
   const formRef = useRef(form);
   formRef.current = form;
+  // 定时开关关掉前的规则：再打开时原样恢复，不用重填（编辑不定时任务时
+  // 没有旧规则，打开开关给默认间隔）
+  const lastTimed = useRef<Schedule>(
+    form.schedule.type === "manual" ? EMPTY_SCHEDULE : form.schedule,
+  );
 
   useEffect(() => {
     if (!inputsKey) { setInputsInfo(null); setInputsErr(""); return; }
@@ -446,7 +451,19 @@ export default function JobForm({
           )}
         </Group>
 
-        <Group title="调度规则">
+        <Group title="调度规则" action={(
+          <span className="flex items-center gap-2">
+            <span className="text-xs text-fg-muted">定时触发</span>
+            <Switch label="定时触发" checked={form.schedule.type !== "manual"}
+              onChange={on => {
+                if (on) set({ schedule: lastTimed.current });
+                else {
+                  lastTimed.current = form.schedule;
+                  set({ schedule: { type: "manual" } });
+                }
+              }} />
+          </span>
+        )}>
           <ScheduleEditor value={form.schedule} timezone={form.timezone} cronJitter
             onTimezoneChange={tz => set({ timezone: tz })}
             onError={setSchedErr}

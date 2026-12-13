@@ -25,7 +25,6 @@ const TABS: { type: Schedule["type"]; label: string }[] = [
   { type: "interval", label: "间隔" },
   { type: "cron", label: "cron 表达式" },
   { type: "script", label: "脚本回写" },
-  { type: "manual", label: "不定时" },
 ];
 
 // number 输入的原生步进箭头既占宽度又与整体风格不符，隐藏之（键盘上下键仍可步进）
@@ -85,19 +84,22 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
 
   return (
     <div>
-      <div className="mb-3">
-        <Segmented
-          label="调度类型"
-          value={value.type}
-          options={tabs.map(t => ({ value: t.type, label: t.label }))}
-          onChange={type => onChange(
-            type === "cron" ? { type: "cron", expr: "30 3 * * *" }
-              : type === "script" ? { type: "script", fallback_hours: 24 }
-              : type === "manual" ? { type: "manual" }
-              : EMPTY_SCHEDULE,
-          )}
-        />
-      </div>
+      {/* 不定时由表单标题旁的开关控制（manual），这里不设页签；关着时整排收起，
+          只剩下方说明面板 */}
+      {value.type !== "manual" && (
+        <div className="mb-3">
+          <Segmented
+            label="调度类型"
+            value={value.type}
+            options={tabs.map(t => ({ value: t.type, label: t.label }))}
+            onChange={type => onChange(
+              type === "cron" ? { type: "cron", expr: "30 3 * * *" }
+                : type === "script" ? { type: "script", fallback_hours: 24 }
+                : EMPTY_SCHEDULE,
+            )}
+          />
+        </div>
+      )}
 
       {value.type === "manual" ? null : value.type === "script" ? (
         // 脚本回写：下次运行时间由被触发的脚本经 POST /api/report 回写，
@@ -227,7 +229,7 @@ export default function ScheduleEditor({ value, onChange, timezone, onTimezoneCh
 
       {/* 预览做成内嵌的「读数」面板：比控件低一级的面貌，把排布收拢成
           「选择 → 输入 → 读数」三段 */}
-      <div className="mt-3 rounded-lg bg-surface px-3 py-2.5 text-xs">
+      <div className={cx("rounded-lg bg-surface px-3 py-2.5 text-xs", value.type !== "manual" && "mt-3")}>
         {value.type === "manual" ? (
           <p className="text-fg-muted">
             不定时触发：调度器不会自动运行这个任务，只靠任务列表的「立即触发」按钮，

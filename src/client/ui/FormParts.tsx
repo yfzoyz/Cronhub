@@ -16,10 +16,13 @@ export function CancelButton({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function Group({ title, children }: { title: string; children: ReactNode }) {
+export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="mb-6">
-      <h3 className="mb-3 text-xs font-semibold tracking-wide text-fg-subtle uppercase">{title}</h3>
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h3 className="text-xs font-semibold tracking-wide text-fg-subtle uppercase">{title}</h3>
+        {action}
+      </div>
       {children}
     </section>
   );
