@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { get } from "../api";
 import PageHeader from "../components/PageHeader";
 import type { Job, Run, Stats } from "../types";
-import { SOURCE_LABEL } from "../types";
+import { sourceLabel } from "../types";
 import { Card, EmptyState, Skeleton, SkeletonCard, Button, cx, focusRing } from "../ui";
 import { ArrowRight, Activity, CircleAlert, CircleCheck, CircleX, Clock, HeartPulse, Inbox, LoaderCircle, RefreshCw, Timer, Users } from "../ui/icons";
 import { fmtShort, fmtShortTz, relativeTime } from "../utils/time";
@@ -256,7 +256,7 @@ export default function Dashboard() {
                       <span title={iconTitle} className="shrink-0">{icon}</span>
                       <span className="min-w-0 truncate font-medium">{r.job_name ?? `任务#${r.job_id}`}</span>
                     </div>
-                    <span className="min-w-0 truncate whitespace-nowrap text-xs text-fg-subtle @max-sm:hidden">{SOURCE_LABEL[r.source] ?? "定时"}</span>
+                    <span className="min-w-0 truncate whitespace-nowrap text-xs text-fg-subtle @max-sm:hidden">{sourceLabel(r)}</span>
                     <span className="whitespace-nowrap text-xs tabular-nums text-fg-muted">{fmtShort(r.triggered_at)}</span>
                     <span className={cx("whitespace-nowrap text-xs tabular-nums", bad ? "font-medium text-danger" : "text-fg-subtle")}>{relativeTime(r.triggered_at)}</span>
                   </div>

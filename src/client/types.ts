@@ -122,6 +122,15 @@ export const SOURCE_LABEL: Record<Run["source"], string> = {
   monitor: "联动",
 };
 
+/**
+ * 来源展示文案：脚本回写任务由调度器按回写时间派发，标「回写」不标「定时」
+ * （它的节奏是脚本回写的，不是固定定时规则）；手动/联动触发照旧。
+ */
+export function sourceLabel(r: Pick<Run, "source" | "job_schedule_type">): string {
+  if (r.source === "schedule" && r.job_schedule_type === "script") return "回写";
+  return SOURCE_LABEL[r.source] ?? "定时";
+}
+
 export type Monitor = {
   id: number;
   name: string;
