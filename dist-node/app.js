@@ -13502,7 +13502,8 @@ runRoutes.get("/latest-by-job", async (c) => {
     const row = await c.env.DB.prepare(
       `SELECT r.id, r.job_id, r.triggered_at, r.source, r.status, r.http_status,
          r.error_message, r.gh_run_id, r.gh_state, r.gh_conclusion, r.gh_run_url,
-         r.gh_completed_at, j.name AS job_name
+         r.gh_completed_at, j.name AS job_name,
+         json_extract(j.schedule_json, '$.type') AS job_schedule_type
        FROM runs r LEFT JOIN jobs j ON j.id=r.job_id
        WHERE r.job_id=? ORDER BY r.triggered_at DESC, r.id DESC LIMIT 1`
     ).bind(j.id).first();
