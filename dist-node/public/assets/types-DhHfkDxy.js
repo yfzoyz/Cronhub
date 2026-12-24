@@ -1,0 +1,1 @@
+const r={wecom:"企业微信",feishu:"飞书",dingtalk:"钉钉",telegram:"Telegram",bark:"Bark",pushplus:"PushPlus",serverchan:"Server酱",pushme:"PushMe",gotify:"Gotify",ntfy:"ntfy",generic:"通用 JSON"},s={schedule:"定时",manual:"手动",monitor:"联动"};function u(e){return e.source==="schedule"&&e.job_schedule_type==="script"?"回写":s[e.source]??"定时"}export{r as C,u as s};
