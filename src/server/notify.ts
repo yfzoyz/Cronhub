@@ -224,7 +224,7 @@ export function notifyAccountInvalid(p: { name: string }): NotifyPayload {
 }
 
 /** 监控通知上下文：来源实例 + 目标 URL + 时间，多实例同名监控靠这几行分辨。
- *  版式参考探针警报：标题 [状态] 名字，正文 来自/目标/详情/时间。 */
+ *  版式参考探针警报：标题 [状态] 名字，正文 目标/详情/时间，仪表盘按钮标来源实例。 */
 export type MonitorNotifyContext = { target?: string | null; instance?: string | null; time?: string | null };
 
 /** 北京时间字符串（通知时间行），如 2026-12-29 07:50:28 CST */
@@ -239,7 +239,6 @@ export function formatNotifyTime(now: number): string {
 
 function contextLines(p: MonitorNotifyContext, detail?: string | null): string[] {
   const lines: string[] = [];
-  if (p.instance) lines.push(`来自: ${p.instance}`);
   if (p.target) lines.push(`目标: ${p.target}`);
   if (detail) lines.push(detail);
   return lines;
@@ -279,6 +278,6 @@ export function notifyLinkUrlFailed(p: MonitorNotifyContext & { name: string; er
   return compose("job_failed", `[❌ URL触发失败] ${p.name}`, withTime(p, contextLines(p, p.error)), dashboardLink(p.instance));
 }
 
-export function notifyTest(p: { channelName: string }): NotifyPayload {
-  return compose("test", `[${p.channelName}] [🔔 连通正常]`);
+export function notifyTest(p: MonitorNotifyContext = {}): NotifyPayload {
+  return compose("test", "[🔔 连通正常]", withTime(p, []), dashboardLink(p.instance));
 }

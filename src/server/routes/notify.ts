@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { getChannel, getChannels, isNotifyType, notifyTest, sendNotify, type ChannelRow, type NotifyType } from "../notify";
+import { formatNotifyTime, getChannel, getChannels, isNotifyType, notifyTest, sendNotify, type ChannelRow, type NotifyType } from "../notify";
 import { KEY_AUTO_PAUSE_THRESHOLD, getAutoPauseThreshold, setSetting } from "../settings";
 import { checkPublicUrl } from "../ssrf";
 import { parseIdParam, parseJsonObject } from "../body";
@@ -96,7 +96,7 @@ notifyRoutes.post("/channels/:id/test", async (c) => {
   if (id === null) return c.json({ ok: false, error: "id 必须是正整数" }, 400);
   const ch = await getChannel(c.env, id);
   if (!ch) return c.json({ ok: false, error: "渠道不存在" }, 404);
-  const delivered = await sendNotify(ch, notifyTest({ channelName: ch.name }));
+  const delivered = await sendNotify(ch, notifyTest({ instance: c.env.INSTANCE_LABEL, time: formatNotifyTime(Date.now()) }));
   if (!delivered) return c.json({ ok: false, error: "发送失败：Webhook 未返回成功状态，请检查地址是否有效" }, 502);
   return c.json({ ok: true, data: null });
 });

@@ -99,10 +99,10 @@ describe("buildNotifyRequest 新渠道", () => {
 
 describe("监控通知带目标与实例", () => {
   const ctx = { target: "https://example.com/api/auth/me", instance: "cron.example.com", time: "2026-12-29 07:50:28 CST" };
-  it("离线：标题状态+名字，正文来自/目标/详情/触发/时间", () => {
+  it("离线：标题状态+名字，正文目标/详情/触发/时间", () => {
     const p = notifyMonitorDown({ name: "M", error: "状态码 530（期望 200）", ...ctx, linkUrlLabel: "https://example.com/hook" });
     expect(p.title).toBe("[🔴 离线] M");
-    expect(p.body).toBe("来自: cron.example.com\n目标: https://example.com/api/auth/me\n状态码 530（期望 200）\n已访问触发URL https://example.com/hook\n时间: 2026-12-29 07:50:28 CST");
+    expect(p.body).toBe("目标: https://example.com/api/auth/me\n状态码 530（期望 200）\n已访问触发URL https://example.com/hook\n时间: 2026-12-29 07:50:28 CST");
   });
   it("恢复与 URL 触发失败同样版式；无上下文不加行", () => {
     const up = notifyMonitorUp({ name: "M", httpStatus: 401, latencyMs: 10, ...ctx });

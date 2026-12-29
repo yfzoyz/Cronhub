@@ -12083,7 +12083,6 @@ function formatNotifyTime(now) {
 }
 function contextLines(p, detail) {
   const lines = [];
-  if (p.instance) lines.push(`\u6765\u81EA: ${p.instance}`);
   if (p.target) lines.push(`\u76EE\u6807: ${p.target}`);
   if (detail) lines.push(detail);
   return lines;
@@ -12111,8 +12110,8 @@ function notifyLinkJobFailed(p) {
 function notifyLinkUrlFailed(p) {
   return compose2("job_failed", `[\u274C URL\u89E6\u53D1\u5931\u8D25] ${p.name}`, withTime(p, contextLines(p, p.error)), dashboardLink(p.instance));
 }
-function notifyTest(p) {
-  return compose2("test", `[${p.channelName}] [\u{1F514} \u8FDE\u901A\u6B63\u5E38]`);
+function notifyTest(p = {}) {
+  return compose2("test", "[\u{1F514} \u8FDE\u901A\u6B63\u5E38]", withTime(p, []), dashboardLink(p.instance));
 }
 
 // src/server/pool.ts
@@ -13728,7 +13727,7 @@ notifyRoutes.post("/channels/:id/test", async (c) => {
   if (id === null) return c.json({ ok: false, error: "id \u5FC5\u987B\u662F\u6B63\u6574\u6570" }, 400);
   const ch = await getChannel(c.env, id);
   if (!ch) return c.json({ ok: false, error: "\u6E20\u9053\u4E0D\u5B58\u5728" }, 404);
-  const delivered = await sendNotify(ch, notifyTest({ channelName: ch.name }));
+  const delivered = await sendNotify(ch, notifyTest({ instance: c.env.INSTANCE_LABEL, time: formatNotifyTime(Date.now()) }));
   if (!delivered) return c.json({ ok: false, error: "\u53D1\u9001\u5931\u8D25\uFF1AWebhook \u672A\u8FD4\u56DE\u6210\u529F\u72B6\u6001\uFF0C\u8BF7\u68C0\u67E5\u5730\u5740\u662F\u5426\u6709\u6548" }, 502);
   return c.json({ ok: true, data: null });
 });
