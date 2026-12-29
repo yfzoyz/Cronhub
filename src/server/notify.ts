@@ -212,53 +212,60 @@ export function notifyAccountInvalid(p: { name: string }): NotifyPayload {
   return compose("account_invalid", `[${p.name}] [🔑 PAT 已失效] 请到「账号」页更新令牌`);
 }
 
-/** 监控通知上下文：目标 URL + 来源实例，多实例同名监控靠这两行分辨 */
-export type MonitorNotifyContext = { target?: string | null; instance?: string | null };
+/** 监控通知上下文：来源实例 + 目标 URL + 时间，多实例同名监控靠这几行分辨。
+ *  版式参考探针警报：标题 [状态] 名字，正文 来自/目标/详情/时间。 */
+export type MonitorNotifyContext = { target?: string | null; instance?: string | null; time?: string | null };
 
-function contextExtra(p: MonitorNotifyContext): string[] {
+/** 北京时间字符串（通知时间行），如 2026-12-29 07:50:28 CST */
+export function formatNotifyTime(now: number): string {
+  const parts = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  }).formatToParts(now);
+  const get = (t: string) => parts.find((x) => x.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")} CST`;
+}
+
+function contextLines(p: MonitorNotifyContext, detail?: string | null): string[] {
   const lines: string[] = [];
-  if (p.target) lines.push(`目标 ${p.target}`);
-  if (p.instance) lines.push(`实例 ${p.instance}`);
+  if (p.instance) lines.push(`来自: ${p.instance}`);
+  if (p.target) lines.push(`目标: ${p.target}`);
+  if (detail) lines.push(detail);
   return lines;
 }
 
-/** 联动附加行：任务与 URL 触发可同时存在，各占一行；URL 只带脱敏 label */
-function linkExtra(p: MonitorNotifyContext & { linkJobName?: string | null; linkUrlLabel?: string | null }): string | undefined {
-  const lines: string[] = contextExtra(p);
-  if (p.linkJobName) lines.push(`已联动触发「${p.linkJobName}」`);
-  if (p.linkUrlLabel) lines.push(`已访问触发URL ${p.linkUrlLabel}`);
+function withTime(p: MonitorNotifyContext, lines: string[]): string | undefined {
+  if (p.time) lines.push(`时间: ${p.time}`);
   return lines.length ? lines.join("\n") : undefined;
 }
 
+/** 联动附加行：任务与 URL 触发可同时存在，各占一行；URL 只带脱敏 label */
+function linkExtra(p: MonitorNotifyContext & { linkJobName?: string | null; linkUrlLabel?: string | null }, detail?: string | null): string | undefined {
+  const lines = contextLines(p, detail);
+  if (p.linkJobName) lines.push(`已联动触发「${p.linkJobName}」`);
+  if (p.linkUrlLabel) lines.push(`已访问触发URL ${p.linkUrlLabel}`);
+  return withTime(p, lines);
+}
+
 export function notifyMonitorDown(p: MonitorNotifyContext & { name: string; error?: string | null; linkJobName?: string | null; linkUrlLabel?: string | null }): NotifyPayload {
-  return compose(
-    "monitor_down",
-    `[${p.name}] [🔴 离线]${p.error ? ` ${p.error}` : ""}`,
-    linkExtra(p),
-  );
+  return compose("monitor_down", `[🔴 离线] ${p.name}`, linkExtra(p, p.error));
 }
 
 export function notifyMonitorUp(p: MonitorNotifyContext & { name: string; httpStatus?: number | null; latencyMs?: number | null; linkJobName?: string | null; linkUrlLabel?: string | null }): NotifyPayload {
   const probe = p.httpStatus != null
     ? `HTTP ${p.httpStatus}${p.latencyMs != null ? ` · ${p.latencyMs}ms` : ""}`
     : null;
-  return compose(
-    "monitor_up",
-    `[${p.name}] [✅ 恢复]${probe ? ` ${probe}` : ""}`,
-    linkExtra(p),
-  );
+  return compose("monitor_up", `[✅ 恢复] ${p.name}`, linkExtra(p, probe));
 }
 
 /** 监控联动触发失败：event 复用 job_failed（通用接收端按事件分发），文案独立 */
 export function notifyLinkJobFailed(p: MonitorNotifyContext & { name: string; error?: string | null }): NotifyPayload {
-  const extra = contextExtra(p);
-  return compose("job_failed", `[${p.name}] [❌ 联动触发失败]${p.error ? ` ${p.error}` : ""}`, extra.length ? extra.join("\n") : undefined);
+  return compose("job_failed", `[❌ 联动触发失败] ${p.name}`, withTime(p, contextLines(p, p.error)));
 }
 
 /** 监控 URL 触发失败：event 复用 job_failed，文案独立；error 不含 URL query */
 export function notifyLinkUrlFailed(p: MonitorNotifyContext & { name: string; error?: string | null }): NotifyPayload {
-  const extra = contextExtra(p);
-  return compose("job_failed", `[${p.name}] [❌ URL触发失败]${p.error ? ` ${p.error}` : ""}`, extra.length ? extra.join("\n") : undefined);
+  return compose("job_failed", `[❌ URL触发失败] ${p.name}`, withTime(p, contextLines(p, p.error)));
 }
 
 export function notifyTest(p: { channelName: string }): NotifyPayload {

@@ -12060,40 +12060,49 @@ function notifyWorkflowFailed(p) {
 function notifyAccountInvalid(p) {
   return compose2("account_invalid", `[${p.name}] [\u{1F511} PAT \u5DF2\u5931\u6548] \u8BF7\u5230\u300C\u8D26\u53F7\u300D\u9875\u66F4\u65B0\u4EE4\u724C`);
 }
-function contextExtra(p) {
+function formatNotifyTime(now) {
+  const parts = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).formatToParts(now);
+  const get = (t) => parts.find((x) => x.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")} CST`;
+}
+function contextLines(p, detail) {
   const lines = [];
-  if (p.target) lines.push(`\u76EE\u6807 ${p.target}`);
-  if (p.instance) lines.push(`\u5B9E\u4F8B ${p.instance}`);
+  if (p.instance) lines.push(`\u6765\u81EA: ${p.instance}`);
+  if (p.target) lines.push(`\u76EE\u6807: ${p.target}`);
+  if (detail) lines.push(detail);
   return lines;
 }
-function linkExtra(p) {
-  const lines = contextExtra(p);
-  if (p.linkJobName) lines.push(`\u5DF2\u8054\u52A8\u89E6\u53D1\u300C${p.linkJobName}\u300D`);
-  if (p.linkUrlLabel) lines.push(`\u5DF2\u8BBF\u95EE\u89E6\u53D1URL ${p.linkUrlLabel}`);
+function withTime(p, lines) {
+  if (p.time) lines.push(`\u65F6\u95F4: ${p.time}`);
   return lines.length ? lines.join("\n") : void 0;
 }
+function linkExtra(p, detail) {
+  const lines = contextLines(p, detail);
+  if (p.linkJobName) lines.push(`\u5DF2\u8054\u52A8\u89E6\u53D1\u300C${p.linkJobName}\u300D`);
+  if (p.linkUrlLabel) lines.push(`\u5DF2\u8BBF\u95EE\u89E6\u53D1URL ${p.linkUrlLabel}`);
+  return withTime(p, lines);
+}
 function notifyMonitorDown(p) {
-  return compose2(
-    "monitor_down",
-    `[${p.name}] [\u{1F534} \u79BB\u7EBF]${p.error ? ` ${p.error}` : ""}`,
-    linkExtra(p)
-  );
+  return compose2("monitor_down", `[\u{1F534} \u79BB\u7EBF] ${p.name}`, linkExtra(p, p.error));
 }
 function notifyMonitorUp(p) {
   const probe = p.httpStatus != null ? `HTTP ${p.httpStatus}${p.latencyMs != null ? ` \xB7 ${p.latencyMs}ms` : ""}` : null;
-  return compose2(
-    "monitor_up",
-    `[${p.name}] [\u2705 \u6062\u590D]${probe ? ` ${probe}` : ""}`,
-    linkExtra(p)
-  );
+  return compose2("monitor_up", `[\u2705 \u6062\u590D] ${p.name}`, linkExtra(p, probe));
 }
 function notifyLinkJobFailed(p) {
-  const extra = contextExtra(p);
-  return compose2("job_failed", `[${p.name}] [\u274C \u8054\u52A8\u89E6\u53D1\u5931\u8D25]${p.error ? ` ${p.error}` : ""}`, extra.length ? extra.join("\n") : void 0);
+  return compose2("job_failed", `[\u274C \u8054\u52A8\u89E6\u53D1\u5931\u8D25] ${p.name}`, withTime(p, contextLines(p, p.error)));
 }
 function notifyLinkUrlFailed(p) {
-  const extra = contextExtra(p);
-  return compose2("job_failed", `[${p.name}] [\u274C URL\u89E6\u53D1\u5931\u8D25]${p.error ? ` ${p.error}` : ""}`, extra.length ? extra.join("\n") : void 0);
+  return compose2("job_failed", `[\u274C URL\u89E6\u53D1\u5931\u8D25] ${p.name}`, withTime(p, contextLines(p, p.error)));
 }
 function notifyTest(p) {
   return compose2("test", `[${p.channelName}] [\u{1F514} \u8FDE\u901A\u6B63\u5E38]`);
@@ -13039,6 +13048,7 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
               name: monitor.name,
               target: monitor.url,
               instance: env2.INSTANCE_LABEL,
+              time: formatNotifyTime(now),
               error: outcome.result.error,
               linkJobName: outcome.linkJobName,
               linkUrlLabel: outcome.linkUrlLabel
@@ -13051,6 +13061,7 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
                 name: monitor.name,
                 target: monitor.url,
                 instance: env2.INSTANCE_LABEL,
+                time: formatNotifyTime(now),
                 error: outcome.linkError
               })
             });
@@ -13062,6 +13073,7 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
                 name: monitor.name,
                 target: monitor.url,
                 instance: env2.INSTANCE_LABEL,
+                time: formatNotifyTime(now),
                 error: outcome.linkUrlError
               })
             });
@@ -13075,6 +13087,7 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
             name: monitor.name,
             target: monitor.url,
             instance: env2.INSTANCE_LABEL,
+            time: formatNotifyTime(now),
             httpStatus: outcome.result.http_status,
             latencyMs: outcome.result.latency_ms,
             linkJobName: outcome.linkJobName,
@@ -13088,6 +13101,7 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
               name: monitor.name,
               target: monitor.url,
               instance: env2.INSTANCE_LABEL,
+              time: formatNotifyTime(now),
               error: outcome.linkUrlError
             })
           });

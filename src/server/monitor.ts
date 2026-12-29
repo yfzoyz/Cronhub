@@ -2,7 +2,7 @@
 // 访问），状态变化推送通知并可联动触发任务（离线自动恢复场景）。探测是尽力而为：
 // 单个监控的任何异常只影响自己，绝不拖垮其余监控与调度循环。
 import { drainBody } from "./http";
-import { notifyLinkJobFailed, notifyLinkUrlFailed, notifyMonitorDown, notifyMonitorUp, getChannels, notifyTargets, sendNotifications, type ChannelRow, type QueuedNotification } from "./notify";
+import { formatNotifyTime, notifyLinkJobFailed, notifyLinkUrlFailed, notifyMonitorDown, notifyMonitorUp, getChannels, notifyTargets, sendNotifications, type ChannelRow, type QueuedNotification } from "./notify";
 import { triggerJobOnce, type WaitUntilHost } from "./scheduler";
 import {
   DEFAULT_HEARTBEAT_RETENTION_DAYS,
@@ -508,6 +508,7 @@ export async function runDueMonitors(
               name: monitor.name,
               target: monitor.url,
               instance: env.INSTANCE_LABEL,
+              time: formatNotifyTime(now),
               error: outcome.result.error,
               linkJobName: outcome.linkJobName,
               linkUrlLabel: outcome.linkUrlLabel,
@@ -521,6 +522,7 @@ export async function runDueMonitors(
                 name: monitor.name,
                 target: monitor.url,
                 instance: env.INSTANCE_LABEL,
+              time: formatNotifyTime(now),
                 error: outcome.linkError,
               }),
             });
@@ -532,6 +534,7 @@ export async function runDueMonitors(
                 name: monitor.name,
                 target: monitor.url,
                 instance: env.INSTANCE_LABEL,
+              time: formatNotifyTime(now),
                 error: outcome.linkUrlError,
               }),
             });
@@ -545,6 +548,7 @@ export async function runDueMonitors(
             name: monitor.name,
             target: monitor.url,
             instance: env.INSTANCE_LABEL,
+              time: formatNotifyTime(now),
             httpStatus: outcome.result.http_status,
             latencyMs: outcome.result.latency_ms,
             linkJobName: outcome.linkJobName,
@@ -558,6 +562,7 @@ export async function runDueMonitors(
               name: monitor.name,
               target: monitor.url,
               instance: env.INSTANCE_LABEL,
+              time: formatNotifyTime(now),
               error: outcome.linkUrlError,
             }),
           });
