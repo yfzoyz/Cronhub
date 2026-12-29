@@ -506,6 +506,8 @@ export async function runDueMonitors(
             channels: mChannels,
             payload: notifyMonitorDown({
               name: monitor.name,
+              target: monitor.url,
+              instance: env.INSTANCE_LABEL,
               error: outcome.result.error,
               linkJobName: outcome.linkJobName,
               linkUrlLabel: outcome.linkUrlLabel,
@@ -517,6 +519,8 @@ export async function runDueMonitors(
               channels: mChannels,
               payload: notifyLinkJobFailed({
                 name: monitor.name,
+                target: monitor.url,
+                instance: env.INSTANCE_LABEL,
                 error: outcome.linkError,
               }),
             });
@@ -526,6 +530,8 @@ export async function runDueMonitors(
               channels: mChannels,
               payload: notifyLinkUrlFailed({
                 name: monitor.name,
+                target: monitor.url,
+                instance: env.INSTANCE_LABEL,
                 error: outcome.linkUrlError,
               }),
             });
@@ -537,6 +543,8 @@ export async function runDueMonitors(
           channels: mChannels,
           payload: notifyMonitorUp({
             name: monitor.name,
+            target: monitor.url,
+            instance: env.INSTANCE_LABEL,
             httpStatus: outcome.result.http_status,
             latencyMs: outcome.result.latency_ms,
             linkJobName: outcome.linkJobName,
@@ -548,6 +556,8 @@ export async function runDueMonitors(
             channels: mChannels,
             payload: notifyLinkUrlFailed({
               name: monitor.name,
+              target: monitor.url,
+              instance: env.INSTANCE_LABEL,
               error: outcome.linkUrlError,
             }),
           });

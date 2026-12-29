@@ -4,6 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildNotifyRequest,
   notifyJobFailed,
+  notifyLinkUrlFailed,
+  notifyMonitorDown,
+  notifyMonitorUp,
   notifyTargets,
   sendNotifications,
   type ChannelRow,
@@ -91,5 +94,21 @@ describe("buildNotifyRequest 新渠道", () => {
     expect(n.url).toBe("https://ntfy.sh/mytopic");
     expect(n.headers.Authorization).toBe("Bearer tk_1");
     expect(n.body).toBe("正文");
+  });
+});
+
+describe("监控通知带目标与实例", () => {
+  const ctx = { target: "https://example.com/api/auth/me", instance: "cron.example.com" };
+  it("离线：目标/实例/触发URL 各一行", () => {
+    const p = notifyMonitorDown({ name: "M", error: "状态码 530（期望 200）", ...ctx, linkUrlLabel: "https://example.com/hook" });
+    expect(p.title).toBe("[M] [🔴 离线] 状态码 530（期望 200）");
+    expect(p.body).toBe("目标 https://example.com/api/auth/me\n实例 cron.example.com\n已访问触发URL https://example.com/hook");
+  });
+  it("恢复与 URL 触发失败同样带上下文；无上下文不加行", () => {
+    expect(notifyMonitorUp({ name: "M", httpStatus: 401, latencyMs: 10, ...ctx }).body)
+      .toBe("目标 https://example.com/api/auth/me\n实例 cron.example.com");
+    expect(notifyLinkUrlFailed({ name: "M", error: "状态码 403", ...ctx }).body)
+      .toBe("目标 https://example.com/api/auth/me\n实例 cron.example.com");
+    expect(notifyMonitorDown({ name: "M" }).body).toBe("");
   });
 });

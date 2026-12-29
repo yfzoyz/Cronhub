@@ -28,6 +28,8 @@ export type Env = {
   ADMIN_PASSWORD: string;
   TOKEN_ENC_KEY: string;
   RATE_LIMITER?: RateLimiter;
+  /** 实例标识（域名），通知里标注来源实例；未注入则不显示 */
+  INSTANCE_LABEL?: string;
 };
 
 export type AccountRow = {

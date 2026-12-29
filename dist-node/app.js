@@ -12060,8 +12060,14 @@ function notifyWorkflowFailed(p) {
 function notifyAccountInvalid(p) {
   return compose2("account_invalid", `[${p.name}] [\u{1F511} PAT \u5DF2\u5931\u6548] \u8BF7\u5230\u300C\u8D26\u53F7\u300D\u9875\u66F4\u65B0\u4EE4\u724C`);
 }
-function linkExtra(p) {
+function contextExtra(p) {
   const lines = [];
+  if (p.target) lines.push(`\u76EE\u6807 ${p.target}`);
+  if (p.instance) lines.push(`\u5B9E\u4F8B ${p.instance}`);
+  return lines;
+}
+function linkExtra(p) {
+  const lines = contextExtra(p);
   if (p.linkJobName) lines.push(`\u5DF2\u8054\u52A8\u89E6\u53D1\u300C${p.linkJobName}\u300D`);
   if (p.linkUrlLabel) lines.push(`\u5DF2\u8BBF\u95EE\u89E6\u53D1URL ${p.linkUrlLabel}`);
   return lines.length ? lines.join("\n") : void 0;
@@ -12082,10 +12088,12 @@ function notifyMonitorUp(p) {
   );
 }
 function notifyLinkJobFailed(p) {
-  return compose2("job_failed", `[${p.name}] [\u274C \u8054\u52A8\u89E6\u53D1\u5931\u8D25]${p.error ? ` ${p.error}` : ""}`);
+  const extra = contextExtra(p);
+  return compose2("job_failed", `[${p.name}] [\u274C \u8054\u52A8\u89E6\u53D1\u5931\u8D25]${p.error ? ` ${p.error}` : ""}`, extra.length ? extra.join("\n") : void 0);
 }
 function notifyLinkUrlFailed(p) {
-  return compose2("job_failed", `[${p.name}] [\u274C URL\u89E6\u53D1\u5931\u8D25]${p.error ? ` ${p.error}` : ""}`);
+  const extra = contextExtra(p);
+  return compose2("job_failed", `[${p.name}] [\u274C URL\u89E6\u53D1\u5931\u8D25]${p.error ? ` ${p.error}` : ""}`, extra.length ? extra.join("\n") : void 0);
 }
 function notifyTest(p) {
   return compose2("test", `[${p.channelName}] [\u{1F514} \u8FDE\u901A\u6B63\u5E38]`);
@@ -13029,6 +13037,8 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
             channels: mChannels,
             payload: notifyMonitorDown({
               name: monitor.name,
+              target: monitor.url,
+              instance: env2.INSTANCE_LABEL,
               error: outcome.result.error,
               linkJobName: outcome.linkJobName,
               linkUrlLabel: outcome.linkUrlLabel
@@ -13039,6 +13049,8 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
               channels: mChannels,
               payload: notifyLinkJobFailed({
                 name: monitor.name,
+                target: monitor.url,
+                instance: env2.INSTANCE_LABEL,
                 error: outcome.linkError
               })
             });
@@ -13048,6 +13060,8 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
               channels: mChannels,
               payload: notifyLinkUrlFailed({
                 name: monitor.name,
+                target: monitor.url,
+                instance: env2.INSTANCE_LABEL,
                 error: outcome.linkUrlError
               })
             });
@@ -13059,6 +13073,8 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
           channels: mChannels,
           payload: notifyMonitorUp({
             name: monitor.name,
+            target: monitor.url,
+            instance: env2.INSTANCE_LABEL,
             httpStatus: outcome.result.http_status,
             latencyMs: outcome.result.latency_ms,
             linkJobName: outcome.linkJobName,
@@ -13070,6 +13086,8 @@ async function runDueMonitors(env2, now = Date.now(), ctx2) {
             channels: mChannels,
             payload: notifyLinkUrlFailed({
               name: monitor.name,
+              target: monitor.url,
+              instance: env2.INSTANCE_LABEL,
               error: outcome.linkUrlError
             })
           });
@@ -16095,7 +16113,10 @@ var env = {
   ASSETS: makeAssets((0, import_node_path4.join)(root, "public")),
   RATE_LIMITER: makeRateLimiter(),
   ADMIN_PASSWORD: cfg("ADMIN_PASSWORD"),
-  TOKEN_ENC_KEY: cfg("TOKEN_ENC_KEY")
+  TOKEN_ENC_KEY: cfg("TOKEN_ENC_KEY"),
+  // 实例标识：通知标注来源。优先显式配置，其次 DOMAIN，最后站点父目录名
+  // （ct8/serv00 上是 ~/domains/<域名>/public_nodejs，父目录即域名）
+  INSTANCE_LABEL: cfg("INSTANCE_LABEL") || cfg("DOMAIN") || (0, import_node_path4.basename)((0, import_node_path4.dirname)(root))
 };
 if (!env.ADMIN_PASSWORD || !env.TOKEN_ENC_KEY) {
   console.error("\u5C1A\u672A\u914D\u7F6E\u7BA1\u7406\u5458\u5BC6\u7801/\u5BC6\u94A5\uFF1A\u9996\u6B21\u8BBF\u95EE\u8BF7\u6253\u5F00 /setup \u8BBE\u7F6E\u5BC6\u7801\u6216\u4ECE\u5907\u4EFD\u6062\u590D");

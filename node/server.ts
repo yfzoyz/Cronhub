@@ -69,6 +69,9 @@ const env: Env = {
   RATE_LIMITER: makeRateLimiter(),
   ADMIN_PASSWORD: cfg("ADMIN_PASSWORD"),
   TOKEN_ENC_KEY: cfg("TOKEN_ENC_KEY"),
+  // 实例标识：通知标注来源。优先显式配置，其次 DOMAIN，最后站点父目录名
+  // （ct8/serv00 上是 ~/domains/<域名>/public_nodejs，父目录即域名）
+  INSTANCE_LABEL: cfg("INSTANCE_LABEL") || cfg("DOMAIN") || basename(dirname(root)),
 };
 // 全新安装没有管理员密码与密钥时不再拒绝启动：正常启动，等首次访问 /setup
 // 设置密码或从备份恢复。未设置完成前登录一律 401（下面 /api/auth/login 拦截）。
