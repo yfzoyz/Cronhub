@@ -12640,7 +12640,14 @@ jobRoutes.put("/:id", async (c) => {
   const chErr = await assertChannelsExist(c.env, v.data.notify_channel_ids);
   if (chErr) return c.json({ ok: false, error: chErr }, 400);
   const now = Date.now();
-  const next_run_at = computeNextRun(v.schedule, now, Math.random, v.data.timezone ?? void 0);
+  const wasScript = (() => {
+    try {
+      return JSON.parse(job.schedule_json).type === "script";
+    } catch {
+      return false;
+    }
+  })();
+  const next_run_at = wasScript && v.schedule.type === "script" ? job.next_run_at : computeNextRun(v.schedule, now, Math.random, v.data.timezone ?? void 0);
   await c.env.DB.prepare(
     "UPDATE jobs SET name=?, account_id=?, repo=?, trigger_type=?, workflow_id=?, event_type=?, ref=?, inputs_json=?, schedule_json=?, notify=?, notify_channel_ids=?, timezone=?, enabled=?, next_run_at=?, updated_at=? WHERE id=?"
   ).bind(
@@ -12674,7 +12681,7 @@ jobRoutes.post("/:id/toggle", async (c) => {
   if (newEnabled === 1) {
     try {
       const sv = validateSchedule(JSON.parse(job.schedule_json));
-      if (sv.ok) nextRun = computeNextRun(sv.rule, Date.now(), Math.random, job.timezone ?? void 0);
+      if (sv.ok && !(sv.rule.type === "script" && job.next_run_at > Date.now())) nextRun = computeNextRun(sv.rule, Date.now(), Math.random, job.timezone ?? void 0);
     } catch {
     }
   }

@@ -197,7 +197,11 @@ jobRoutes.put("/:id", async (c) => {
   if (chErr) return c.json({ ok: false, error: chErr }, 400);
 
   const now = Date.now();
-  const next_run_at = computeNextRun(v.schedule, now, Math.random, v.data.timezone ?? undefined);
+  // 脚本回写任务编辑保留原下次时间（回写报的时间），不冲成兜底占位
+  const wasScript = (() => { try { return JSON.parse(job.schedule_json).type === "script"; } catch { return false; } })();
+  const next_run_at = wasScript && v.schedule.type === "script"
+    ? job.next_run_at
+    : computeNextRun(v.schedule, now, Math.random, v.data.timezone ?? undefined);
   await c.env.DB.prepare(
     "UPDATE jobs SET name=?, account_id=?, repo=?, trigger_type=?, workflow_id=?, event_type=?, ref=?, inputs_json=?, schedule_json=?, notify=?, notify_channel_ids=?, timezone=?, enabled=?, next_run_at=?, updated_at=? WHERE id=?",
   )
@@ -221,7 +225,7 @@ jobRoutes.post("/:id/toggle", async (c) => {
     // 损坏会按既有逻辑跳过并推进冷却时间，任务列表里的「下次运行」暂时失真。
     try {
       const sv = validateSchedule(JSON.parse(job.schedule_json));
-      if (sv.ok) nextRun = computeNextRun(sv.rule, Date.now(), Math.random, job.timezone ?? undefined);
+      if (sv.ok && !(sv.rule.type === "script" && job.next_run_at > Date.now())) nextRun = computeNextRun(sv.rule, Date.now(), Math.random, job.timezone ?? undefined);
     } catch { /* 规则损坏，保持原值 */ }
   }
   // 手动启停顺带清零 fail_streak：启停都是管理员在场操作，旧计数对下一次
