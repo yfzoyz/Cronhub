@@ -11941,6 +11941,10 @@ function escHtml(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 async function buildNotifyRequest(cfg2, p) {
+  if (p.link && cfg2.type !== "telegram" && cfg2.type !== "generic") {
+    p = { ...p, body: p.body ? `${p.body}
+\u4EEA\u8868\u76D8: ${p.link}` : `\u4EEA\u8868\u76D8: ${p.link}` };
+  }
   const text = p.body ? `${p.title}
 ${p.body}` : p.title;
   const form = (fields) => ({
@@ -11971,7 +11975,7 @@ ${p.body}` : `**${p.title}**` } }) };
     }
     case "telegram":
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify({ text: p.body ? `<b>${escHtml(p.title)}</b>
-${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML" }) };
+${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML", ...p.link ? { reply_markup: { inline_keyboard: [[{ text: "\u4EEA\u8868\u76D8", url: p.link }]] } } : {} }) };
     case "bark":
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify({ title: p.title, body: p.body, group: "Cronhub" }) };
     case "pushplus": {
@@ -12045,8 +12049,11 @@ async function sendNotifications(notifications, channels, fetchFn) {
   }
   await Promise.allSettled(sends);
 }
-function compose2(event, line, extra) {
-  return { event, title: line, body: extra ?? "" };
+function compose2(event, line, extra, link) {
+  return { event, title: line, body: extra ?? "", ...link ? { link } : {} };
+}
+function dashboardLink(instance) {
+  return instance && instance.includes(".") ? `https://${instance}/monitors` : void 0;
 }
 function notifyJobFailed(p) {
   return compose2("job_failed", `[${p.name}] [\u274C \u89E6\u53D1\u5931\u8D25]${p.error ? ` ${p.error}` : ""}`);
@@ -12092,17 +12099,17 @@ function linkExtra(p, detail) {
   return withTime(p, lines);
 }
 function notifyMonitorDown(p) {
-  return compose2("monitor_down", `[\u{1F534} \u79BB\u7EBF] ${p.name}`, linkExtra(p, p.error));
+  return compose2("monitor_down", `[\u{1F534} \u79BB\u7EBF] ${p.name}`, linkExtra(p, p.error), dashboardLink(p.instance));
 }
 function notifyMonitorUp(p) {
   const probe = p.httpStatus != null ? `HTTP ${p.httpStatus}${p.latencyMs != null ? ` \xB7 ${p.latencyMs}ms` : ""}` : null;
-  return compose2("monitor_up", `[\u2705 \u6062\u590D] ${p.name}`, linkExtra(p, probe));
+  return compose2("monitor_up", `[\u2705 \u6062\u590D] ${p.name}`, linkExtra(p, probe), dashboardLink(p.instance));
 }
 function notifyLinkJobFailed(p) {
-  return compose2("job_failed", `[\u274C \u8054\u52A8\u89E6\u53D1\u5931\u8D25] ${p.name}`, withTime(p, contextLines(p, p.error)));
+  return compose2("job_failed", `[\u274C \u8054\u52A8\u89E6\u53D1\u5931\u8D25] ${p.name}`, withTime(p, contextLines(p, p.error)), dashboardLink(p.instance));
 }
 function notifyLinkUrlFailed(p) {
-  return compose2("job_failed", `[\u274C URL\u89E6\u53D1\u5931\u8D25] ${p.name}`, withTime(p, contextLines(p, p.error)));
+  return compose2("job_failed", `[\u274C URL\u89E6\u53D1\u5931\u8D25] ${p.name}`, withTime(p, contextLines(p, p.error)), dashboardLink(p.instance));
 }
 function notifyTest(p) {
   return compose2("test", `[${p.channelName}] [\u{1F514} \u8FDE\u901A\u6B63\u5E38]`);

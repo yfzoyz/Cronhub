@@ -112,3 +112,15 @@ describe("监控通知带目标与实例", () => {
     expect(notifyMonitorDown({ name: "M" }).body).toBe("");
   });
 });
+
+describe("仪表盘链接", () => {
+  it("Telegram 做按钮、其余渠道附正文末行", async () => {
+    const p = notifyMonitorDown({ name: "M", instance: "cron.example.com" });
+    expect(p.link).toBe("https://cron.example.com/monitors");
+    const tg = await buildNotifyRequest({ type: "telegram", url: "https://api.telegram.org/botX/sendMessage?chat_id=1" }, p);
+    expect(JSON.parse(tg.body).reply_markup.inline_keyboard[0][0]).toEqual({ text: "仪表盘", url: "https://cron.example.com/monitors" });
+    const feishu = await buildNotifyRequest({ type: "feishu", url: "https://example.com/hook" }, p);
+    expect(JSON.parse(feishu.body).content.text).toContain("仪表盘: https://cron.example.com/monitors");
+    expect(notifyMonitorDown({ name: "M", instance: "localhost" }).link).toBeUndefined();
+  });
+});

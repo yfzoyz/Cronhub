@@ -48,6 +48,8 @@ export type NotifyPayload = {
     | "test";
   title: string;
   body: string;
+  /** 仪表盘链接：Telegram 做成按钮，其余渠道附在正文末行 */
+  link?: string;
 };
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -63,6 +65,10 @@ function escHtml(s: string): string {
  * 渠道清单参考 baihu-panel（engigu/baihu-panel），只收单 URL 能配的简单渠道；
  * 邮件/短信/企业微信应用/微信公众号/WxPusher/VoceChat 等多字段的未收。 */
 export async function buildNotifyRequest(cfg: { type: NotifyType; url: string }, p: NotifyPayload): Promise<{ url: string; headers: Record<string, string>; body: string }> {
+  // Telegram 用按钮承载链接，其余渠道把链接附在正文末行
+  if (p.link && cfg.type !== "telegram" && cfg.type !== "generic") {
+    p = { ...p, body: p.body ? `${p.body}\n仪表盘: ${p.link}` : `仪表盘: ${p.link}` };
+  }
   const text = p.body ? `${p.title}\n${p.body}` : p.title;
   const form = (fields: Record<string, string>) => ({
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -88,7 +94,7 @@ export async function buildNotifyRequest(cfg: { type: NotifyType; url: string },
     }
     case "telegram":
       // URL 自带 chat_id：https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<ID>
-      return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ text: p.body ? `<b>${escHtml(p.title)}</b>\n${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML" }) };
+      return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ text: p.body ? `<b>${escHtml(p.title)}</b>\n${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML", ...(p.link ? { reply_markup: { inline_keyboard: [[{ text: "仪表盘", url: p.link }]] } } : {}) }) };
     case "bark": // Bark（iOS 推送），url 形如 https://api.day.app/<deviceKey>
       return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ title: p.title, body: p.body, group: "Cronhub" }) };
     case "pushplus": { // PushPlus：https://www.pushplus.plus/send?token=<TOKEN>（可带 topic/channel）
@@ -192,8 +198,13 @@ export async function sendNotifications(
 
 type NotifyEvent = NotifyPayload["event"];
 
-function compose(event: NotifyEvent, line: string, extra?: string): NotifyPayload {
-  return { event, title: line, body: extra ?? "" };
+function compose(event: NotifyEvent, line: string, extra?: string, link?: string): NotifyPayload {
+  return { event, title: line, body: extra ?? "", ...(link ? { link } : {}) };
+}
+
+/** 实例仪表盘链接：实例名是域名才拼（本地/用户名不拼） */
+function dashboardLink(instance?: string | null): string | undefined {
+  return instance && instance.includes(".") ? `https://${instance}/monitors` : undefined;
 }
 
 export function notifyJobFailed(p: { name: string; error?: string | null }): NotifyPayload {
@@ -248,24 +259,24 @@ function linkExtra(p: MonitorNotifyContext & { linkJobName?: string | null; link
 }
 
 export function notifyMonitorDown(p: MonitorNotifyContext & { name: string; error?: string | null; linkJobName?: string | null; linkUrlLabel?: string | null }): NotifyPayload {
-  return compose("monitor_down", `[🔴 离线] ${p.name}`, linkExtra(p, p.error));
+  return compose("monitor_down", `[🔴 离线] ${p.name}`, linkExtra(p, p.error), dashboardLink(p.instance));
 }
 
 export function notifyMonitorUp(p: MonitorNotifyContext & { name: string; httpStatus?: number | null; latencyMs?: number | null; linkJobName?: string | null; linkUrlLabel?: string | null }): NotifyPayload {
   const probe = p.httpStatus != null
     ? `HTTP ${p.httpStatus}${p.latencyMs != null ? ` · ${p.latencyMs}ms` : ""}`
     : null;
-  return compose("monitor_up", `[✅ 恢复] ${p.name}`, linkExtra(p, probe));
+  return compose("monitor_up", `[✅ 恢复] ${p.name}`, linkExtra(p, probe), dashboardLink(p.instance));
 }
 
 /** 监控联动触发失败：event 复用 job_failed（通用接收端按事件分发），文案独立 */
 export function notifyLinkJobFailed(p: MonitorNotifyContext & { name: string; error?: string | null }): NotifyPayload {
-  return compose("job_failed", `[❌ 联动触发失败] ${p.name}`, withTime(p, contextLines(p, p.error)));
+  return compose("job_failed", `[❌ 联动触发失败] ${p.name}`, withTime(p, contextLines(p, p.error)), dashboardLink(p.instance));
 }
 
 /** 监控 URL 触发失败：event 复用 job_failed，文案独立；error 不含 URL query */
 export function notifyLinkUrlFailed(p: MonitorNotifyContext & { name: string; error?: string | null }): NotifyPayload {
-  return compose("job_failed", `[❌ URL触发失败] ${p.name}`, withTime(p, contextLines(p, p.error)));
+  return compose("job_failed", `[❌ URL触发失败] ${p.name}`, withTime(p, contextLines(p, p.error)), dashboardLink(p.instance));
 }
 
 export function notifyTest(p: { channelName: string }): NotifyPayload {
