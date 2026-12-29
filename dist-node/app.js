@@ -11943,7 +11943,7 @@ function escHtml(s) {
 async function buildNotifyRequest(cfg2, p) {
   if (p.link && cfg2.type !== "telegram" && cfg2.type !== "generic") {
     p = { ...p, body: p.body ? `${p.body}
-\u4EEA\u8868\u76D8: ${p.link}` : `\u4EEA\u8868\u76D8: ${p.link}` };
+Actions Cronhub \u4EEA\u8868\u76D8: ${p.link}` : `Actions Cronhub \u4EEA\u8868\u76D8: ${p.link}` };
   }
   const text = p.body ? `${p.title}
 ${p.body}` : p.title;
@@ -11975,7 +11975,7 @@ ${p.body}` : `**${p.title}**` } }) };
     }
     case "telegram":
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify({ text: p.body ? `<b>${escHtml(p.title)}</b>
-${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML", ...p.link ? { reply_markup: { inline_keyboard: [[{ text: "\u4EEA\u8868\u76D8", url: p.link }]] } } : {} }) };
+${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML", ...p.link ? { reply_markup: { inline_keyboard: [[{ text: "Actions Cronhub \u4EEA\u8868\u76D8", url: p.link }]] } } : {} }) };
     case "bark":
       return { url: cfg2.url, headers: JSON_HEADERS, body: JSON.stringify({ title: p.title, body: p.body, group: "Cronhub" }) };
     case "pushplus": {

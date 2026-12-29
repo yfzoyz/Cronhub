@@ -118,9 +118,9 @@ describe("仪表盘链接", () => {
     const p = notifyMonitorDown({ name: "M", instance: "cron.example.com" });
     expect(p.link).toBe("https://cron.example.com/monitors");
     const tg = await buildNotifyRequest({ type: "telegram", url: "https://api.telegram.org/botX/sendMessage?chat_id=1" }, p);
-    expect(JSON.parse(tg.body).reply_markup.inline_keyboard[0][0]).toEqual({ text: "仪表盘", url: "https://cron.example.com/monitors" });
+    expect(JSON.parse(tg.body).reply_markup.inline_keyboard[0][0]).toEqual({ text: "Actions Cronhub 仪表盘", url: "https://cron.example.com/monitors" });
     const feishu = await buildNotifyRequest({ type: "feishu", url: "https://example.com/hook" }, p);
-    expect(JSON.parse(feishu.body).content.text).toContain("仪表盘: https://cron.example.com/monitors");
+    expect(JSON.parse(feishu.body).content.text).toContain("Actions Cronhub 仪表盘: https://cron.example.com/monitors");
     expect(notifyMonitorDown({ name: "M", instance: "localhost" }).link).toBeUndefined();
   });
 });

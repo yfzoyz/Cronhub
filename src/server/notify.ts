@@ -67,7 +67,7 @@ function escHtml(s: string): string {
 export async function buildNotifyRequest(cfg: { type: NotifyType; url: string }, p: NotifyPayload): Promise<{ url: string; headers: Record<string, string>; body: string }> {
   // Telegram 用按钮承载链接，其余渠道把链接附在正文末行
   if (p.link && cfg.type !== "telegram" && cfg.type !== "generic") {
-    p = { ...p, body: p.body ? `${p.body}\n仪表盘: ${p.link}` : `仪表盘: ${p.link}` };
+    p = { ...p, body: p.body ? `${p.body}\nActions Cronhub 仪表盘: ${p.link}` : `Actions Cronhub 仪表盘: ${p.link}` };
   }
   const text = p.body ? `${p.title}\n${p.body}` : p.title;
   const form = (fields: Record<string, string>) => ({
@@ -94,7 +94,7 @@ export async function buildNotifyRequest(cfg: { type: NotifyType; url: string },
     }
     case "telegram":
       // URL 自带 chat_id：https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<ID>
-      return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ text: p.body ? `<b>${escHtml(p.title)}</b>\n${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML", ...(p.link ? { reply_markup: { inline_keyboard: [[{ text: "仪表盘", url: p.link }]] } } : {}) }) };
+      return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ text: p.body ? `<b>${escHtml(p.title)}</b>\n${escHtml(p.body)}` : `<b>${escHtml(p.title)}</b>`, parse_mode: "HTML", ...(p.link ? { reply_markup: { inline_keyboard: [[{ text: "Actions Cronhub 仪表盘", url: p.link }]] } } : {}) }) };
     case "bark": // Bark（iOS 推送），url 形如 https://api.day.app/<deviceKey>
       return { url: cfg.url, headers: JSON_HEADERS, body: JSON.stringify({ title: p.title, body: p.body, group: "Cronhub" }) };
     case "pushplus": { // PushPlus：https://www.pushplus.plus/send?token=<TOKEN>（可带 topic/channel）
