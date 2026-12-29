@@ -21,7 +21,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { getChannels, sendNotify, type NotifyPayload } from "../src/server/notify";
+import { formatNotifyTime, getChannels, notifyBackupFailed, notifyBackupWarning, sendNotify, type NotifyPayload } from "../src/server/notify";
 import { isValidTimezone } from "../src/server/schedule";
 import { jsonErr, jsonOk, readJsonBody } from "./http";
 import type { Env } from "../src/server/types";
@@ -623,16 +623,12 @@ function defaultRestart(domain: string): void {
   child.unref();
 }
 
-function makeBackupNotify(env: Env, title: (message: string) => string): (message: string) => Promise<void> {
+function makeBackupNotify(env: Env, make: (message: string) => NotifyPayload): (message: string) => Promise<void> {
   return async (message: string) => {
     try {
       const channels = await getChannels(env);
       if (channels.length === 0) return;
-      const payload: NotifyPayload = {
-        event: "job_failed",
-        title: title(message).slice(0, 500),
-        body: "",
-      };
+      const payload = make(message.slice(0, 500));
       await Promise.allSettled(channels.map((ch) => sendNotify(ch, payload)));
     } catch {
       /* 告警失败不影响备份流程本身 */
@@ -641,11 +637,11 @@ function makeBackupNotify(env: Env, title: (message: string) => string): (messag
 }
 
 export function makeNotifyFailure(env: Env): (error: string) => Promise<void> {
-  return makeBackupNotify(env, (error) => `[定时备份] [❌ 备份失败] ${error}`);
+  return makeBackupNotify(env, (error) => notifyBackupFailed({ error, instance: env.INSTANCE_LABEL, time: formatNotifyTime(Date.now()) }));
 }
 
 export function makeNotifyWarning(env: Env): (message: string) => Promise<void> {
-  return makeBackupNotify(env, (message) => `[定时备份] [⚠️ 备份文件过大] ${message}`);
+  return makeBackupNotify(env, (message) => notifyBackupWarning({ message, instance: env.INSTANCE_LABEL, time: formatNotifyTime(Date.now()) }));
 }
 
 // ---- 备份执行 ----

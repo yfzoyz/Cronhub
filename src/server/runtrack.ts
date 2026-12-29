@@ -4,7 +4,7 @@
 // 绝不外抛、绝不影响触发循环本身。
 import { decryptText } from "./crypto";
 import { getWorkflowRun, listWorkflowRuns, type WorkflowRunSummary } from "./github";
-import { getChannels, notifyTargets, notifyWorkflowFailed, sendNotifications, type ChannelRow, type QueuedNotification } from "./notify";
+import { formatNotifyTime, getChannels, notifyTargets, notifyWorkflowFailed, sendNotifications, type ChannelRow, type QueuedNotification } from "./notify";
 import { runPool } from "./pool";
 import type { AccountRow, Env, JobRow } from "./types";
 
@@ -185,6 +185,8 @@ export async function pollGhRuns(
                 name: row.job_name ?? `任务#${row.job_id}`,
                 conclusion: current.conclusion ?? "unknown",
                 runUrl: current.html_url,
+                instance: env.INSTANCE_LABEL,
+                time: formatNotifyTime(now),
               }),
             });
           }

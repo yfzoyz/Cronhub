@@ -12052,20 +12052,28 @@ async function sendNotifications(notifications, channels, fetchFn) {
 function compose2(event, line, extra, link) {
   return { event, title: line, body: extra ?? "", ...link ? { link } : {} };
 }
-function dashboardLink(instance) {
-  return instance && instance.includes(".") ? `https://${instance}/monitors` : void 0;
+function dashboardLink(instance, path = "/monitors") {
+  return instance && instance.includes(".") ? `https://${instance}${path}` : void 0;
 }
 function notifyJobFailed(p) {
-  return compose2("job_failed", `[${p.name}] [\u274C \u89E6\u53D1\u5931\u8D25]${p.error ? ` ${p.error}` : ""}`);
+  return compose2("job_failed", `[\u274C \u89E6\u53D1\u5931\u8D25] ${p.name}`, withTime(p, p.error ? [p.error] : []), dashboardLink(p.instance, "/jobs"));
 }
 function notifyJobAutoPaused(p) {
-  return compose2("job_auto_paused", `[${p.name}] [\u26D4 \u5DF2\u81EA\u52A8\u505C\u7528]${p.error ? ` ${p.error}` : ""}`);
+  return compose2("job_auto_paused", `[\u26D4 \u5DF2\u81EA\u52A8\u505C\u7528] ${p.name}`, withTime(p, p.error ? [p.error] : []), dashboardLink(p.instance, "/jobs"));
 }
 function notifyWorkflowFailed(p) {
-  return compose2("workflow_failed", `[${p.name}] [\u274C \u6267\u884C\u5931\u8D25] ${p.conclusion}`, p.runUrl ?? void 0);
+  const lines = [`\u7ED3\u8BBA: ${p.conclusion}`];
+  if (p.runUrl) lines.push(p.runUrl);
+  return compose2("workflow_failed", `[\u274C \u6267\u884C\u5931\u8D25] ${p.name}`, withTime(p, lines), dashboardLink(p.instance, "/runs"));
 }
 function notifyAccountInvalid(p) {
-  return compose2("account_invalid", `[${p.name}] [\u{1F511} PAT \u5DF2\u5931\u6548] \u8BF7\u5230\u300C\u8D26\u53F7\u300D\u9875\u66F4\u65B0\u4EE4\u724C`);
+  return compose2("account_invalid", `[\u{1F511} PAT \u5DF2\u5931\u6548] ${p.name}`, withTime(p, ["\u8BF7\u5230\u300C\u8D26\u53F7\u300D\u9875\u66F4\u65B0\u4EE4\u724C"]), dashboardLink(p.instance, "/accounts"));
+}
+function notifyBackupFailed(p) {
+  return compose2("job_failed", "[\u274C \u5907\u4EFD\u5931\u8D25] \u5B9A\u65F6\u5907\u4EFD", withTime(p, [p.error]), dashboardLink(p.instance, "/"));
+}
+function notifyBackupWarning(p) {
+  return compose2("job_failed", "[\u26A0\uFE0F \u5907\u4EFD\u6587\u4EF6\u8FC7\u5927] \u5B9A\u65F6\u5907\u4EFD", withTime(p, [p.message]), dashboardLink(p.instance, "/"));
 }
 function formatNotifyTime(now) {
   const parts = new Intl.DateTimeFormat("zh-CN", {
@@ -12111,7 +12119,7 @@ function notifyLinkUrlFailed(p) {
   return compose2("job_failed", `[\u274C URL\u89E6\u53D1\u5931\u8D25] ${p.name}`, withTime(p, contextLines(p, p.error)), dashboardLink(p.instance));
 }
 function notifyTest(p = {}) {
-  return compose2("test", "[\u{1F514} \u8FDE\u901A\u6B63\u5E38]", withTime(p, []), dashboardLink(p.instance));
+  return compose2("test", "[\u{1F514} \u8FDE\u901A\u6B63\u5E38]", withTime(p, []), dashboardLink(p.instance, "/"));
 }
 
 // src/server/pool.ts
@@ -12226,7 +12234,9 @@ async function pollGhRuns(env2, now = Date.now(), fetchFn = fetch, opts) {
               payload: notifyWorkflowFailed({
                 name: row.job_name ?? `\u4EFB\u52A1#${row.job_id}`,
                 conclusion: current.conclusion ?? "unknown",
-                runUrl: current.html_url
+                runUrl: current.html_url,
+                instance: env2.INSTANCE_LABEL,
+                time: formatNotifyTime(now)
               })
             });
           }
@@ -12386,14 +12396,14 @@ async function runDueJobs(env2, now = Date.now(), ctx2) {
         if (jobChannels.length > 0) {
           notifications.push({
             channels: jobChannels,
-            payload: paused ? notifyJobAutoPaused({ name: job.name, error: result.error }) : notifyJobFailed({ name: job.name, error: result.error })
+            payload: paused ? notifyJobAutoPaused({ name: job.name, error: result.error, instance: env2.INSTANCE_LABEL, time: formatNotifyTime(now) }) : notifyJobFailed({ name: job.name, error: result.error, instance: env2.INSTANCE_LABEL, time: formatNotifyTime(now) })
           });
         }
         if (result.httpStatus === 401 && channels.length > 0 && !invalidNotified.has(account.id)) {
           invalidNotified.add(account.id);
           notifications.push({
             channels,
-            payload: notifyAccountInvalid({ name: account.name })
+            payload: notifyAccountInvalid({ name: account.name, instance: env2.INSTANCE_LABEL, time: formatNotifyTime(now) })
           });
         }
       }
@@ -15551,26 +15561,22 @@ function defaultRestart(domain) {
   });
   child.unref();
 }
-function makeBackupNotify(env2, title) {
+function makeBackupNotify(env2, make) {
   return async (message) => {
     try {
       const channels = await getChannels(env2);
       if (channels.length === 0) return;
-      const payload = {
-        event: "job_failed",
-        title: title(message).slice(0, 500),
-        body: ""
-      };
+      const payload = make(message.slice(0, 500));
       await Promise.allSettled(channels.map((ch) => sendNotify(ch, payload)));
     } catch {
     }
   };
 }
 function makeNotifyFailure(env2) {
-  return makeBackupNotify(env2, (error) => `[\u5B9A\u65F6\u5907\u4EFD] [\u274C \u5907\u4EFD\u5931\u8D25] ${error}`);
+  return makeBackupNotify(env2, (error) => notifyBackupFailed({ error, instance: env2.INSTANCE_LABEL, time: formatNotifyTime(Date.now()) }));
 }
 function makeNotifyWarning(env2) {
-  return makeBackupNotify(env2, (message) => `[\u5B9A\u65F6\u5907\u4EFD] [\u26A0\uFE0F \u5907\u4EFD\u6587\u4EF6\u8FC7\u5927] ${message}`);
+  return makeBackupNotify(env2, (message) => notifyBackupWarning({ message, instance: env2.INSTANCE_LABEL, time: formatNotifyTime(Date.now()) }));
 }
 async function doBackup(store2, deps) {
   try {

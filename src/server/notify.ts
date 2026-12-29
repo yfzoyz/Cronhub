@@ -203,24 +203,34 @@ function compose(event: NotifyEvent, line: string, extra?: string, link?: string
 }
 
 /** 实例仪表盘链接：实例名是域名才拼（本地/用户名不拼） */
-function dashboardLink(instance?: string | null): string | undefined {
-  return instance && instance.includes(".") ? `https://${instance}/monitors` : undefined;
+function dashboardLink(instance?: string | null, path = "/monitors"): string | undefined {
+  return instance && instance.includes(".") ? `https://${instance}${path}` : undefined;
 }
 
-export function notifyJobFailed(p: { name: string; error?: string | null }): NotifyPayload {
-  return compose("job_failed", `[${p.name}] [❌ 触发失败]${p.error ? ` ${p.error}` : ""}`);
+export function notifyJobFailed(p: MonitorNotifyContext & { name: string; error?: string | null }): NotifyPayload {
+  return compose("job_failed", `[❌ 触发失败] ${p.name}`, withTime(p, p.error ? [p.error] : []), dashboardLink(p.instance, "/jobs"));
 }
 
-export function notifyJobAutoPaused(p: { name: string; error?: string | null }): NotifyPayload {
-  return compose("job_auto_paused", `[${p.name}] [⛔ 已自动停用]${p.error ? ` ${p.error}` : ""}`);
+export function notifyJobAutoPaused(p: MonitorNotifyContext & { name: string; error?: string | null }): NotifyPayload {
+  return compose("job_auto_paused", `[⛔ 已自动停用] ${p.name}`, withTime(p, p.error ? [p.error] : []), dashboardLink(p.instance, "/jobs"));
 }
 
-export function notifyWorkflowFailed(p: { name: string; conclusion: string; runUrl?: string | null }): NotifyPayload {
-  return compose("workflow_failed", `[${p.name}] [❌ 执行失败] ${p.conclusion}`, p.runUrl ?? undefined);
+export function notifyWorkflowFailed(p: MonitorNotifyContext & { name: string; conclusion: string; runUrl?: string | null }): NotifyPayload {
+  const lines = [`结论: ${p.conclusion}`];
+  if (p.runUrl) lines.push(p.runUrl);
+  return compose("workflow_failed", `[❌ 执行失败] ${p.name}`, withTime(p, lines), dashboardLink(p.instance, "/runs"));
 }
 
-export function notifyAccountInvalid(p: { name: string }): NotifyPayload {
-  return compose("account_invalid", `[${p.name}] [🔑 PAT 已失效] 请到「账号」页更新令牌`);
+export function notifyAccountInvalid(p: MonitorNotifyContext & { name: string }): NotifyPayload {
+  return compose("account_invalid", `[🔑 PAT 已失效] ${p.name}`, withTime(p, ["请到「账号」页更新令牌"]), dashboardLink(p.instance, "/accounts"));
+}
+
+export function notifyBackupFailed(p: MonitorNotifyContext & { error: string }): NotifyPayload {
+  return compose("job_failed", "[❌ 备份失败] 定时备份", withTime(p, [p.error]), dashboardLink(p.instance, "/"));
+}
+
+export function notifyBackupWarning(p: MonitorNotifyContext & { message: string }): NotifyPayload {
+  return compose("job_failed", "[⚠️ 备份文件过大] 定时备份", withTime(p, [p.message]), dashboardLink(p.instance, "/"));
 }
 
 /** 监控通知上下文：来源实例 + 目标 URL + 时间，多实例同名监控靠这几行分辨。
@@ -279,5 +289,5 @@ export function notifyLinkUrlFailed(p: MonitorNotifyContext & { name: string; er
 }
 
 export function notifyTest(p: MonitorNotifyContext = {}): NotifyPayload {
-  return compose("test", "[🔔 连通正常]", withTime(p, []), dashboardLink(p.instance));
+  return compose("test", "[🔔 连通正常]", withTime(p, []), dashboardLink(p.instance, "/"));
 }

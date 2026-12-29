@@ -1,7 +1,7 @@
 import { computeNextRun, MANUAL_NEXT_RUN_AT, validateSchedule } from "./schedule";
 import { decryptText } from "./crypto";
 import { triggerGithub } from "./github";
-import { notifyAccountInvalid, notifyJobAutoPaused, notifyJobFailed, notifyTargets, sendNotifications, getChannels, type ChannelRow, type QueuedNotification } from "./notify";
+import { formatNotifyTime, notifyAccountInvalid, notifyJobAutoPaused, notifyJobFailed, notifyTargets, sendNotifications, getChannels, type ChannelRow, type QueuedNotification } from "./notify";
 import { runPool } from "./pool";
 import { pollGhRuns } from "./runtrack";
 import { DEFAULT_RUN_RETENTION_DAYS, KEY_RUNS_RETENTION, KEY_SCHEDULER_HEARTBEAT, cleanupOldRows, getAutoPauseThreshold, setSetting } from "./settings";
@@ -182,15 +182,15 @@ export async function runDueJobs(
           notifications.push({
             channels: jobChannels,
             payload: paused
-              ? notifyJobAutoPaused({ name: job.name, error: result.error })
-              : notifyJobFailed({ name: job.name, error: result.error }),
+              ? notifyJobAutoPaused({ name: job.name, error: result.error, instance: env.INSTANCE_LABEL, time: formatNotifyTime(now) })
+              : notifyJobFailed({ name: job.name, error: result.error, instance: env.INSTANCE_LABEL, time: formatNotifyTime(now) }),
           });
         }
         if (result.httpStatus === 401 && channels.length > 0 && !invalidNotified.has(account.id)) {
           invalidNotified.add(account.id);
           notifications.push({
             channels,
-            payload: notifyAccountInvalid({ name: account.name }),
+            payload: notifyAccountInvalid({ name: account.name, instance: env.INSTANCE_LABEL, time: formatNotifyTime(now) }),
           });
         }
       }

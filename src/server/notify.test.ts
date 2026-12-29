@@ -3,7 +3,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildNotifyRequest,
+  notifyAccountInvalid,
+  notifyBackupFailed,
+  notifyJobAutoPaused,
   notifyJobFailed,
+  notifyWorkflowFailed,
   notifyLinkUrlFailed,
   notifyMonitorDown,
   notifyMonitorUp,
@@ -122,5 +126,19 @@ describe("仪表盘链接", () => {
     const feishu = await buildNotifyRequest({ type: "feishu", url: "https://example.com/hook" }, p);
     expect(JSON.parse(feishu.body).content.text).toContain("Actions Cronhub 仪表盘: https://cron.example.com/monitors");
     expect(notifyMonitorDown({ name: "M", instance: "localhost" }).link).toBeUndefined();
+  });
+});
+
+describe("全部通知统一版式", () => {
+  const ctx = { instance: "cron.example.com", time: "2026-12-29 11:16:00 CST" };
+  it("任务/workflow/账号/备份同版式，按钮指向对应页", () => {
+    expect(notifyJobFailed({ name: "J", error: "boom", ...ctx })).toMatchObject({ title: "[❌ 触发失败] J", body: "boom\n时间: 2026-12-29 11:16:00 CST", link: "https://cron.example.com/jobs" });
+    expect(notifyJobAutoPaused({ name: "J", ...ctx }).title).toBe("[⛔ 已自动停用] J");
+    const wf = notifyWorkflowFailed({ name: "J", conclusion: "failure", runUrl: "https://github.com/x/y/actions/runs/1", ...ctx });
+    expect(wf.title).toBe("[❌ 执行失败] J");
+    expect(wf.body).toContain("结论: failure");
+    expect(wf.link).toBe("https://cron.example.com/runs");
+    expect(notifyAccountInvalid({ name: "A", ...ctx }).link).toBe("https://cron.example.com/accounts");
+    expect(notifyBackupFailed({ error: "x", ...ctx }).title).toBe("[❌ 备份失败] 定时备份");
   });
 });
