@@ -11198,14 +11198,15 @@ function registerRetentionRoutes(routes, opts) {
   routes.post("/cleanup", async (c) => {
     const body = await parseJsonObject(c);
     if (!body) return c.json({ ok: false, error: "\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F JSON \u5BF9\u8C61" }, 400);
-    if (body.days !== void 0 && (!Number.isInteger(body.days) || body.days < 1 || body.days > 3650)) {
-      return c.json({ ok: false, error: "\u4FDD\u7559\u671F\u5FC5\u987B\u662F 1-3650 \u7684\u6574\u6570\uFF08\u5929\uFF09" }, 400);
+    if (body.days !== void 0 && (!Number.isInteger(body.days) || body.days < 0 || body.days > 3650)) {
+      return c.json({ ok: false, error: "\u4FDD\u7559\u671F\u5FC5\u987B\u662F 0-3650 \u7684\u6574\u6570\uFF08\u5929\uFF09" }, 400);
     }
     const days = body.days === void 0 ? opts.defaultDays : body.days;
     const cutoff = Date.now() - days * 24 * 3600 * 1e3;
     const failedOnly = opts.failedOnly === true && body.failedOnly === true;
     const r = await c.env.DB.prepare(
-      `DELETE FROM ${opts.table} WHERE ${col} < ?${failedOnly ? " AND status='failed'" : ""}`
+      // 失败口径与运行记录列表一致：触发失败 + workflow 执行失败（conclusion ≠ success）
+      `DELETE FROM ${opts.table} WHERE ${col} < ?${failedOnly ? " AND (status='failed' OR (status='success' AND gh_state='done' AND COALESCE(gh_conclusion,'')!='success'))" : ""}`
     ).bind(cutoff).run();
     return c.json({ ok: true, data: { deleted: r.meta.changes ?? 0 } });
   });
