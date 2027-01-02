@@ -118,14 +118,16 @@ export function registerRetentionRoutes(
     const body = (await parseJsonObject(c)) as { days?: unknown; failedOnly?: unknown } | null;
     if (!body) return c.json({ ok: false, error: "请求体必须是 JSON 对象" }, 400);
     // days 显式给出时必须合法，不再静默回退默认（缺省才用默认保留期）
-    if (body.days !== undefined && (!Number.isInteger(body.days) || (body.days as number) < 1 || (body.days as number) > 3650)) {
-      return c.json({ ok: false, error: "保留期必须是 1-3650 的整数（天）" }, 400);
+    // 立即清理允许 0 天（清掉全部，含今天的）；自动保留期仍须 ≥1（parseRetentionDays）
+    if (body.days !== undefined && (!Number.isInteger(body.days) || (body.days as number) < 0 || (body.days as number) > 3650)) {
+      return c.json({ ok: false, error: "保留期必须是 0-3650 的整数（天）" }, 400);
     }
     const days = body.days === undefined ? opts.defaultDays : (body.days as number);
     const cutoff = Date.now() - days * 24 * 3600 * 1000;
     const failedOnly = opts.failedOnly === true && body.failedOnly === true;
     const r = await c.env.DB.prepare(
-      `DELETE FROM ${opts.table} WHERE ${col} < ?${failedOnly ? " AND status='failed'" : ""}`,
+      // 失败口径与运行记录列表一致：触发失败 + workflow 执行失败（conclusion ≠ success）
+      `DELETE FROM ${opts.table} WHERE ${col} < ?${failedOnly ? " AND (status='failed' OR (status='success' AND gh_state='done' AND COALESCE(gh_conclusion,'')!='success'))" : ""}`,
     ).bind(cutoff).run();
     return c.json({ ok: true, data: { deleted: r.meta.changes ?? 0 } });
   });

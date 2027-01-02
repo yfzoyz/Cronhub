@@ -57,7 +57,7 @@ export default function CleanupDialog({
   const daysErrId = `${id}-days-err`;
 
   const parsed = Number(days);
-  const daysValid = Number.isInteger(parsed) && parsed >= 1 && parsed <= 3650;
+  const daysValid = Number.isInteger(parsed) && parsed >= 0 && parsed <= 3650; // 0 = 全部清掉
 
   // 每次打开都按父组件当前值重置，避免上次操作的残留
   useEffect(() => {
@@ -79,7 +79,7 @@ export default function CleanupDialog({
     const v = normalizeNumInputText(raw);
     setDays(v);
     const n = Number(v);
-    setDaysErr(v !== "" && !(Number.isInteger(n) && n >= 1 && n <= 3650) ? "请输入 1-3650 的整数" : "");
+    setDaysErr(v !== "" && !(Number.isInteger(n) && n >= 0 && n <= 3650) ? "请输入 0-3650 的整数" : "");
   }
 
   async function saveRetention() {
@@ -97,7 +97,7 @@ export default function CleanupDialog({
 
   async function cleanNow() {
     if (!daysValid) {
-      setDaysErr("请输入 1-3650 的整数");
+      setDaysErr("请输入 0-3650 的整数");
       return;
     }
     setBusy(true);
@@ -144,7 +144,7 @@ export default function CleanupDialog({
           <label htmlFor={daysId} className="shrink-0 text-sm text-fg-muted">保留最近</label>
           <div className="w-24 shrink-0">
             <Input id={daysId} aria-describedby={daysErr ? daysErrId : undefined}
-              type="number" min={1} max={3650} invalid={!!daysErr} value={days}
+              type="number" min={0} max={3650} invalid={!!daysErr} value={days}
               onChange={e => onDaysChange(e.target.value)} />
           </div>
           <span className="text-sm text-fg-muted">天</span>
